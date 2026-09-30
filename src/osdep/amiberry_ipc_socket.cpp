@@ -3564,6 +3564,137 @@ static std::string HandleGetDMAState(const std::vector<std::string>& args)
 	return make_response(true, responses);
 }
 
+// Constants used by AmigaOS
+#define EXEC_BASE 4					// This is the only absolute address in AmigaOS
+
+// Add this to an unnamed namespace to enforce internal linkage
+namespace
+{
+	enum ExecBase {
+		ThisTask = 276,					// Pointer to current task (readable)
+
+		SysStkUpper = 58,				// System stack base   (upper bound)
+		SysStkLower = 54,				// Top of system stack (lower bound)
+	};
+
+	enum Node {
+		ln_Type = 8,
+		ln_Name = 10,					// ID string, null terminated
+
+		SIZE = 14
+	};
+
+	enum NodeType {
+		NT_UNKNOWN = 0,
+		NT_PROCESS = 13					// AmigaDOS Process
+	};
+
+	enum Task {
+		tc_Node = 0,
+
+		tc_SPLower = Node::SIZE + 44,	// Pointer to stack lower bound
+	    tc_SPUpper = Node::SIZE + 48	// Pointer to stack upper bound + 2
+	};
+
+	enum CommandLineInterface {
+		cli_SetName = 4,				// BCPL pointer to the name of current directory as BCPL string
+		cli_CommandDir = 8,				// BCPL pointer to the head of the path locklist
+		cli_CommandName = 16,			// BCPL pointer to the name of current command as BCPL string
+		cli_Module = 60					// BCPL pointer to a linked list of segments used by currently loaded command
+	};
+
+	enum ArrayOfSegLists {				// This is not a public structure but was inferred from WinUAE's reverse engineering
+		asl_NbOfSegments = 0,			// Number of segments lists in the array as a long word
+		asl_SegList = 12				// BCPL pointer to a linked list of segments
+	};
+
+	enum Segment {						// For executable hunks this is not really an AmigaDos Segment struct
+										// as is doesn't have seg_UC, seg_Seg or seg_Name as part of the data.
+		seg_Size = -4,					// Size of the segment tucked as a long word before the Segment structure
+		seg_Next = 0,					// BCPL pointer for the next segment or 0 if this is the last one
+		seg_Data = 4					// The actual code/data for the executable hunk
+	};
+
+	enum Process {
+		pr_Task = 0,
+		pr_SegList = 128,				// BCPL pointer to an ArrayOfSegLists used by this process
+		pr_StackSize = 132,				// Size of process stack in bytes as a long word
+		pr_TaskNum = 140,				// CLI task number or zero if not a CLI as a long word
+		pr_StackBase = 144,				// BCPL pointer to high memory end of process stack
+		pr_CLI = 172					// BCPL pointer to CommandLineInterface
+	};
+}
+
+static std::string HandleGetProcessHunks(const std::vector<std::string>& args)
+{
+	auto BPTR2APTR = [](auto bptr) { return bptr << 2; };
+
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GET_PROCESS_HUNKS" << std::endl;
+	}
+
+	std::vector<std::string> responses;
+
+    // This code is adapted from debug() in debug.cpp
+	uaecptr execbase = get_long_debug(EXEC_BASE);
+	uaecptr activetask = get_long_debug(execbase + ExecBase::ThisTask);
+
+	if (get_byte_debug(activetask + Node::ln_Type) == NodeType::NT_PROCESS) {
+		uaecptr seglist = 0;
+
+		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
+		if (cli) {
+            // If the current task was launched from the CLI then the process is the CLI itself.
+            // Therefore we get to the segment list of the launched by reading cli_Module
+			seglist = BPTR2APTR(get_long_debug(cli + CommandLineInterface::cli_Module));
+		} else {
+            // Otherwise this is a process created directly via CreateProc()/CreateNewProc()
+            // (launched from Workbench or by another program, with no CLI involved)
+			uaecptr array_of_seglists = BPTR2APTR(get_long_debug(activetask + Process::pr_SegList));
+			seglist = BPTR2APTR(get_long_debug(array_of_seglists + ArrayOfSegLists::asl_SegList));
+		}
+
+		char buf[32];
+		while (seglist) {
+			snprintf(buf, sizeof(buf), "%X", seglist + seg_Data);
+			responses.emplace_back(buf);
+
+			snprintf(buf, sizeof(buf), "%d", get_long_debug(seglist + Segment::seg_Size) - 4);
+			responses.emplace_back(buf);
+
+			seglist = BPTR2APTR(get_long_debug(seglist + Segment::seg_Next));
+		}
+	}
+
+	return make_response(true, responses);
+}
+
+static std::string HandleGetProcessCommand(const std::vector<std::string>& args)
+{
+	auto BPTR2APTR = [](auto bptr) { return bptr << 2; };
+	auto BSTR2CPPSTR = [](auto bstr) { return std::string(reinterpret_cast<char*>(bstr) + 1, bstr[0]); };
+
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GET_PROCESS_COMMAND" << std::endl;
+	}
+
+	std::vector<std::string> responses;
+
+	// This code is adapted from debug() in debug.cpp
+	uaecptr execbase = get_long_debug(EXEC_BASE);
+	uaecptr activetask = get_long_debug(execbase + ExecBase::ThisTask);
+
+	if (get_byte_debug(activetask + Node::ln_Type) == NodeType::NT_PROCESS) {
+		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
+		if (cli) {
+			auto *command = (char*)get_real_address_debug(BPTR2APTR(get_long_debug(cli + CommandLineInterface::cli_CommandName)));
+			responses.push_back(BSTR2CPPSTR(command));
+		}
+	}
+
+	return make_response(true, responses);
+}
+
 static std::string HandleHelp(const std::vector<std::string>& args)
 {
 	if (!currprefs.ipc_disable_logging) {
@@ -3630,6 +3761,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SET_BREAKPOINT <addr>, CLEAR_BREAKPOINT <addr|ALL>, LIST_BREAKPOINTS");
 	commands.emplace_back("GET_COPPER_STATE, GET_BLITTER_STATE");
 	commands.emplace_back("GET_DRIVE_STATE [drive], GET_AUDIO_STATE, GET_DMA_STATE");
+	commands.emplace_back("GET_PROCESS_HUNKS, GET_PROCESS_COMMAND");
 #endif
 	commands.emplace_back("GET_VERSION, PING, HELP");
 	commands.emplace_back("SETTINGS_GET <id>");
@@ -4487,6 +4619,8 @@ static void InitHandlers()
 	command_handlers[CMD_GET_DRIVE_STATE] = HandleGetDriveState;
 	command_handlers[CMD_GET_AUDIO_STATE] = HandleGetAudioState;
 	command_handlers[CMD_GET_DMA_STATE] = HandleGetDMAState;
+	command_handlers[CMD_GET_PROCESS_HUNKS] = HandleGetProcessHunks;
+	command_handlers[CMD_GET_PROCESS_COMMAND] = HandleGetProcessCommand;
 #endif
 }
 

@@ -589,7 +589,10 @@ uae_u32 get_ilong_debug (uaecptr addr)
 	}
 }
 
-static uae_u8 *get_real_address_debug(uaecptr addr)
+#ifndef AMIBERRY
+static
+#endif
+uae_u8 *get_real_address_debug(uaecptr addr)
 {
 	if (debug_mmu_mode) {
 		flagtype olds = regs.s;

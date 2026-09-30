@@ -226,6 +226,10 @@ uae_u32 get_long_debug (uaecptr addr);
 uae_u32 get_ilong_debug (uaecptr addr);
 uae_u32 get_iword_debug (uaecptr addr);
 
+#ifdef AMIBERRY
+uae_u8 *get_real_address_debug(uaecptr addr);
+#endif
+
 uae_u32 get_byte_cache_debug(uaecptr addr, bool *cached);
 uae_u32 get_word_cache_debug(uaecptr addr, bool *cached);
 uae_u32 get_long_cache_debug(uaecptr addr, bool *cached);

@@ -290,6 +290,8 @@ def print_help():
   GET_DRIVE_STATE           - Get floppy drive state (track, motor, etc.)
   GET_AUDIO_STATE           - Get audio channel states
   GET_DMA_STATE             - Get DMA channel states
+  GET_PROCESS_HUNKS         - Get the base address and size of all executable hunks for the running process
+  GET_PROCESS_COMMAND       - Get the name of the command running if launched via the CLI
 
 === Utility ===
   GET_VERSION               - Get Amiberry version info

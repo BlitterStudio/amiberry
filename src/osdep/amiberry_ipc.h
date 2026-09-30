@@ -169,6 +169,8 @@ constexpr char const* CMD_GET_BLITTER_STATE = "GET_BLITTER_STATE";
 constexpr char const* CMD_GET_DRIVE_STATE = "GET_DRIVE_STATE";
 constexpr char const* CMD_GET_AUDIO_STATE = "GET_AUDIO_STATE";
 constexpr char const* CMD_GET_DMA_STATE = "GET_DMA_STATE";
+constexpr char const* CMD_GET_PROCESS_HUNKS = "GET_PROCESS_HUNKS";
+constexpr char const* CMD_GET_PROCESS_COMMAND = "GET_PROCESS_COMMAND";
 
 // Response status
 constexpr char const* RESPONSE_OK = "OK";
