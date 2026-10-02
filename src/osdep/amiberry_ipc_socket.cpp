@@ -3746,8 +3746,10 @@ static std::string HandleGetProcessCommand(const std::vector<std::string>& args)
 	if (get_byte_debug(activetask + Node::ln_Type) == NodeType::NT_PROCESS) {
 		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
 		if (cli) {
-			auto *command = (char*)get_real_address_debug(BPTR2APTR(get_long_debug(cli + CommandLineInterface::cli_CommandName)));
-			responses.push_back(BSTR2CPPSTR(command));
+			auto command_name_ptr = BPTR2APTR(get_long_debug(cli +
+													  CommandLineInterface::cli_CommandName));
+			auto *command_name = (char*)get_real_address_debug(command_name_ptr);
+			responses.push_back(BSTR2CPPSTR(command_name));
 		}
 	}
 
