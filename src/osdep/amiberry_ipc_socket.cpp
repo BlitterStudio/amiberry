@@ -936,7 +936,7 @@ static std::string HandleReadMem(const std::vector<std::string>& args)
 {
 	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
-		std::cout << "IPC: Received READ_MEM " << std::endl;
+		std::cout << "IPC: Received READ_MEM" << std::endl;
 	}
 	if (args.size() < 2) {
 		return make_response(false, {"Usage: READ_MEM <address> <width(1,2,4)>"});
