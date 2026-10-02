@@ -67,6 +67,70 @@
 #endif
 #endif
 
+// Constants used by AmigaOS
+#define EXEC_BASE 4					// This is the only absolute address in AmigaOS
+
+// Various AmigaOS structure members used to read some runtime process info
+// We add this to an unnamed namespace to enforce internal linkage
+namespace
+{
+	enum ExecBase {
+		ThisTask = 276,					// Pointer to current task (readable)
+
+		SysStkUpper = 58,				// System stack base (upper bound)
+		SysStkLower = 54,				// Top of system stack (lower bound)
+	};
+
+	enum Node {
+		ln_Type = 8,
+		ln_Name = 10,					// Pointer to the ID string, null terminated
+
+		SIZE = 14
+	};
+
+	enum NodeType {
+		NT_UNKNOWN = 0,
+		NT_PROCESS = 13					// AmigaDOS Process
+	};
+
+	enum Task {
+		tc_Node = 0,
+
+		tc_SPLower = Node::SIZE + 44,	// Pointer to stack lower bound
+	    tc_SPUpper = Node::SIZE + 48	// Pointer to stack upper bound + 2
+	};
+
+	enum CommandLineInterface {
+		cli_SetName = 4,				// BCPL pointer to the name of current directory as BCPL string
+		cli_CommandDir = 8,				// BCPL pointer to the head of the path locklist
+		cli_CommandName = 16,			// BCPL pointer to the name of current command as BCPL string
+		cli_Module = 60					// BCPL pointer to a linked list of segments used by currently loaded command
+	};
+
+	enum ArrayOfSegLists {
+		asl_NbOfLists = 0,				// Number of segments lists found in the array below as a long word
+		asl_KLib_SegList = 4,			// BCPL pointer to the seglist for the BCPL “kernel library” klib
+		asl_BLib_SegList = 8,			// BCPL pointer to the seglist for the BCPL support library blib
+		asl_Prog_SegList = 12			// BCPL pointer to the seglist segment of the program, the process is executing
+	};
+
+	enum Segment {						// For executable hunks this is not really an AmigaDos Segment struct
+										// as is doesn't have seg_UC, seg_Seg or seg_Name as part of the data
+		seg_Size = -4,					// Size of the segment tucked as a long word before the Segment structure
+		seg_Next = 0,					// BCPL pointer for the next segment or 0 if this is the last one
+		seg_Data = 4					// The start of the actual code/data for the executable hunk (not a pointer)
+	};
+
+	enum Process {
+		pr_Task = 0,
+		pr_SegList = 128,				// BCPL pointer to an ArrayOfSegLists used by this process
+		pr_StackSize = 132,				// Size of process stack in bytes as a long word
+		pr_TaskNum = 140,				// CLI task number or zero if not a CLI as a long word
+		pr_StackBase = 144,				// BCPL pointer to high memory end of process stack
+		pr_CLI = 172					// BCPL pointer to CommandLineInterface
+	};
+}
+
 using namespace Amiberry::IPC;
 
 // Listener state. socket_path is the Unix socket path, or the pipe name on
@@ -3619,67 +3683,6 @@ static std::string HandleGetDMAState(const std::vector<std::string>& args)
 	return make_response(true, responses);
 }
 
-// Constants used by AmigaOS
-#define EXEC_BASE 4					// This is the only absolute address in AmigaOS
-
-// Add this to an unnamed namespace to enforce internal linkage
-namespace
-{
-	enum ExecBase {
-		ThisTask = 276,					// Pointer to current task (readable)
-
-		SysStkUpper = 58,				// System stack base   (upper bound)
-		SysStkLower = 54,				// Top of system stack (lower bound)
-	};
-
-	enum Node {
-		ln_Type = 8,
-		ln_Name = 10,					// ID string, null terminated
-
-		SIZE = 14
-	};
-
-	enum NodeType {
-		NT_UNKNOWN = 0,
-		NT_PROCESS = 13					// AmigaDOS Process
-	};
-
-	enum Task {
-		tc_Node = 0,
-
-		tc_SPLower = Node::SIZE + 44,	// Pointer to stack lower bound
-	    tc_SPUpper = Node::SIZE + 48	// Pointer to stack upper bound + 2
-	};
-
-	enum CommandLineInterface {
-		cli_SetName = 4,				// BCPL pointer to the name of current directory as BCPL string
-		cli_CommandDir = 8,				// BCPL pointer to the head of the path locklist
-		cli_CommandName = 16,			// BCPL pointer to the name of current command as BCPL string
-		cli_Module = 60					// BCPL pointer to a linked list of segments used by currently loaded command
-	};
-
-	enum ArrayOfSegLists {				// This is not a public structure but was inferred from WinUAE's reverse engineering
-		asl_NbOfSegments = 0,			// Number of segments lists in the array as a long word
-		asl_SegList = 12				// BCPL pointer to a linked list of segments
-	};
-
-	enum Segment {						// For executable hunks this is not really an AmigaDos Segment struct
-										// as is doesn't have seg_UC, seg_Seg or seg_Name as part of the data.
-		seg_Size = -4,					// Size of the segment tucked as a long word before the Segment structure
-		seg_Next = 0,					// BCPL pointer for the next segment or 0 if this is the last one
-		seg_Data = 4					// The actual code/data for the executable hunk
-	};
-
-	enum Process {
-		pr_Task = 0,
-		pr_SegList = 128,				// BCPL pointer to an ArrayOfSegLists used by this process
-		pr_StackSize = 132,				// Size of process stack in bytes as a long word
-		pr_TaskNum = 140,				// CLI task number or zero if not a CLI as a long word
-		pr_StackBase = 144,				// BCPL pointer to high memory end of process stack
-		pr_CLI = 172					// BCPL pointer to CommandLineInterface
-	};
-}
-
 static std::string HandleGetProcessHunks(const std::vector<std::string>& args)
 {
 	auto BPTR2APTR = [](auto bptr) { return bptr << 2; };
@@ -3700,13 +3703,14 @@ static std::string HandleGetProcessHunks(const std::vector<std::string>& args)
 		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
 		if (cli) {
             // If the current task was launched from the CLI then the process is the CLI itself.
-            // Therefore we get to the segment list of the launched by reading cli_Module
+            // Therefore we get to the segment list of the launched program by reading cli_Module
+			// In this case, pr_SegList below relates to the CLI itself and not the launched program.
 			seglist = BPTR2APTR(get_long_debug(cli + CommandLineInterface::cli_Module));
 		} else {
             // Otherwise this is a process created directly via CreateProc()/CreateNewProc()
             // (launched from Workbench or by another program, with no CLI involved)
 			uaecptr array_of_seglists = BPTR2APTR(get_long_debug(activetask + Process::pr_SegList));
-			seglist = BPTR2APTR(get_long_debug(array_of_seglists + ArrayOfSegLists::asl_SegList));
+			seglist = BPTR2APTR(get_long_debug(array_of_seglists + ArrayOfSegLists::asl_Prog_SegList));
 		}
 
 		char buf[32];
