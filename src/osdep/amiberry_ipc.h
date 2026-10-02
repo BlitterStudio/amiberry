@@ -39,6 +39,8 @@ constexpr char const* CMD_SET_CLIPBOARD = "SET_CLIPBOARD";
 constexpr char const* CMD_GET_CLIPBOARD_STATE = "GET_CLIPBOARD_STATE";
 constexpr char const* CMD_READ_MEM = "READ_MEM";
 constexpr char const* CMD_WRITE_MEM = "WRITE_MEM";
+constexpr char const* CMD_READ_MEM_BLOCK = "READ_MEM_BLOCK";
+constexpr char const* CMD_WRITE_MEM_BLOCK = "WRITE_MEM_BLOCK";
 
 constexpr char const* CMD_EJECT_FLOPPY = "EJECT_FLOPPY";
 constexpr char const* CMD_EJECT_CD = "EJECT_CD";

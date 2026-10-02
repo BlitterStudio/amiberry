@@ -999,6 +999,61 @@ static std::string HandleWriteMem(const std::vector<std::string>& args)
 	return make_response(true);
 }
 
+static std::string HandleReadMemBlock(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received READ_MEM_BLOCK" << std::endl;
+	}
+	if (args.size() < 2) {
+		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size>"});
+	}
+
+	uint32_t addr;
+	int size;
+	try {
+		addr = std::stoul(args[0], nullptr, 0);
+		size = std::stoi(args[1]);
+	} catch (const std::exception& e) {
+		return make_response(false, {"Invalid address or width"});
+	}
+
+	std::vector<std::string> responses;
+	auto *memory = get_real_address_debug(addr);
+
+	char buf[32];
+	for (int i = 0; i < size; ++i, ++memory) {
+		snprintf(buf, sizeof(buf), "%02X", *memory);
+		responses.emplace_back(buf);
+	}
+
+	return make_response(true, responses);
+}
+
+static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received WRITE_MEM " << std::endl;
+	}
+
+	auto nb_of_args = args.size();
+	if (nb_of_args < 2) {
+		return make_response(false, {"Usage: WRITE_MEM <address> <hex values...>"});
+	}
+
+	try {
+		uint32_t addr = std::stoul(args[0], nullptr, 0);
+		auto *memory = get_real_address_debug(addr);
+
+		for (int i = 1; i < nb_of_args; ++i, ++memory) {
+			*memory = std::stoul(args[i], nullptr, 16);
+		}
+	} catch (const std::exception& e) {
+		return make_response(false, {"Invalid address or value"});
+	}
+
+	return make_response(true);
+}
+
 // === NEW COMMAND HANDLERS ===
 
 static std::string HandleEjectFloppy(const std::vector<std::string>& args)
@@ -3746,6 +3801,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SEND_MOUSE_ABS_GUARDED <x> <y> <button_mask> <runtime_id> <geometry_revision> <monitor_id> <input_config_revision>");
 	commands.emplace_back("RELEASE_MOUSE_BUTTONS");
 	commands.emplace_back("READ_MEM <addr> <width>, WRITE_MEM <addr> <width> <val>");
+	commands.emplace_back("READ_MEM_BLOCK <addr> <size>, WRITE_MEM_BLOCK <addr> <hex values...>");
 	commands.emplace_back("SET_AUTOCROP <0|1>, GET_AUTOCROP");
 	commands.emplace_back("INSERT_WHDLOAD <path>, EJECT_WHDLOAD, GET_WHDLOAD");
 #ifdef DEBUGGER
@@ -4490,6 +4546,8 @@ static void InitHandlers()
 	command_handlers[CMD_GET_CLIPBOARD_STATE] = HandleGetClipboardState;
 	command_handlers[CMD_READ_MEM] = HandleReadMem;
 	command_handlers[CMD_WRITE_MEM] = HandleWriteMem;
+	command_handlers[CMD_READ_MEM_BLOCK] = HandleReadMemBlock;
+	command_handlers[CMD_WRITE_MEM_BLOCK] = HandleWriteMemBlock;
 
 	command_handlers[CMD_EJECT_FLOPPY] = HandleEjectFloppy;
 	command_handlers[CMD_EJECT_CD] = HandleEjectCD;
