@@ -1081,35 +1081,44 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 		return make_response(false, {"Invalid address or width"});
 	}
 
-	std::vector<std::string> responses;
+	char buf[32];
+	std::string response;
 	auto *memory = get_real_address_debug(addr);
 
-	char buf[32];
 	for (int i = 0; i < size; ++i, ++memory) {
 		snprintf(buf, sizeof(buf), "%02X", *memory);
-		responses.emplace_back(buf);
+		response.append(buf);
 	}
 
-	return make_response(true, responses);
+	return make_response(true, {response});
 }
 
 static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 {
 	if (!currprefs.ipc_disable_logging) {
-		std::cout << "IPC: Received WRITE_MEM " << std::endl;
+		std::cout << "IPC: Received WRITE_MEM_BLOCK " << std::endl;
 	}
 
 	auto nb_of_args = args.size();
-	if (nb_of_args < 2) {
-		return make_response(false, {"Usage: WRITE_MEM <address> <hex values...>"});
+	if (nb_of_args != 2) {
+		return make_response(false, {"Usage: WRITE_MEM_BLOCK <address> <hex values block>"});
 	}
 
 	try {
 		uint32_t addr = std::stoul(args[0], nullptr, 0);
 		auto *memory = get_real_address_debug(addr);
 
-		for (int i = 1; i < nb_of_args; ++i, ++memory) {
-			*memory = std::stoul(args[i], nullptr, 16);
+		auto values_block = args[1];
+		auto value_ptr = values_block.c_str();
+
+		char value[3];
+		value[2] = '\0';
+
+		while (*value_ptr != '\0') {
+			value[0] = (value_ptr++)[0];
+			value[1] = (*value_ptr != '\0') ? (value_ptr++)[0] : '0';
+
+			*memory++ = std::stoul(value, nullptr, 16);
 		}
 	} catch (const std::exception& e) {
 		return make_response(false, {"Invalid address or value"});
@@ -3807,7 +3816,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SEND_MOUSE_ABS_GUARDED <x> <y> <button_mask> <runtime_id> <geometry_revision> <monitor_id> <input_config_revision>");
 	commands.emplace_back("RELEASE_MOUSE_BUTTONS");
 	commands.emplace_back("READ_MEM <addr> <width>, WRITE_MEM <addr> <width> <val>");
-	commands.emplace_back("READ_MEM_BLOCK <addr> <size>, WRITE_MEM_BLOCK <addr> <hex values...>");
+	commands.emplace_back("READ_MEM_BLOCK <addr> <size>, WRITE_MEM_BLOCK <addr> <hex values block>");
 	commands.emplace_back("SET_AUTOCROP <0|1>, GET_AUTOCROP");
 	commands.emplace_back("INSERT_WHDLOAD <path>, EJECT_WHDLOAD, GET_WHDLOAD");
 #ifdef DEBUGGER
