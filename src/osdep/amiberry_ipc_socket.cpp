@@ -1068,26 +1068,46 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received READ_MEM_BLOCK" << std::endl;
 	}
-	if (args.size() < 2) {
-		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size>"});
+	auto nb_of_args = args.size();
+	if (nb_of_args != 2 && nb_of_args != 4) {
+		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size> <width> <modulo>"});
 	}
 
-	uint32_t addr;
-	int size;
+	uint32_t addr, modulo;
+	int size, width;
 	try {
 		addr = std::stoul(args[0], nullptr, 0);
 		size = std::stoi(args[1]);
+
+		if (nb_of_args == 4) {
+			width = std::stoi(args[2]);
+			if (width == 0) {
+				throw std::invalid_argument("");
+			}
+			modulo = std::stoi(args[3]);
+		}
+		else {
+			width = 0;
+			modulo = 0;
+		}
 	} catch (const std::exception& e) {
-		return make_response(false, {"Invalid address or width"});
+		return make_response(false, {"Invalid address, size, width or modulo"});
 	}
 
 	char buf[32];
 	std::string response;
-	auto *memory = get_real_address_debug(addr);
 
-	for (int i = 0; i < size; ++i, ++memory) {
-		snprintf(buf, sizeof(buf), "%02X", *memory);
+	auto *memory = get_real_address_debug(addr);
+	auto width_left = width;
+
+	for (int i = 0; i < size; ++i) {
+		snprintf(buf, sizeof(buf), "%02x", *memory++);
 		response.append(buf);
+
+		if (modulo != 0 && --width_left == 0) {
+			memory += modulo;
+			width_left = width;
+		}
 	}
 
 	return make_response(true, {response});
@@ -1100,28 +1120,50 @@ static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 	}
 
 	auto nb_of_args = args.size();
-	if (nb_of_args != 2) {
-		return make_response(false, {"Usage: WRITE_MEM_BLOCK <address> <hex values block>"});
+	if (nb_of_args != 2 && nb_of_args != 4) {
+		return make_response(false, {
+							 "Usage: WRITE_MEM_BLOCK <address> <hex values block> <width> <modulo>"});
 	}
 
 	try {
-		uint32_t addr = std::stoul(args[0], nullptr, 0);
+		auto addr = std::stoul(args[0], nullptr, 0);
 		auto *memory = get_real_address_debug(addr);
 
 		auto values_block = args[1];
-		auto value_ptr = values_block.c_str();
+
+		uint32_t modulo;
+		int width;
+		if (nb_of_args == 4) {
+			width = std::stoi(args[2]);
+			if (width == 0) {
+				throw std::invalid_argument("");
+			}
+			modulo = std::stoi(args[3]);
+		}
+		else {
+			width = 0;
+			modulo = 0;
+		}
 
 		char value[3];
 		value[2] = '\0';
+
+		auto width_left = width;
+		auto value_ptr = values_block.c_str();
 
 		while (*value_ptr != '\0') {
 			value[0] = (value_ptr++)[0];
 			value[1] = (*value_ptr != '\0') ? (value_ptr++)[0] : '0';
 
 			*memory++ = std::stoul(value, nullptr, 16);
+
+			if (modulo != 0 && --width_left == 0) {
+				memory += modulo;
+				width_left = width;
+			}
 		}
 	} catch (const std::exception& e) {
-		return make_response(false, {"Invalid address or value"});
+		return make_response(false, {"Invalid address, value, width or modulo"});
 	}
 
 	return make_response(true);
@@ -3816,7 +3858,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SEND_MOUSE_ABS_GUARDED <x> <y> <button_mask> <runtime_id> <geometry_revision> <monitor_id> <input_config_revision>");
 	commands.emplace_back("RELEASE_MOUSE_BUTTONS");
 	commands.emplace_back("READ_MEM <addr> <width>, WRITE_MEM <addr> <width> <val>");
-	commands.emplace_back("READ_MEM_BLOCK <addr> <size>, WRITE_MEM_BLOCK <addr> <hex values block>");
+	commands.emplace_back("READ_MEM_BLOCK <addr> <size> <width> <modulo>, WRITE_MEM_BLOCK <addr> <hex values block> <width> <modulo>");
 	commands.emplace_back("SET_AUTOCROP <0|1>, GET_AUTOCROP");
 	commands.emplace_back("INSERT_WHDLOAD <path>, EJECT_WHDLOAD, GET_WHDLOAD");
 #ifdef DEBUGGER
