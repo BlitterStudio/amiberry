@@ -8514,11 +8514,11 @@ static void (*cpu_thread_current_run_func)(void);
 // back to its thread. Counting slows a custom register read by up to a
 // quarter, so the banks count only for CPU_THREAD_FLOOD_QUIET frames at a
 // time: the first count CPU_THREAD_FLOOD_PROBE_FIRST seconds into a hold,
-// so that a short flood ends a short hold, then at doubling intervals up to
-// CPU_THREAD_FLOOD_PROBE seconds while the flood lasts. A hold-off of
-// CPU_THREAD_FLOOD_HOLD_MIN seconds, doubled each time the flood comes back
-// soon after, only sends it back sooner or later if the count stays high;
-// it starts long enough not to cut the first counts short.
+// then at doubling intervals up to CPU_THREAD_FLOOD_PROBE seconds. If a
+// retry floods again before any quiet window on the worker, the count is
+// not a reliable way to end the next hold early. Wait for its full timeout
+// instead. The timeout starts at CPU_THREAD_FLOOD_HOLD_MIN seconds and
+// doubles on recurring floods up to CPU_THREAD_FLOOD_HOLD_MAX.
 // A reset, a state load, a CPU setting change or warp forgets the flood
 // (cpu_thread_flood_forget()).
 #define CPU_THREAD_FLOOD_FRAMES 10          // measured over this many frames
@@ -8538,7 +8538,6 @@ static void (*cpu_thread_current_run_func)(void);
 #define CPU_THREAD_FLOOD_SETTLE 2           // seconds on the thread before measuring
 static struct {
 	frame_time_t last, sum, hold_until, threaded_since, probe_at, probe_gap, released_at;
-	int refloods;   // holds in a row whose retry measured a flood at once
 	int quiet_windows;   // windows measured on the thread since the retry, with no flood
 	uae_u32 requests_seen;
 	int frames, late;
@@ -8735,19 +8734,14 @@ static void cpu_thread_check_flood()
 	f.hold_seconds = !f.hold_seconds ? CPU_THREAD_FLOOD_HOLD_MIN : std::min(f.hold_seconds * 2, CPU_THREAD_FLOOD_HOLD_MAX);
 	f.hold_until = now + syncbase * f.hold_seconds;
 	// The first count comes soon, so that a short flood ends a short hold.
-	// A retry whose very first measured window is a flood again means the
-	// count on the main thread saw less than the thread does (a workload can
-	// do that): each such re-flood doubles the wait for the first count,
-	// until the hold runs to its safety net, so that it cannot go back and
-	// forth. A flood that comes back after a quiet window is a new flood.
-	f.refloods = f.released_at && !f.quiet_windows ? std::min(f.refloods + 1, 16) : 0;
-	f.probe_gap = std::min((frame_time_t)(syncbase * CPU_THREAD_FLOOD_PROBE_FIRST) << f.refloods,
-		(frame_time_t)syncbase * f.hold_seconds);
-	f.probe_at = now + f.probe_gap;
-	if (f.refloods)
-		write_log(_T("CPU thread: the flood came back as soon as the CPU thread was tried again (%d in a row): ")
-			_T("the count on the main thread missed it; the next count waits %d s.\n"),
-			f.refloods, (int)(f.probe_gap / syncbase));
+	// If the retry immediately failed, do not probe again before the hold
+	// expires. The main-thread count missed the work the CPU thread sees.
+	const bool reflood = f.released_at && !f.quiet_windows;
+	f.probe_gap = syncbase * CPU_THREAD_FLOOD_PROBE_FIRST;
+	f.probe_at = reflood ? f.hold_until : now + f.probe_gap;
+	if (reflood)
+		write_log(_T("CPU thread: the flood came back as soon as the CPU thread was tried again; ")
+			_T("skipping early retry for this hold.\n"));
 	f.held = true;
 	write_log(_T("CPU thread: %u requests per frame, %d of %d frames long (%d%% on average): the CPU runs on the main thread for %d s.\n"),
 		requests / n, f.late, n, (int)(f.sum * 100 / (vsynctimebase * n)) - 100, f.hold_seconds);

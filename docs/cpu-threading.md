@@ -139,22 +139,21 @@ overrun by more than 4% and the worker made at least 4000 hardware requests
 per frame, the CPU moves to the main thread. The first 2 s on the thread
 (JIT compilation, display set-up) are not measured.
 
-While held on the main thread, the CPU's memory banks count the accesses that
-would have been requests, for 25 frames at a time (counting slows a custom
-register read by up to a quarter, so it is not left on). The first count comes
-a second into the hold, so that a short flood ends a short hold; while the
-flood lasts, the counts come at doubling intervals up to 10 s. The CPU returns
-to its thread when a count averages fewer than 2000 per frame, half the rate
-that starts a hold, so a workload near the limit does not move back and forth
-(each move flushes the JIT cache). If a retry's very first measured window is
-a flood again, the count on the main thread missed what the thread sees: each
-such re-flood doubles the wait for the next hold's first count, until the
-hold runs to its safety net, and the log says so. A flood that comes back
-after a quiet window on the thread is a new flood. A safety net returns it
-anyway after 16 s, after the first counts; each new flood doubles this, up to
-256 s, and a minute on the thread without one resets it. A reset,
-a state load, a CPU setting change or warp mode forgets the flood. The log
-reports each move.
+While held on the main thread, the CPU's memory banks count would-be requests
+for 25 frames at a time. Counting slows custom register reads, so it is not
+left on. The first count starts after one second. If the count averages fewer
+than 2000 requests per frame (half the rate that starts a hold), the worker
+can resume early. Otherwise the next count waits twice as long, up to 10 s.
+
+If a retry floods again in its first measured window, the main-thread count
+did not predict the worker's load. The next hold skips counting and runs to
+its timeout. This avoids repeatedly dropping frames while testing the same
+workload. A flood after a quiet window on the worker allows early probes again.
+
+The hold timeout starts at 16 s and doubles on recurring floods up to 256 s.
+A minute on the worker without a flood resets it. A reset, state load, CPU
+setting change or warp mode clears the flood state. The log reports each move
+and when a hold skips the early retry.
 
 ## Register snapshot
 
