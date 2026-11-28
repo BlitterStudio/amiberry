@@ -1821,24 +1821,21 @@ int main() {
     cpu_threaded_run = true;
     frames(500, 100, 0);
     flood();
-    assert(f.held && f.hold_seconds == 32 && f.refloods == 0);
+    assert(f.held && f.hold_seconds == 32);
     frames(76, 100, 0);
     assert(!f.held);
-    // A retry whose first measured window is a flood again (a workload the
-    // count on the main thread sees as quiet, such as beam polling): each
-    // such re-flood doubles the wait for the first count, 2 s, then 4 s.
-    flood();
-    assert(f.held && f.refloods == 1);
-    frames(76, 100, 0);
-    assert(f.held && cpu_thread_bank_mode() == CPU_BANKS_PLAIN);
-    frames(50, 100, 0);
-    assert(!f.held);
-    flood();
-    assert(f.held && f.refloods == 2);
-    frames(176, 100, 0);
-    assert(f.held);
-    frames(50, 100, 0);
-    assert(!f.held);
+    // The quiet probe was wrong: even with zero counted requests on the
+    // main thread, consecutive refloods must wait out their full holds.
+    const auto check_full_hold = [&](int seconds) {
+        flood();
+        assert(f.held && f.hold_seconds == seconds);
+        frames(seconds * 50 - 1, 100, 0);
+        assert(f.held && cpu_thread_bank_mode() == CPU_BANKS_PLAIN);
+        frame(100, 0);
+        assert(!f.held);
+    };
+    check_full_hold(64);
+    check_full_hold(128);
     // A flood that comes back after a quiet window on the thread is a new
     // flood (flood after flood with quiet work between): the first count
     // comes a second in again.
@@ -1847,23 +1844,15 @@ int main() {
     frames(11, 100, 0);       // one quiet window measured
     for (int i = 0; i < 20 && !f.held; i++)
         frame(150, 6000);
-    assert(f.held && f.refloods == 0 && f.probe_gap == syncbase * 1);
+    assert(f.held);
     cpu_threaded_run = false;
     frames(76, 100, 0);
     assert(!f.held);
-    // Re-floods past the safety net's length: the hold runs to the safety net.
-    f.refloods = 15;
-    flood();
-    assert(f.held && f.refloods == 16 && f.probe_gap == syncbase * f.hold_seconds);
-    // A count that stays high: only the safety net ends the hold.
-    const int hold = f.hold_seconds;
-    frames(hold * 50 - 1, 100, 6000);
-    assert(f.held);
-    frame(100, 6000);
-    assert(!f.held && f.hold_seconds == hold);
+    // The retry after that early release also floods; backoff stays capped.
+    check_full_hold(256);
     // A reset, a state load, warp: the flood is forgotten.
     flood();
-    assert(f.held && f.hold_seconds == std::min(hold * 2, 256));
+    assert(f.held && f.hold_seconds == 256);
     currprefs.turbo_emulation = true;
     frame(100, 0);
     assert(!f.held && !f.hold_seconds && cpu_thread_bank_mode() == CPU_BANKS_PLAIN);
