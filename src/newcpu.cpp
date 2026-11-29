@@ -134,6 +134,16 @@ static void cpu_thread_select(bool on);
 static void cpu_thread_flood_forget(const TCHAR *why);
 static int cpu_thread_slow_path();
 static void cpu_thread_safepoint();
+// INTENA's master bit on the CPU thread (see cpu_thread_inten_flush())
+static struct {
+	bool cpu;          // as the CPU thread wrote it
+	bool chipset;      // as the chipset has it
+	uae_u32 gen_seen;  // cpu_thread_ctl.inten_gen at the last resync
+	uae_u32 held;      // gen_seen | 1 while a Disable() is deferred, else 0
+} cpu_thread_inten;
+static inline void cpu_thread_inten_flush();
+static void cpu_thread_inten_resync();
+static inline void cpu_thread_inten_check();
 static bool cpu_thread_debugger_wait();
 static void cpu_thread_debugger_resume();
 #ifdef JIT
@@ -4738,6 +4748,7 @@ static struct alignas(64) {
 	int parked;                  // CPU_THREAD_RUNNING .. CPU_THREAD_IDLE_HELD
 	int debugger_waiting;
 	int (*function)(void *);
+	volatile uae_atomic inten_gen;  // see cpu_thread_intena_written()
 } cpu_thread_ctl;
 // Main thread only, written for every hardware access: kept apart from the
 // fields above, which the CPU thread reads.
@@ -4745,6 +4756,7 @@ static struct alignas(64) {
 	bool servicing;
 	bool loop_running;     // in run_cpu_thread()'s chipset loop
 	bool resume_deferred;  // paused at depth 0: released by cpu_thread_flush_resume()
+	bool intena_req;       // applying a CPU thread write of INTENA
 	uae_u32 requests_served;
 } cpu_thread_main;
 #define cpu_thread_ilvl (cpu_thread_ctl.ilvl)
@@ -5505,6 +5517,9 @@ static struct alignas(64) {
 	volatile uae_u32 addr;
 	volatile uae_u32 val;
 	volatile uae_u32 size;
+	// a deferred INTEN write: dropped if INTEN was written after inten_gen
+	bool inten_flush;
+	uae_u32 inten_gen;
 } cpu_thread_mailbox;
 #define cpu_thread_indirect_mode (cpu_thread_mailbox.mode)
 #define cpu_thread_indirect_addr (cpu_thread_mailbox.addr)
@@ -5553,6 +5568,7 @@ static void cpu_thread_safepoint()
 {
 	if (!cpu_worker || !__atomic_load_n(&cpu_thread_pause_requested, __ATOMIC_ACQUIRE))
 		return;
+	cpu_thread_inten_flush();
 #if defined(JIT) && defined(CPU_x86_64)
 	// a pause holder may save the FPU state: give it the x87 exceptions
 	fpu_jit_x87_thread_sync();
@@ -5565,6 +5581,8 @@ static void cpu_thread_safepoint()
 	cpu_thread_poll_while([] { return __atomic_load_n(&cpu_thread_pause_requested, __ATOMIC_ACQUIRE) != 0; });
 	while (__atomic_load_n(&cpu_thread_pause_requested, __ATOMIC_ACQUIRE))
 		uae_sem_wait(&cpu_resume_sema);
+	// the pause holder may have changed INTENA (state restore, debugger)
+	cpu_thread_inten_resync();
 	__atomic_store_n(&cpu_thread_parked, CPU_THREAD_RUNNING, __ATOMIC_RELEASE);
 	uae_sem_post(&cpu_park_sema);
 }
@@ -5581,6 +5599,7 @@ static void cpu_thread_safepoint()
 #define CPU_THREAD_IDLE_SPIN_NS 50000
 static void cpu_thread_idle_wait(bool spin)
 {
+	cpu_thread_inten_flush();
 #if defined(JIT) && defined(CPU_x86_64)
 	// a pause holder may save the FPU state: give it the x87 exceptions
 	fpu_jit_x87_thread_sync();
@@ -5605,8 +5624,11 @@ static void cpu_thread_idle_wait(bool spin)
 	for (;;) {
 		int idle = CPU_THREAD_IDLE;
 		if (__atomic_compare_exchange_n(&cpu_thread_parked, &idle, CPU_THREAD_RUNNING,
-				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+				false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+			// a pause may have held this thread meanwhile
+			cpu_thread_inten_resync();
 			return;
+		}
 		// held by a pause: wait for the resume to hand it back
 		if (!cpu_thread_poll_while([] { return __atomic_load_n(&cpu_thread_parked, __ATOMIC_ACQUIRE) == CPU_THREAD_IDLE_HELD; }))
 			uae_sem_trywait_delay(&cpu_resume_sema, 1);
@@ -5738,6 +5760,9 @@ static int do_specialties_thread()
 			// before raising a flag, so a level not visible yet leaves it set.
 			unset_special(SPCFLAG_INT | SPCFLAG_DOINT);
 			int intr = atomic_read(&cpu_thread_ilvl);
+			cpu_thread_inten_check();
+			if (!cpu_thread_inten.cpu && intr < 7)
+				intr = 0;
 			cpu_thread_snap_interrupt();
 			if (intr > regs.intmask || (intr == 7 && intr > regs.lastipl)) {
 				do_interrupt(intr);
@@ -5909,6 +5934,32 @@ static NOINLINE void cpu_thread_wake_main()
 		cpu_thread_wake_nap();
 }
 
+// A device thread (filesys, uaehf, bsdsocket...) raised a UAE interrupt. While
+// the guest idles, the main thread runs the chipset ahead and then waits in the
+// frame limiter, where interrupts were only looked at after the wait: every
+// filesystem packet waited up to a burst of lines (1 ms on average) for its
+// reply. Flag it for the limiter and wake the main thread if it sleeps, as
+// cpu_thread_post_request() does.
+// Device threads are not stopped with the CPU thread: the lock keeps a kick
+// from posting a semaphore that run_cpu_thread() is destroying.
+static struct {
+	std::mutex lock;
+	bool ready;                // under lock: the semaphores exist
+	volatile uae_atomic pending;
+} cpu_thread_uae_kick;
+void cpu_thread_uae_int_kick(void)
+{
+	std::lock_guard<std::mutex> lock(cpu_thread_uae_kick.lock);
+	if (!cpu_thread_uae_kick.ready)
+		return;
+	__atomic_store_n(&cpu_thread_uae_kick.pending, 1, __ATOMIC_SEQ_CST);
+	const int sleeping = __atomic_load_n(&cpu_thread_main_sleeping, __ATOMIC_SEQ_CST);
+	if (sleeping == 2)
+		cpu_thread_wake_nap();
+	else if (sleeping)
+		uae_sem_post(&cpu_request_sema);
+}
+
 // Request after addr/size/value: wake the main thread only if it sleeps, and
 // only the sleep it is in. A sleep that starts later sees the request
 // (cpu_thread_main_has_work()), so a nap leaves no count in the semaphore.
@@ -5922,6 +5973,90 @@ static inline void cpu_thread_post_request(uae_u32 mode)
 		else
 			uae_sem_post(&cpu_request_sema);
 	}
+}
+
+// INTENA's master bit (INTEN) on the CPU thread. AmigaOS clears and sets it
+// for every Disable() and Enable() (Wait(), Signal(), PutMsg()...), hundreds of
+// thousands of times a second, and each write was a round trip to the main
+// thread. The CPU thread keeps its own copy and masks levels 1-6 itself while
+// it is clear (do_specialties_thread()). An exact Disable() write ($4000) is
+// not sent; an exact Enable() write ($C000) is sent only if the chipset has
+// INTEN clear. The chipset is brought up to date before anything can see the
+// difference: an INTENAR read, any other INTENA write, STOP, a pause, a reset
+// and the end of the thread.
+
+// Bumped when INTEN is written by anything but a CPU thread write: the
+// Copper, or a write-only register read that writes INTENA (OCS/ECS).
+#define CUSTOM_INTENAR 0x01c
+#define CUSTOM_INTENA 0x09a
+#define INTF_INTEN 0x4000
+
+void cpu_thread_intena_written(uae_u16 v)
+{
+	if (!(v & INTF_INTEN) || cpu_thread_main.intena_req)
+		return;
+	// even: an odd value is a cpu_thread_inten.held tag
+	__atomic_fetch_add(&cpu_thread_ctl.inten_gen, 2, __ATOMIC_RELEASE);
+	// INTENA may not have changed (no doint()): a level the CPU thread
+	// held back must still be looked at again
+	set_special(SPCFLAG_INT);
+}
+
+static inline void cpu_thread_inten_publish()
+{
+	const bool held = !cpu_thread_inten.cpu && cpu_thread_inten.chipset;
+	__atomic_store_n(&cpu_thread_inten.held, held ? cpu_thread_inten.gen_seen | 1 : 0, __ATOMIC_RELAXED);
+}
+
+static void cpu_thread_inten_resync()
+{
+	cpu_thread_inten.gen_seen = __atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_ACQUIRE);
+	cpu_thread_inten.cpu = cpu_thread_inten.chipset = (__atomic_load_n(&intena, __ATOMIC_RELAXED) & INTF_INTEN) != 0;
+	cpu_thread_inten_publish();
+}
+
+// For the main thread: has the CPU thread a Disable() the chipset has not
+// seen? Chipset code that acts on INTEN itself (serial_rethink()) must
+// honour it. Any later INTEN write by the chipset supersedes it.
+bool cpu_thread_inten_held()
+{
+	return cpu_threaded_run && __atomic_load_n(&cpu_thread_inten.held, __ATOMIC_RELAXED)
+		== (__atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_RELAXED) | 1);
+}
+
+static inline void cpu_thread_inten_check()
+{
+	if (CPU_THREAD_RARE(__atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_ACQUIRE) != cpu_thread_inten.gen_seen))
+		cpu_thread_inten_resync();
+}
+
+// Does a size (0/1/2) access at addr touch custom register bytes lo..hi?
+static inline bool cpu_thread_custom_touches(uaecptr addr, int size, uae_u32 lo, uae_u32 hi)
+{
+	const uae_u32 a = addr & 0x1ff;
+	return a <= hi && a + (1u << size) - 1 >= lo
+		&& thread_mem_banks[bankindex(addr)] == &custom_bank;
+}
+
+static NOINLINE void cpu_thread_inten_flush_slow()
+{
+	cpu_thread_mailbox.inten_flush = true;
+	cpu_thread_mailbox.inten_gen = cpu_thread_inten.gen_seen;
+	cpu_thread_indirect_addr = 0xdff000 + CUSTOM_INTENA;
+	cpu_thread_indirect_size = 1;
+	cpu_thread_indirect_val = cpu_thread_inten.cpu ? 0x8000 | INTF_INTEN : INTF_INTEN;
+	cpu_thread_post_request(1);
+	cpu_thread_inten.chipset = cpu_thread_inten.cpu;
+	cpu_thread_wait_reply(0xff);
+	cpu_thread_inten_publish();
+	cpu_thread_inten_check();
+}
+
+static inline void cpu_thread_inten_flush()
+{
+	cpu_thread_inten_check();
+	if (CPU_THREAD_RARE(cpu_thread_inten.cpu != cpu_thread_inten.chipset))
+		cpu_thread_inten_flush_slow();
 }
 
 static inline void cpu_thread_post_reply(uae_u32 mode)
@@ -6367,6 +6502,9 @@ uae_u32 process_cpu_indirect_memory_read(uae_u32 addr, int size)
 		return data;
 	}
 
+	// INTENAR
+	if (CPU_THREAD_RARE(cpu_thread_inten.cpu != cpu_thread_inten.chipset) && cpu_thread_custom_touches(addr, size, CUSTOM_INTENAR, CUSTOM_INTENAR + 1))
+		cpu_thread_inten_flush();
 	uae_u32 snap;
 	if (cpu_thread_snap_read(thread_mem_banks[bankindex(addr)], addr, size, &snap))
 		return snap;
@@ -6398,11 +6536,38 @@ void process_cpu_indirect_memory_write(uae_u32 addr, uae_u32 data, int size)
 		return;
 	}
 
+	bool intena_write = false;
+	if (CPU_THREAD_RARE(cpu_thread_custom_touches(addr, size, CUSTOM_INTENA, CUSTOM_INTENA + 1))) {
+		// word data may arrive sign-extended
+		const uae_u32 w = data & 0xffff;
+		// Only the decoded register: Fat Gary sends other custom bank
+		// addresses to dummy_put()
+		if (addr == 0xdff000 + CUSTOM_INTENA && size == 1 && (w & ~0x8000) == INTF_INTEN) {
+			cpu_thread_inten_check();
+			cpu_thread_inten.cpu = (w & 0x8000) != 0;
+			cpu_thread_inten_publish();
+			if (cpu_thread_inten.cpu == cpu_thread_inten.chipset) {
+				// Enable(): take what is pending now
+				if (cpu_thread_inten.cpu)
+					set_special(SPCFLAG_INT);
+				return;
+			}
+			// Disable(): the chipset hears of it when it could matter
+			if (!cpu_thread_inten.cpu)
+				return;
+			cpu_thread_inten.chipset = true;
+		} else {
+			cpu_thread_inten_flush();
+			intena_write = true;
+		}
+	}
 	cpu_thread_indirect_addr = addr;
 	cpu_thread_indirect_size = size;
 	cpu_thread_indirect_val = data;
 	cpu_thread_post_request(1);
 	cpu_thread_wait_reply(0xff);
+	if (intena_write)
+		cpu_thread_inten_resync();
 }
 
 // A nasty blit (DMACON BLTPRI) keeps the CPU off the bus until it ends:
@@ -6470,6 +6635,15 @@ static inline bool service_cpu_indirect_request(bool chipset = false)
 	uaecptr addr = cpu_thread_indirect_addr;
 	uae_u32 data = cpu_thread_indirect_val;
 	uae_u32 size = cpu_thread_indirect_size;
+	if (CPU_THREAD_RARE(cpu_thread_mailbox.inten_flush)) {
+		cpu_thread_mailbox.inten_flush = false;
+		// the newer INTEN write wins
+		if (cpu_thread_mailbox.inten_gen != __atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_RELAXED)) {
+			cpu_thread_post_reply(0xff);
+			return true;
+		}
+	}
+	cpu_thread_main.intena_req = mode == 1 && cpu_thread_custom_touches(addr, size, CUSTOM_INTENA, CUSTOM_INTENA + 1);
 
 	cpu_thread_servicing = true;
 	cpu_thread_fault.hardware = false;
@@ -6495,6 +6669,7 @@ static inline bool service_cpu_indirect_request(bool chipset = false)
 		cpu_thread_fault.exception = int(prb);
 		mode = 0xfd;
 	} ENDTRY
+	cpu_thread_main.intena_req = false;
 	cpu_thread_servicing = false;
 	cpu_thread_requests_served++;
 	cpu_thread_served_credit += CPU_THREAD_INSN_CREDIT;
@@ -6529,13 +6704,21 @@ static bool cpu_thread_main_has_work()
 		|| (regs.spcflags & (SPCFLAG_CALLBACK | SPCFLAG_MODE_CHANGE));
 }
 
+// The frame limiter's waits also end for a UAE interrupt kick: only they
+// clear it (other waits would not sleep while it is pending).
+static bool cpu_thread_limiter_has_work()
+{
+	return cpu_thread_main_has_work()
+		|| __atomic_load_n(&cpu_thread_uae_kick.pending, __ATOMIC_SEQ_CST);
+}
+
 // Main thread: sleep up to ms. A request posts the semaphore only while
 // cpu_thread_main_sleeping is set (see cpu_thread_post_request()).
 // Resets, parking and debugger waits post it unconditionally.
-static void cpu_thread_main_sleep(int ms)
+static void cpu_thread_main_sleep(int ms, bool limiter = false)
 {
 	__atomic_store_n(&cpu_thread_main_sleeping, 1, __ATOMIC_SEQ_CST);
-	if (!cpu_thread_settle(cpu_thread_main_has_work))
+	if (!(limiter ? cpu_thread_settle(cpu_thread_limiter_has_work) : cpu_thread_settle(cpu_thread_main_has_work)))
 		uae_sem_trywait_delay(&cpu_request_sema, ms);
 	__atomic_store_n(&cpu_thread_main_sleeping, 0, __ATOMIC_RELAXED);
 }
@@ -6545,12 +6728,13 @@ static void cpu_thread_main_sleep(int ms)
 // thousand times a second, and the spin would cost more than a request waits.
 static void cpu_thread_main_nap(uae_u64 ns)
 {
+	// only the frame limiter naps
 	{
 		std::lock_guard<std::mutex> lock(cpu_thread_nap_lock);
 		cpu_thread_nap_woken = false;
 	}
 	__atomic_store_n(&cpu_thread_main_sleeping, 2, __ATOMIC_SEQ_CST);
-	if (!cpu_thread_main_has_work()) {
+	if (!cpu_thread_limiter_has_work()) {
 		std::unique_lock<std::mutex> lock(cpu_thread_nap_lock);
 		cpu_thread_nap_cv.wait_for(lock, std::chrono::nanoseconds(ns), [] { return cpu_thread_nap_woken; });
 	}
@@ -6596,8 +6780,12 @@ static void cpu_thread_main_wait_wake()
 	cpu_thread_flush_resume();
 	const uae_u64 start = SDL_GetTicksNS();
 	for (unsigned int spins = 1; regs.stopped; ++spins) {
-		if (service_cpu_indirect_request())
+		if (service_cpu_indirect_request()) {
+			// a request (an INTENA write) may have withdrawn the interrupt
+			if (!cpu_thread_interrupt_wakes(intlev()))
+				break;
 			continue;
+		}
 		service_cpu_thread_reset();
 		if (regs.halted || (regs.spcflags & (SPCFLAG_MODE_CHANGE | SPCFLAG_CPUINRESET))
 			|| __atomic_load_n(&cpu_thread_active, __ATOMIC_ACQUIRE) != 1
@@ -6709,11 +6897,17 @@ static int cpu_thread_entry(void *)
 {
 	cpu_worker = true;
 	__atomic_store_n(&cpu_thread_active, 1, __ATOMIC_RELEASE);
+	cpu_thread_inten_resync();
 	TRY(prb) {
 		cpu_thread_function(nullptr);
 	} CATCH(prb) {
 		write_log(_T("CPU worker stopped after unhandled exception %d.\n"), int(prb));
 		set_special(SPCFLAG_MODE_CHANGE);
+	} ENDTRY
+	// the main thread runs the CPU from now on: give it the INTEN this thread wrote
+	TRY(prb) {
+		cpu_thread_inten_flush();
+	} CATCH(prb) {
 	} ENDTRY
 #if defined(JIT_HAS_BUS_ERROR_RECOVERY)
 	jit_in_compiled_code = false;
@@ -6788,8 +6982,30 @@ static void run_cpu_thread(int (*f)(void *))
 	while (__atomic_load_n(&cpu_thread_active, __ATOMIC_ACQUIRE) == 0) {
 		sleep_millis(1);
 	}
+	{
+		std::lock_guard<std::mutex> lock(cpu_thread_uae_kick.lock);
+		cpu_thread_uae_kick.ready = true;
+	}
 
 	cpu_thread_main.loop_running = true;
+	// kicked: a UAE interrupt reply. doint() may have published the level
+	// already without waking a CPU thread in STOP (a second reply after the
+	// first was acknowledged and the CPU stopped again), so wake it anyway.
+	auto poll_intlev = [&intlev_prev](bool kicked = false) {
+		int intr = intlev();
+		if (intr != intlev_prev || (kicked && intr > 0)) {
+			atomic_set(&cpu_thread_ilvl, intr);
+			if (intr > 0) {
+				// Level changes made without doint() (forced or delayed IRQs)
+				// are only noticed here; raise the flag after storing the level.
+				set_special(SPCFLAG_INT);
+				uae_sem_post(&cpu_wakeup_sema);
+				if (cpu_thread_interrupt_wakes(intr))
+					cpu_thread_main_wait_wake();
+			}
+			intlev_prev = intr;
+		}
+	};
 	while (!(regs.spcflags & SPCFLAG_MODE_CHANGE)
 		&& __atomic_load_n(&cpu_thread_active, __ATOMIC_ACQUIRE) == 1) {
 		if (regs.spcflags & SPCFLAG_CALLBACK) {
@@ -6896,20 +7112,11 @@ static void run_cpu_thread(int (*f)(void *))
 				if (paced == 2 && CPU_THREAD_RARE(regs.spcflags & CPU_THREAD_KICK_FLAGS))
 					cpu_thread_kick();
 #endif
+				const bool kicked = __atomic_load_n(&cpu_thread_uae_kick.pending, __ATOMIC_RELAXED);
+				if (CPU_THREAD_RARE(kicked))
+					__atomic_store_n(&cpu_thread_uae_kick.pending, 0, __ATOMIC_SEQ_CST);
 				check_uae_int_request();
-				int intr = intlev();
-				if (intr != intlev_prev) {
-					atomic_set(&cpu_thread_ilvl, intr);
-					if (intr > 0) {
-						// Level changes made without doint() (forced or delayed IRQs)
-						// are only noticed here; raise the flag after storing the level.
-						set_special(SPCFLAG_INT);
-						uae_sem_post(&cpu_wakeup_sema);
-						if (cpu_thread_interrupt_wakes(intr))
-							cpu_thread_main_wait_wake();
-					}
-					intlev_prev = intr;
-				}
+				poll_intlev(kicked);
 			}
 		}
 
@@ -6948,6 +7155,11 @@ static void run_cpu_thread(int (*f)(void *))
 				while (next > c && next - c < vsyncmaxtime * 2) {
 					// Even during frame limiter sleep, service IO requests
 					service_cpu_indirect_request(true);
+					if (CPU_THREAD_RARE(__atomic_load_n(&cpu_thread_uae_kick.pending, __ATOMIC_RELAXED))) {
+						__atomic_store_n(&cpu_thread_uae_kick.pending, 0, __ATOMIC_SEQ_CST);
+						check_uae_int_request();
+						poll_intlev(true);
+					}
 					// Read spcflags only every 64 polls (and after a sleep):
 					// the CPU thread sets and clears its own flags on that
 					// line (exceptions, ends of JIT blocks), and a read per
@@ -6975,7 +7187,7 @@ static void run_cpu_thread(int (*f)(void *))
 					if (c - poll_until > 0) {
 						const frame_time_t left = next - c;
 						if (left >= syncbase / 1000) {
-							cpu_thread_main_sleep(1);
+							cpu_thread_main_sleep(1, true);
 							polls = 63;
 						} else if (left >= syncbase / 50000) {
 							// A wait shorter than a millisecond (a line while the
@@ -7011,6 +7223,11 @@ static void run_cpu_thread(int (*f)(void *))
 	__atomic_store_n(&cpu_thread_active, 0, __ATOMIC_RELEASE);
 	cpu_thread_pause_depth = 0;
 	unset_special(SPCFLAG_CPU_THREAD_SYNC);
+	{
+		std::lock_guard<std::mutex> lock(cpu_thread_uae_kick.lock);
+		cpu_thread_uae_kick.ready = false;
+		__atomic_store_n(&cpu_thread_uae_kick.pending, 0, __ATOMIC_RELAXED);
+	}
 	for (auto *sem : semaphores)
 		uae_sem_destroy(sem);
 }
@@ -7019,9 +7236,11 @@ static void run_cpu_thread(int (*f)(void *))
 static void custom_reset_cpu(bool hardreset, bool keyboardreset)
 {
 	if (is_cpu_thread()) {
+		cpu_thread_inten_flush();
 		__atomic_store_n(&cpu_thread_reset, 1 | (hardreset ? 2 : 0) | (keyboardreset ? 4 : 0), __ATOMIC_RELEASE);
 		cpu_thread_wake_main();
 		uae_sem_wait(&cpu_in_sema);
+		cpu_thread_inten_resync();
 	} else {
 		custom_reset(hardreset, keyboardreset);
 	}

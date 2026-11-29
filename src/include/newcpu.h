@@ -20,6 +20,9 @@ void cpu_thread_resume();
 bool cpu_thread_is_waiting_on_main();
 void cpu_thread_check_selection();
 void cpu_thread_charge_access(int cycles);
+// custom.cpp: INTENA was written (the threaded CPU keeps INTEN itself)
+void cpu_thread_intena_written(uae_u16 v);
+bool cpu_thread_inten_held();
 // Counting banks (memory.cpp) while a request flood holds the CPU on the main
 // thread: the accesses that would have been requests to the main thread.
 extern uae_u32 cpu_thread_flood_requests;

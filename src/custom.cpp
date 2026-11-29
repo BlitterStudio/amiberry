@@ -3418,11 +3418,16 @@ static void doint_delay_intena(uae_u16 v)
 static void INTENA(uae_u16 v)
 {
 	uae_u16 old = intena;
-	setclr(&intena, v);
+	uae_u16 nv = old;
+	setclr(&nv, v);
+	// the threaded CPU reads it (cpu_thread_inten_resync())
+	__atomic_store_n(&intena, nv, __ATOMIC_RELAXED);
 
-	if (old != intena) {
+	if (old != nv) {
 		doint_delay_intena(v);
 	}
+	if (cpu_threaded_run)
+		cpu_thread_intena_written(v);
 }
 
 static void INTREQ_nodelay(uae_u16 v)

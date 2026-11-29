@@ -50,9 +50,13 @@ void native2amiga_startup (void);
 extern smp_comm_pipe native2amiga_pending;
 #endif
 
+// newcpu.cpp: wake the threaded CPU's chipset loop for a UAE interrupt
+extern void cpu_thread_uae_int_kick(void);
+
 STATIC_INLINE void do_uae_int_requested (void)
 {
 	atomic_or(&uae_int_requested, 1);
+	cpu_thread_uae_int_kick();
 }
 
 #endif /* UAE_NATIVE2AMIGA_H */

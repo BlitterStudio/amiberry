@@ -803,6 +803,8 @@ int main() {
         thread = function(text, "static void run_cpu_thread(")
         start = thread.index("\t\tfor (int i = 0; i < cycles_to_do; i++)")
         batch = thread[start:thread.index("\n\t\tcheck_debugger();", start)]
+        start = thread.index("\tauto poll_intlev = ")
+        poll_intlev = thread[start:thread.index("\n\t};\n", start) + 4]
         run_cpp(r"""
 constexpr int CYCLE_UNIT = 512;
 constexpr int SPCFLAG_CPUINRESET = 1, SPCFLAG_MODE_CHANGE = 2, SPCFLAG_CALLBACK = 4;
@@ -842,11 +844,12 @@ void cpu_thread_main_wait_wake() {}
 void cpu_thread_flush_resume() {}
 struct { unsigned armed; } cpu_thread_snap_main;   // no register snapshot armed
 void cpu_thread_snap_publish(bool) { assert(false); }
+struct { int pending; } cpu_thread_uae_kick;
 """ + served_credit(text) + r"""
 void run_batch(int cycles_to_do) {
     uae_s64 tokens_seen = 0, credit = 0;
     int cck_cnt = 0, intlev_prev = 0;
-""" + batch + r"""
+""" + poll_intlev + batch + r"""
 }
 int main() {
     cpu_thread_paced = 1;
@@ -1106,6 +1109,9 @@ struct { bool armed; } cpu_thread_snap_main;
 void cpu_thread_snap_publish(bool) {}
 void debug();
 int cpu_thread_main_sleeping;
+// INTEN on the CPU thread (no INTENA traffic here)
+void cpu_thread_inten_flush() {}
+void cpu_thread_inten_resync() {}
 """ + wake_main(text) + "template <typename Busy>\n" + function(threaded, "static bool cpu_thread_poll_while(") +
                 function(threaded, "static void cpu_thread_safepoint(") +
                 function(threaded, "static void cpu_thread_idle_wait(") +
@@ -1508,6 +1514,69 @@ int main() {
 }
 """)
 
+    def test_threaded_cpu_held_disable_only_until_inten_is_written(self):
+        text = source("src/newcpu.cpp")
+        start = text.index("static struct {\n\tbool cpu;")
+        inten = text[start:text.index("} cpu_thread_inten;", start) + len("} cpu_thread_inten;")]
+        run_cpp(r"""
+#define INTF_INTEN 0x4000
+#define CPU_THREAD_RARE(x) (x)
+constexpr unsigned SPCFLAG_INT = 4;
+unsigned spcflags;
+void set_special(unsigned flag) { spcflags |= flag; }
+bool cpu_threaded_run = true;
+uae_u16 intena;
+struct { volatile uae_u32 inten_gen; } cpu_thread_ctl;
+struct { bool intena_req; } cpu_thread_main;
+void cpu_thread_intena_written(uae_u16 v);
+void setclr(uae_u16 v) { if (v & 0x8000) intena |= v & 0x7fff; else intena &= ~v; }
+// main thread: INTENA() as written by the CPU thread's mailbox request
+void cpu_write(uae_u16 v) {
+    cpu_thread_main.intena_req = true;
+    setclr(v);
+    cpu_thread_intena_written(v);
+    cpu_thread_main.intena_req = false;
+}
+// main thread: INTENA() as written by the Copper
+void copper_write(uae_u16 v) { setclr(v); cpu_thread_intena_written(v); }
+""" + inten + "\n" +
+                function(text, "void cpu_thread_intena_written(") +
+                function(text, "static inline void cpu_thread_inten_publish(") +
+                function(text, "static void cpu_thread_inten_resync(") +
+                function(text, "bool cpu_thread_inten_held(") + r"""
+// the CPU thread defers Disable() while the chipset has INTEN set
+void cpu_disable() {
+    cpu_thread_inten.cpu = false;
+    cpu_thread_inten_publish();
+}
+int main() {
+    // INTEN clear, then the CPU's own longword write sets INTEN and clears
+    // RBF in one request: nothing is deferred, so serial_rethink() must
+    // see INTEN set before the CPU thread resyncs.
+    cpu_thread_inten_resync();
+    assert(!cpu_thread_inten_held());
+    cpu_write(0xc800);
+    assert(!cpu_thread_inten_held());
+
+    // A deferred Disable() holds INTEN off for the chipset...
+    cpu_thread_inten_resync();
+    cpu_disable();
+    assert(cpu_thread_inten_held());
+    // ...until the chipset writes INTEN, even before the CPU thread resyncs.
+    copper_write(0xc000);
+    assert(cpu_thread_inten_held() == false && (spcflags & SPCFLAG_INT));
+    cpu_thread_inten_resync();
+    assert(!cpu_thread_inten_held());
+
+    // Writes of the source bits only do not supersede it.
+    cpu_disable();
+    copper_write(0x8800);
+    assert(cpu_thread_inten_held());
+    cpu_threaded_run = false;
+    assert(!cpu_thread_inten_held());
+}
+""")
+
     def test_threaded_cpu_mailbox_completes_during_mode_changes(self):
         text = source("src/newcpu.cpp")
         run_cpp(r"""
@@ -1600,6 +1669,22 @@ struct { unsigned spcflags = SPCFLAG_MODE_CHANGE; } regs;
 #define NOINLINE __attribute__((noinline))
 constexpr int CYCLE_UNIT = 512;
 constexpr uae_u64 CPU_THREAD_SETTLE_NS = 5000;
+// INTEN on the CPU thread: nothing here is a custom register
+#define CUSTOM_INTENAR 0x01c
+#define CUSTOM_INTENA 0x09a
+#define INTF_INTEN 0x4000
+constexpr unsigned SPCFLAG_INT = 4;
+void set_special(unsigned) { assert(false); }
+struct { bool cpu, chipset; } cpu_thread_inten;
+bool cpu_thread_custom_touches(uaecptr, int, uae_u32, uae_u32) { return false; }
+void cpu_thread_inten_check() {}
+void cpu_thread_inten_publish() {}
+void cpu_thread_inten_flush() { assert(false); }
+void cpu_thread_inten_resync() { assert(false); }
+struct { bool inten_flush; uae_u32 inten_gen; } cpu_thread_mailbox;
+struct { uae_atomic inten_gen; } cpu_thread_ctl;
+struct { bool intena_req; } cpu_thread_main;
+struct { uae_atomic pending; } cpu_thread_uae_kick;
 """ + function(text, "static inline bool cpu_thread_reply_ready(") +
                 "template <typename Ready>\n" +
                 function(text, "static bool cpu_thread_settle(") +
@@ -1609,6 +1694,7 @@ constexpr uae_u64 CPU_THREAD_SETTLE_NS = 5000;
                 function(text, "static inline void cpu_thread_post_request(") +
                 function(text, "static inline void cpu_thread_post_reply(") +
                 function(text, "static bool cpu_thread_main_has_work(") +
+                function(text, "static bool cpu_thread_limiter_has_work(") +
                 function(text, "static void cpu_thread_main_sleep(") +
                 function(text, "static void cpu_thread_main_nap(") +
                 function(text, "uae_u32 process_cpu_indirect_memory_read(") +

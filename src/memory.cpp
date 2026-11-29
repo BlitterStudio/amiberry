@@ -3774,7 +3774,9 @@ static void REGPARAM2 countcpu_lput(uaecptr addr, uae_u32 l)
 }
 static void REGPARAM2 countcpu_wput(uaecptr addr, uae_u32 w)
 {
-	cpu_thread_flood_requests++;
+	// the CPU thread does not send Disable() and Enable() (INTEN alone)
+	if (addr != 0xdff09a || (w & 0x7fff) != 0x4000)
+		cpu_thread_flood_requests++;
 	thread_mem_banks[bankindex(addr)]->wput(addr, w);
 }
 static void REGPARAM2 countcpu_bput(uaecptr addr, uae_u32 b)
