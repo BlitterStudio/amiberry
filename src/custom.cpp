@@ -3423,6 +3423,8 @@ static void INTENA(uae_u16 v)
 	if (old != intena) {
 		doint_delay_intena(v);
 	}
+	if (cpu_threaded_run)
+		cpu_thread_intena_written(v);
 }
 
 static void INTREQ_nodelay(uae_u16 v)
