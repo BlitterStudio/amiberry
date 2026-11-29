@@ -136,9 +136,10 @@ static int cpu_thread_slow_path();
 static void cpu_thread_safepoint();
 // INTENA's master bit on the CPU thread (see cpu_thread_inten_flush())
 static struct {
-	bool cpu;          // as the CPU thread wrote it (read by the main thread)
+	bool cpu;          // as the CPU thread wrote it
 	bool chipset;      // as the chipset has it
 	uae_u32 gen_seen;  // cpu_thread_ctl.inten_gen at the last resync
+	uae_u32 held;      // gen_seen | 1 while a Disable() is deferred, else 0
 } cpu_thread_inten;
 static inline void cpu_thread_inten_flush();
 static void cpu_thread_inten_resync();
@@ -5994,26 +5995,33 @@ void cpu_thread_intena_written(uae_u16 v)
 {
 	if (!(v & INTF_INTEN) || cpu_thread_main.intena_req)
 		return;
-	__atomic_fetch_add(&cpu_thread_ctl.inten_gen, 1, __ATOMIC_RELEASE);
+	// even: an odd value is a cpu_thread_inten.held tag
+	__atomic_fetch_add(&cpu_thread_ctl.inten_gen, 2, __ATOMIC_RELEASE);
 	// INTENA may not have changed (no doint()): a level the CPU thread
 	// held back must still be looked at again
 	set_special(SPCFLAG_INT);
 }
 
+static inline void cpu_thread_inten_publish()
+{
+	const bool held = !cpu_thread_inten.cpu && cpu_thread_inten.chipset;
+	__atomic_store_n(&cpu_thread_inten.held, held ? cpu_thread_inten.gen_seen | 1 : 0, __ATOMIC_RELAXED);
+}
+
 static void cpu_thread_inten_resync()
 {
 	cpu_thread_inten.gen_seen = __atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_ACQUIRE);
-	cpu_thread_inten.chipset = (__atomic_load_n(&intena, __ATOMIC_RELAXED) & INTF_INTEN) != 0;
-	__atomic_store_n(&cpu_thread_inten.cpu, cpu_thread_inten.chipset, __ATOMIC_RELAXED);
+	cpu_thread_inten.cpu = cpu_thread_inten.chipset = (__atomic_load_n(&intena, __ATOMIC_RELAXED) & INTF_INTEN) != 0;
+	cpu_thread_inten_publish();
 }
 
 // For the main thread: has the CPU thread a Disable() the chipset has not
 // seen? Chipset code that acts on INTEN itself (serial_rethink()) must
-// honour it. Right after a Copper write of INTEN this may say so until the
-// CPU thread resyncs.
+// honour it. Any later INTEN write by the chipset supersedes it.
 bool cpu_thread_inten_held()
 {
-	return cpu_threaded_run && !__atomic_load_n(&cpu_thread_inten.cpu, __ATOMIC_RELAXED);
+	return cpu_threaded_run && __atomic_load_n(&cpu_thread_inten.held, __ATOMIC_RELAXED)
+		== (__atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_RELAXED) | 1);
 }
 
 static inline void cpu_thread_inten_check()
@@ -6040,6 +6048,7 @@ static NOINLINE void cpu_thread_inten_flush_slow()
 	cpu_thread_post_request(1);
 	cpu_thread_inten.chipset = cpu_thread_inten.cpu;
 	cpu_thread_wait_reply(0xff);
+	cpu_thread_inten_publish();
 	cpu_thread_inten_check();
 }
 
@@ -6535,7 +6544,8 @@ void process_cpu_indirect_memory_write(uae_u32 addr, uae_u32 data, int size)
 		// addresses to dummy_put()
 		if (addr == 0xdff000 + CUSTOM_INTENA && size == 1 && (w & ~0x8000) == INTF_INTEN) {
 			cpu_thread_inten_check();
-			__atomic_store_n(&cpu_thread_inten.cpu, (w & 0x8000) != 0, __ATOMIC_RELAXED);
+			cpu_thread_inten.cpu = (w & 0x8000) != 0;
+			cpu_thread_inten_publish();
 			if (cpu_thread_inten.cpu == cpu_thread_inten.chipset) {
 				// Enable(): take what is pending now
 				if (cpu_thread_inten.cpu)
