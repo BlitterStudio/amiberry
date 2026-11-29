@@ -136,7 +136,7 @@ static int cpu_thread_slow_path();
 static void cpu_thread_safepoint();
 // INTENA's master bit on the CPU thread (see cpu_thread_inten_flush())
 static struct {
-	bool cpu;          // as the CPU thread wrote it
+	bool cpu;          // as the CPU thread wrote it (read by the main thread)
 	bool chipset;      // as the chipset has it
 	uae_u32 gen_seen;  // cpu_thread_ctl.inten_gen at the last resync
 } cpu_thread_inten;
@@ -5988,7 +5988,6 @@ static inline void cpu_thread_post_request(uae_u32 mode)
 // Copper, or a write-only register read that writes INTENA (OCS/ECS).
 #define CUSTOM_INTENAR 0x01c
 #define CUSTOM_INTENA 0x09a
-#define CUSTOM_INTREQ 0x09c
 #define INTF_INTEN 0x4000
 
 void cpu_thread_intena_written(uae_u16 v)
@@ -6004,7 +6003,17 @@ void cpu_thread_intena_written(uae_u16 v)
 static void cpu_thread_inten_resync()
 {
 	cpu_thread_inten.gen_seen = __atomic_load_n(&cpu_thread_ctl.inten_gen, __ATOMIC_ACQUIRE);
-	cpu_thread_inten.cpu = cpu_thread_inten.chipset = (__atomic_load_n(&intena, __ATOMIC_RELAXED) & INTF_INTEN) != 0;
+	cpu_thread_inten.chipset = (__atomic_load_n(&intena, __ATOMIC_RELAXED) & INTF_INTEN) != 0;
+	__atomic_store_n(&cpu_thread_inten.cpu, cpu_thread_inten.chipset, __ATOMIC_RELAXED);
+}
+
+// For the main thread: has the CPU thread a Disable() the chipset has not
+// seen? Chipset code that acts on INTEN itself (serial_rethink()) must
+// honour it. Right after a Copper write of INTEN this may say so until the
+// CPU thread resyncs.
+bool cpu_thread_inten_held()
+{
+	return cpu_threaded_run && !__atomic_load_n(&cpu_thread_inten.cpu, __ATOMIC_RELAXED);
 }
 
 static inline void cpu_thread_inten_check()
@@ -6526,7 +6535,7 @@ void process_cpu_indirect_memory_write(uae_u32 addr, uae_u32 data, int size)
 		// addresses to dummy_put()
 		if (addr == 0xdff000 + CUSTOM_INTENA && size == 1 && (w & ~0x8000) == INTF_INTEN) {
 			cpu_thread_inten_check();
-			cpu_thread_inten.cpu = (w & 0x8000) != 0;
+			__atomic_store_n(&cpu_thread_inten.cpu, (w & 0x8000) != 0, __ATOMIC_RELAXED);
 			if (cpu_thread_inten.cpu == cpu_thread_inten.chipset) {
 				// Enable(): take what is pending now
 				if (cpu_thread_inten.cpu)
@@ -6541,12 +6550,6 @@ void process_cpu_indirect_memory_write(uae_u32 addr, uae_u32 data, int size)
 			cpu_thread_inten_flush();
 			intena_write = true;
 		}
-	} else if (CPU_THREAD_RARE(cpu_thread_inten.cpu != cpu_thread_inten.chipset)
-			&& cpu_thread_custom_touches(addr, size, CUSTOM_INTREQ, CUSTOM_INTREQ + 1)
-			&& (size != 1 || (data & 0x8800) == 0x0800)) {
-		// clearing RBF: serial_rethink() sets it again while INTEN is set
-		// and SERDATR is unread
-		cpu_thread_inten_flush();
 	}
 	cpu_thread_indirect_addr = addr;
 	cpu_thread_indirect_size = size;

@@ -486,7 +486,8 @@ void serial_rethink()
 		// We get here if program cleared RBF bit but didn't yet read SERDATR
 		// Without this hack data can be lost when using fast emulation modes
 		// and physical serial port or internally emulated serial devices.
-		if (sdr && (intena & (1 << 11)) && (intena & (1 << 14)) && !(intreq & (1 << 11))) {
+		// A threaded CPU may hold a Disable() the chipset has not seen yet
+		if (sdr && (intena & (1 << 11)) && (intena & (1 << 14)) && !cpu_thread_inten_held() && !(intreq & (1 << 11))) {
 			INTREQ_INT(11, 0);
 		}
 	}

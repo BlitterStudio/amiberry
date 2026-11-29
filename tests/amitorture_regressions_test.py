@@ -1609,7 +1609,6 @@ constexpr uae_u64 CPU_THREAD_SETTLE_NS = 5000;
 // INTEN on the CPU thread: nothing here is a custom register
 #define CUSTOM_INTENAR 0x01c
 #define CUSTOM_INTENA 0x09a
-#define CUSTOM_INTREQ 0x09c
 #define INTF_INTEN 0x4000
 constexpr unsigned SPCFLAG_INT = 4;
 void set_special(unsigned) { assert(false); }
