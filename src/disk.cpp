@@ -156,7 +156,7 @@ typedef struct {
 	int revolutions;
 } trackid;
 
-#define MAX_TRACKS (2 * 83)
+#define MAX_TRACKS (2 * 84) // Two sides, including cylinder 83.
 
 /* We have three kinds of Amiga floppy drives
 * - internal A500/A2000 drive:
@@ -1020,9 +1020,9 @@ int DISK_validate_filename (struct uae_prefs *p, const TCHAR *fname_in, int num,
 static void updatemfmpos (drive *drv)
 {
 	if (drv->prevtracklen) {
-		drv->mfmpos = drv->mfmpos * (drv->tracklen * 1000 / drv->prevtracklen) / 1000;
-		if (drv->mfmpos >= drv->tracklen)
-			drv->mfmpos = drv->tracklen - 1;
+		const uae_s64 scaled = static_cast<uae_s64>(drv->mfmpos)
+			* (static_cast<uae_s64>(drv->tracklen) * 1000 / drv->prevtracklen) / 1000;
+		drv->mfmpos = scaled < 0 ? 0 : scaled >= drv->tracklen ? drv->tracklen - 1 : static_cast<int>(scaled);
 	}
 	drv->mfmpos %= drv->tracklen;
 	drv->prevtracklen = drv->tracklen;
@@ -1508,7 +1508,7 @@ static int drive_insert (drive *drv, struct uae_prefs *p, int dnum, const TCHAR 
 			drv->diskfile = NULL;
 			return 0;
 		}
-		drv->num_tracks = num_tracks;
+		drv->num_tracks = min(num_tracks, MAX_TRACKS);
 		drv->filetype = ADF_SCP;
 #endif
 #ifdef FDI2RAW
@@ -2390,18 +2390,20 @@ static void decode_diskspare(drive *drv, int tside)
 static void drive_fill_bigbuf(drive *drv, int tside, int force)
 {
 	int tr = drv->cyl * 2 + tside;
-	trackid *ti = drv->trackdata + tr;
 	bool retrytrack;
 	int rev = -1;
 
+	if (tr < 0 || tr >= MAX_TRACKS || tr >= drv->num_tracks
 #ifdef FLOPPYBRIDGE
-	if ((!drv->diskfile && !drv->catweasel && !drv->bridge) || tr >= drv->num_tracks) {
+		|| (!drv->diskfile && !drv->catweasel && !drv->bridge)
 #else
-	if ((!drv->diskfile && !drv->catweasel) || tr >= drv->num_tracks) {
+		|| (!drv->diskfile && !drv->catweasel)
 #endif
+	) {
 		track_reset(drv, true);
 		return;
 	}
+	trackid *ti = drv->trackdata + tr;
 
 	if (!force && drv->catweasel) {
 		drv->buffered_cyl = -1;
@@ -2467,7 +2469,12 @@ static void drive_fill_bigbuf(drive *drv, int tside, int force)
 	} else if (drv->filetype == ADF_SCP) {
 
 #ifdef SCP
-		scp_loadtrack(drv->bigmfmbuf, drv->tracktiming, drv->drvnum, tr, &drv->tracklen, &drv->multi_revolution, &drv->skipoffset, &drv->lastrev, retrytrack);
+		drv->multi_revolution = scp_loadtrack(drv->bigmfmbuf, drv->tracktiming, MAXMFMBUF,
+			drv->drvnum, tr, &drv->tracklen);
+		if (!drv->multi_revolution) {
+			drv->tracklen = 0;
+			drv->tracktiming[0] = 0;
+		}
 #endif
 
 	} else if (drv->filetype == ADF_FDI) {
@@ -3934,7 +3941,16 @@ static void fetchnextrevolution (drive *drv)
 		break;
 	case ADF_SCP:
 #ifdef SCP
-		scp_loadrevolution(drv->bigmfmbuf, drv->drvnum, drv->tracktiming, &drv->tracklen);
+		if (scp_loadrevolution(drv->bigmfmbuf, drv->tracktiming, MAXMFMBUF, drv->drvnum, &drv->tracklen)) {
+			drv->mfmpos %= drv->tracklen;
+			drv->prevtracklen = drv->tracklen;
+		} else {
+			drv->multi_revolution = 0;
+			const int buffered_side = drv->buffered_side;
+			track_reset(drv, false);
+			drv->buffered_side = buffered_side;
+			drv->trackspeed = get_floppy_speed_from_image(drv);
+		}
 #endif
 		break;
 	case ADF_FDI:

@@ -33,17 +33,16 @@ struct scpdrive {
 
     /* Raw track data. */
     uint16_t *dat;
-    unsigned int datsz;
 
     unsigned int revs;       /* stored disk revolutions */
-    unsigned int dat_idx;    /* current index into dat[] */
-    unsigned int index_pos;  /* next index offset */
+    size_t dat_idx;          /* current index into dat[] */
+    size_t index_pos;        /* next index offset */
     unsigned int rev;
 
-    int total_ticks;         /* total ticks to final index pulse */
-    int acc_ticks;           /* accumulated ticks so far */
+    int64_t total_ticks;    /* total ticks to final index pulse */
+    int64_t acc_ticks;      /* accumulated ticks so far */
 
-    unsigned int index_off[MAX_REVS]; /* data offsets of each index */
+    size_t index_off[MAX_REVS]; /* data offsets of each index */
 
     /* Accumulated read latency in nanosecs. */
     uint64_t latency;
@@ -52,7 +51,7 @@ struct scpdrive {
     enum pll_mode pll_mode;
 
     /* Flux-based streams. */
-    int flux;                /* Nanoseconds to next flux reversal */
+    int64_t flux;            /* Nanoseconds to next flux reversal */
     int clock, clock_centre; /* Clock base value in nanoseconds */
     unsigned int clocked_zeros;
 };
@@ -72,9 +71,7 @@ int scp_open(struct zfile *zf, int drv, int *num_tracks)
 
     scp_close(drv);
 
-    zfile_fread(header, sizeof(header), 1, zf);
-
-    if (memcmp(header, "SCP", 3) != 0) {
+    if (zfile_fread(header, sizeof(header), 1, zf) != 1 || memcmp(header, "SCP", 3) != 0) {
         write_log(_T("SCP file header missing\n"));
 		return 0;
     }
@@ -106,60 +103,60 @@ void scp_close(int drv)
     memset(d, 0, sizeof(*d));
 }
 
-int scp_loadtrack(
-    uae_u16 *mfmbuf, uae_u16 *tracktiming, int drv,
-    int track, int *tracklength, int *multirev,
-    int *gapoffset, int *nextrev, bool setrev)
+bool scp_loadtrack(
+    uae_u16 *mfmbuf, uae_u16 *tracktiming, unsigned int buffer_words,
+    int drv, int track, int *tracklength)
 {
     struct scpdrive *d = &drive[drv];
     uint8_t trk_header[4];
     uint32_t longwords[3];
-    unsigned int rev, trkoffset[MAX_REVS];
-    uint32_t hdr_offset, tdh_offset;
-
-    *multirev = 1;
-    *gapoffset = -1;
 
     xfree(d->dat);
-    d->dat = NULL;
-    d->datsz = 0;
-    
-    hdr_offset = 0x10 + track*sizeof(uint32_t);
+    d->dat = nullptr;
 
-    zfile_fseek(d->zf, hdr_offset, SEEK_SET);
+    const uae_s64 hdr_offset = 0x10 + track * static_cast<uae_s64>(sizeof(uint32_t));
+    if (zfile_fseek(d->zf, hdr_offset, SEEK_SET)
+        || zfile_fread(longwords, sizeof(uint32_t), 1, d->zf) != 1)
+        return false;
 
-    zfile_fread(longwords, sizeof(uint32_t), 1, d->zf);
-    tdh_offset = le32toh(longwords[0]);
+    const uint32_t tdh_offset = le32toh(longwords[0]);
+    if (!tdh_offset || zfile_fseek(d->zf, tdh_offset, SEEK_SET)
+        || zfile_fread(trk_header, sizeof(trk_header), 1, d->zf) != 1
+        || memcmp(trk_header, "TRK", 3) != 0 || trk_header[3] != track)
+        return false;
 
-    zfile_fseek(d->zf, tdh_offset, SEEK_SET);
-
-    zfile_fread(trk_header, sizeof(trk_header), 1, d->zf);
-    if (memcmp(trk_header, "TRK", 3) != 0)
-        return 0;
-
-    if (trk_header[3] != track)
-        return 0;
-
+    const uae_s64 file_size = zfile_size(d->zf);
+    uae_s64 trkoffset[MAX_REVS];
+    size_t words = 0;
     d->total_ticks = 0;
-    for (rev = 0 ; rev < d->revs ; rev++) {
-        zfile_fread(longwords, sizeof(longwords), 1, d->zf);
-        trkoffset[rev] = tdh_offset + le32toh(longwords[2]);
-        d->index_off[rev] = le32toh(longwords[1]);
+    for (unsigned int rev = 0; rev < d->revs; rev++) {
+        if (zfile_fread(longwords, sizeof(longwords), 1, d->zf) != 1)
+            return false;
+        const uae_s64 offset = static_cast<uae_s64>(tdh_offset) + le32toh(longwords[2]);
+        const uint32_t count = le32toh(longwords[1]);
+        if (!count || offset > file_size || count > (file_size - offset) / sizeof(*d->dat)
+            || count > SIZE_MAX / sizeof(*d->dat) - words)
+            return false;
+        trkoffset[rev] = offset;
+        words += count;
+        d->index_off[rev] = words;
         d->total_ticks += le32toh(longwords[0]);
-        d->datsz += d->index_off[rev];
     }
 
-    d->dat = xmalloc(uint16_t, d->datsz * sizeof(d->dat[0]));
-    d->datsz = 0;
-
-    for (rev = 0 ; rev < d->revs ; rev++) {
-        zfile_fseek(d->zf, trkoffset[rev], SEEK_SET);
-        zfile_fread(&d->dat[d->datsz],
-                    d->index_off[rev] * sizeof(d->dat[0]), 1,
-                    d->zf);
-        d->datsz += d->index_off[rev];
-        d->index_off[rev] = d->datsz;
+    uint16_t *data = xmalloc(uint16_t, words);
+    if (!data)
+        return false;
+    size_t pos = 0;
+    for (unsigned int rev = 0; rev < d->revs; rev++) {
+        const size_t count = d->index_off[rev] - pos;
+        if (zfile_fseek(d->zf, trkoffset[rev], SEEK_SET)
+            || zfile_fread(data + pos, sizeof(*data), count, d->zf) != count) {
+            xfree(data);
+            return false;
+        }
+        pos += count;
     }
+    d->dat = data;
 
     d->track = track;
     d->pll_mode = PLL_authentic;
@@ -171,13 +168,18 @@ int scp_loadtrack(
     d->clocked_zeros = 0;
     d->acc_ticks = 0;
 
-    scp_loadrevolution(mfmbuf, drv, tracktiming, tracklength);
-    return 1;
+    if (scp_loadrevolution(mfmbuf, tracktiming, buffer_words, drv, tracklength))
+        return true;
+
+    xfree(d->dat);
+    d->dat = nullptr;
+    return false;
 }
 
-static int scp_next_flux(struct scpdrive *d)
+static int64_t scp_next_flux(struct scpdrive *d)
 {
-    uint32_t val = 0, flux, t;
+    int64_t val = 0;
+    uint16_t t;
 
     if (d->rev == d->revs) {
         d->rev = d->dat_idx = 0;
@@ -207,13 +209,12 @@ static int scp_next_flux(struct scpdrive *d)
 
     d->acc_ticks += val;
 
-    flux = val * SCK_NS_PER_TICK;
-    return (int)flux;
+    return val * SCK_NS_PER_TICK;
 }
 
 static int flux_next_bit(struct scpdrive *d)
 {
-    int new_flux;
+    int64_t new_flux;
 
     while (d->flux < (d->clock/2)) {
         if ((new_flux = scp_next_flux(d)) == -1)
@@ -256,9 +257,9 @@ static int flux_next_bit(struct scpdrive *d)
     return 1;
 }
 
-void scp_loadrevolution(
-    uae_u16 *mfmbuf, int drv, uae_u16 *tracktiming,
-    int *tracklength)
+bool scp_loadrevolution(
+    uae_u16 *mfmbuf, uae_u16 *tracktiming, unsigned int buffer_words,
+    int drv, int *tracklength)
 {
     struct scpdrive *d = &drive[drv];
     uint64_t prev_latency;
@@ -268,6 +269,9 @@ void scp_loadrevolution(
 
     d->latency = prev_latency = 0;
     for (i = 0; (b = flux_next_bit(d)) != -1; i++) {
+        // Timing consumes one word per 8 bits; MFM consumes one per 16.
+        if ((i >> 3) >= buffer_words)
+            return false;
         if ((i & 15) == 0)
             mfmbuf[i>>4] = 0;
         if (b)
@@ -278,6 +282,9 @@ void scp_loadrevolution(
         }
     }
 
+    if (i < 8)
+        return false;
+
     if (i & 7)
         tracktiming[i>>3] = (uae_u16)(((d->latency - prev_latency) * 8) / (i & 7));
 
@@ -286,4 +293,5 @@ void scp_loadrevolution(
         tracktiming[j] = ((uint32_t)tracktiming[j] * 1000u) / av_latency;
 
     *tracklength = i;
+    return true;
 }
