@@ -803,6 +803,8 @@ int main() {
         thread = function(text, "static void run_cpu_thread(")
         start = thread.index("\t\tfor (int i = 0; i < cycles_to_do; i++)")
         batch = thread[start:thread.index("\n\t\tcheck_debugger();", start)]
+        start = thread.index("\tauto poll_intlev = ")
+        poll_intlev = thread[start:thread.index("\n\t};\n", start) + 4]
         run_cpp(r"""
 constexpr int CYCLE_UNIT = 512;
 constexpr int SPCFLAG_CPUINRESET = 1, SPCFLAG_MODE_CHANGE = 2, SPCFLAG_CALLBACK = 4;
@@ -842,11 +844,12 @@ void cpu_thread_main_wait_wake() {}
 void cpu_thread_flush_resume() {}
 struct { unsigned armed; } cpu_thread_snap_main;   // no register snapshot armed
 void cpu_thread_snap_publish(bool) { assert(false); }
+struct { int pending; } cpu_thread_uae_kick;
 """ + served_credit(text) + r"""
 void run_batch(int cycles_to_do) {
     uae_s64 tokens_seen = 0, credit = 0;
     int cck_cnt = 0, intlev_prev = 0;
-""" + batch + r"""
+""" + poll_intlev + batch + r"""
 }
 int main() {
     cpu_thread_paced = 1;
@@ -1106,6 +1109,9 @@ struct { bool armed; } cpu_thread_snap_main;
 void cpu_thread_snap_publish(bool) {}
 void debug();
 int cpu_thread_main_sleeping;
+// INTEN on the CPU thread (no INTENA traffic here)
+void cpu_thread_inten_flush() {}
+void cpu_thread_inten_resync() {}
 """ + wake_main(text) + "template <typename Busy>\n" + function(threaded, "static bool cpu_thread_poll_while(") +
                 function(threaded, "static void cpu_thread_safepoint(") +
                 function(threaded, "static void cpu_thread_idle_wait(") +
@@ -1600,6 +1606,22 @@ struct { unsigned spcflags = SPCFLAG_MODE_CHANGE; } regs;
 #define NOINLINE __attribute__((noinline))
 constexpr int CYCLE_UNIT = 512;
 constexpr uae_u64 CPU_THREAD_SETTLE_NS = 5000;
+// INTEN on the CPU thread: nothing here is a custom register
+#define CUSTOM_INTENAR 0x01c
+#define CUSTOM_INTENA 0x09a
+#define CUSTOM_INTREQ 0x09c
+#define INTF_INTEN 0x4000
+constexpr unsigned SPCFLAG_INT = 4;
+void set_special(unsigned) { assert(false); }
+struct { bool cpu, chipset; } cpu_thread_inten;
+bool cpu_thread_custom_touches(uaecptr, int, uae_u32, uae_u32) { return false; }
+void cpu_thread_inten_check() {}
+void cpu_thread_inten_flush() { assert(false); }
+void cpu_thread_inten_resync() { assert(false); }
+struct { bool inten_flush; uae_u32 inten_gen; } cpu_thread_mailbox;
+struct { uae_atomic inten_gen; } cpu_thread_ctl;
+struct { bool intena_req; } cpu_thread_main;
+struct { uae_atomic pending; } cpu_thread_uae_kick;
 """ + function(text, "static inline bool cpu_thread_reply_ready(") +
                 "template <typename Ready>\n" +
                 function(text, "static bool cpu_thread_settle(") +
@@ -1609,6 +1631,7 @@ constexpr uae_u64 CPU_THREAD_SETTLE_NS = 5000;
                 function(text, "static inline void cpu_thread_post_request(") +
                 function(text, "static inline void cpu_thread_post_reply(") +
                 function(text, "static bool cpu_thread_main_has_work(") +
+                function(text, "static bool cpu_thread_limiter_has_work(") +
                 function(text, "static void cpu_thread_main_sleep(") +
                 function(text, "static void cpu_thread_main_nap(") +
                 function(text, "uae_u32 process_cpu_indirect_memory_read(") +
