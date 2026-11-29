@@ -840,6 +840,7 @@ static int create_windows(struct AmigaMonitor* mon)
 		rp_screenmode_changed();
 #endif
 		mon->window_extra_height_bar = 0;
+		mon->active = true;
 		return 1;
 	}
 
