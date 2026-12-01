@@ -1,20 +1,26 @@
 # GDB remote debugging
 
 Amiberry can expose the emulated 68k CPU to a GDB client through the GDB
-remote serial protocol. The server is part of the built-in debugger, is off by
-default, and is controlled only by configuration options. It comes from
-WinUAE.
+remote serial protocol. The server is part of the built-in debugger and is off
+by default. It comes from WinUAE.
 
 ## Enabling the server
 
-Add these lines to a `.uae` configuration:
+In the settings window, open the Miscellaneous panel, tick **GDB server** and
+set the **Port**. Save the configuration to keep the setting. While the
+emulation runs, the panel shows whether the server is listening, has a client,
+or could not open the port. A change made while the emulation runs applies when
+it resumes. The native macOS, iOS, Android and Windows apps have no such
+control; use the configuration options below there.
+
+In a `.uae` configuration the same settings are:
 
 ```ini
 debugging_features=gdbserver
 gdb_port=2345
 ```
 
-or pass them on the command line:
+or on the command line:
 
 ```sh
 amiberry -s debugging_features=gdbserver -s gdb_port=2345

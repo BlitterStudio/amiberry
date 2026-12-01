@@ -121,6 +121,12 @@ int check_prefs_changed_gfx()
 			target_hotkeys_changed(&currprefs);
 	}
 #endif
+	// Debugging features and the GDB port, from the Misc panel or a loaded
+	// configuration: gdb_server_poll() opens, moves or closes the listener
+	// when they change. SegTracker and fsdebug are read at the next boot.
+	currprefs.debugging_features = changed_prefs.debugging_features;
+	currprefs.gdb_port = changed_prefs.gdb_port;
+
 	if (currprefs.multithreaded_denise != changed_prefs.multithreaded_denise) {
 		set_multithreaded_denise(changed_prefs.multithreaded_denise);
 		currprefs.multithreaded_denise = changed_prefs.multithreaded_denise;
