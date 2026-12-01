@@ -6078,11 +6078,11 @@ enum { CPU_THREAD_SNAP_POS = 1, CPU_THREAD_SNAP_REGS = 2, CPU_THREAD_SNAP_CIA = 
 #define CPU_THREAD_SNAP_TTL 65536        // about a frame
 #define CPU_THREAD_SNAP_REFRESH 128      // republish an unchanged copy (see cpu_thread_snap_worker.min)
 #define CPU_THREAD_SNAP_CIA_REFRESH 16   // CIA-A PRA is costlier to read
-// Sequence locks: odd while written or not armed.
-static struct alignas(64) {
-	uae_u32 seq;
-	uae_u16 vposr, vhposr;
-} cpu_thread_snap_pos;
+// The beam is one atomic value: bit 32 marks a valid VPOSR:VHPOSR pair.
+// A polling CPU can use the previous complete pair while a new one is computed.
+static constexpr uae_u64 CPU_THREAD_SNAP_POS_VALID = 1ULL << 32;
+alignas(64) static uae_u64 cpu_thread_snap_pos;
+// The other registers share a sequence lock: odd while written or not armed.
 static struct alignas(64) {
 	uae_u32 seq;
 	uae_u32 valid;     // CPU_THREAD_SNAP_REGS, CPU_THREAD_SNAP_CIA
@@ -6242,17 +6242,15 @@ static NOINLINE void cpu_thread_snap_publish(bool tick)
 		m.armed &= ~expired;
 	}
 	if (expired & CPU_THREAD_SNAP_POS)
-		cpu_thread_snap_write_begin(&cpu_thread_snap_pos.seq);
+		__atomic_store_n(&cpu_thread_snap_pos, 0, __ATOMIC_RELEASE);
 	if (m.armed & CPU_THREAD_SNAP_POS) {
 		uae_u16 vposr, vhposr;
 		if (custom_cpu_thread_pos(&vposr, &vhposr)) {
-			cpu_thread_snap_write_begin(&cpu_thread_snap_pos.seq);
-			__atomic_store_n(&cpu_thread_snap_pos.vposr, vposr, __ATOMIC_RELAXED);
-			__atomic_store_n(&cpu_thread_snap_pos.vhposr, vhposr, __ATOMIC_RELAXED);
-			cpu_thread_snap_write_end(&cpu_thread_snap_pos.seq);
+			const uae_u64 pos = CPU_THREAD_SNAP_POS_VALID | (static_cast<uae_u32>(vposr) << 16) | vhposr;
+			__atomic_store_n(&cpu_thread_snap_pos, pos, __ATOMIC_RELEASE);
 		} else {
 			m.armed &= ~CPU_THREAD_SNAP_POS;
-			cpu_thread_snap_write_begin(&cpu_thread_snap_pos.seq);
+			__atomic_store_n(&cpu_thread_snap_pos, 0, __ATOMIC_RELEASE);
 		}
 	}
 	const unsigned int regs = m.armed & (CPU_THREAD_SNAP_REGS | CPU_THREAD_SNAP_CIA);
@@ -6310,7 +6308,7 @@ static inline void cpu_thread_snap_arm(const addrbank *ab, uaecptr addr, int siz
 static void cpu_thread_snap_reset()
 {
 	cpu_thread_snap_main = {};
-	cpu_thread_snap_pos.seq |= 1;
+	cpu_thread_snap_pos = 0;
 	cpu_thread_snap_regs.seq |= 1;
 	cpu_thread_snap_clock.v = 0;
 	cpu_thread_snap_worker = {};
@@ -6327,8 +6325,6 @@ static inline void cpu_thread_snap_interrupt()
 
 static inline uae_u16 cpu_thread_snap_value(int r)
 {
-	if ((r >> 4) == CPU_THREAD_SNAP_POS)
-		return __atomic_load_n((r & 15) ? &cpu_thread_snap_pos.vhposr : &cpu_thread_snap_pos.vposr, __ATOMIC_RELAXED);
 	return __atomic_load_n(&cpu_thread_snap_regs.reg[r & 15], __ATOMIC_RELAXED);
 }
 
@@ -6436,13 +6432,22 @@ static inline bool cpu_thread_snap_read(const addrbank *ab, uaecptr addr, int si
 	const bool cia = group == CPU_THREAD_SNAP_CIA;
 	if ((cia ? w.cia_budget : w.custom_budget) <= 0 && !cpu_thread_snap_refill(cia))
 		return false;
-	uae_u32 *seq = group == CPU_THREAD_SNAP_POS ? &cpu_thread_snap_pos.seq : &cpu_thread_snap_regs.seq;
-	// The main thread rewrites the beam position every colour clock: a beam
-	// polling loop catches it mid-write a few percent of the time. Read again
-	// rather than make a round trip, which a probe on the main thread (see
-	// cpu_thread_check_flood()) would never see.
+	if (group == CPU_THREAD_SNAP_POS) {
+		const uae_u64 pos = __atomic_load_n(&cpu_thread_snap_pos, __ATOMIC_ACQUIRE);
+		if (!(pos & CPU_THREAD_SNAP_POS_VALID))
+			return false;
+		uae_u32 value = static_cast<uae_u32>(pos);
+		if (size != 2) {
+			value = static_cast<uae_u16>(value >> ((r0 & 1) ? 0 : 16));
+			if (size == 0)
+				value = (value >> ((addr & 1) ? 0 : 8)) & 0xff;
+		}
+		w.custom_budget -= size == 2 ? 2 : 1;
+		*out = value;
+		return true;
+	}
 	for (int attempt = 0;; attempt++) {
-		const uae_u32 s = __atomic_load_n(seq, __ATOMIC_ACQUIRE);
+		const uae_u32 s = __atomic_load_n(&cpu_thread_snap_regs.seq, __ATOMIC_ACQUIRE);
 		if (s & 1) {
 			if (attempt < CPU_THREAD_SNAP_RETRIES) {
 				cpu_thread_spin_pause();
@@ -6450,9 +6455,8 @@ static inline bool cpu_thread_snap_read(const addrbank *ab, uaecptr addr, int si
 			}
 			return false;
 		}
-		if (group != CPU_THREAD_SNAP_POS
-			&& ((uae_s32)(s - w.min) < 0
-				|| !(__atomic_load_n(&cpu_thread_snap_regs.valid, __ATOMIC_RELAXED) & group)))
+		if ((uae_s32)(s - w.min) < 0
+			|| !(__atomic_load_n(&cpu_thread_snap_regs.valid, __ATOMIC_RELAXED) & group))
 			return false;
 		uae_u32 v;
 		if (group == CPU_THREAD_SNAP_CIA) {
@@ -6467,7 +6471,7 @@ static inline bool cpu_thread_snap_read(const addrbank *ab, uaecptr addr, int si
 				v = (addr & 1) ? (w & 0xff) : (w >> 8);
 		}
 		__atomic_thread_fence(__ATOMIC_ACQUIRE);
-		if (__atomic_load_n(seq, __ATOMIC_RELAXED) != s) {
+		if (__atomic_load_n(&cpu_thread_snap_regs.seq, __ATOMIC_RELAXED) != s) {
 			if (attempt < CPU_THREAD_SNAP_RETRIES)
 				continue;
 			return false;

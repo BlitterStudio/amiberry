@@ -1293,8 +1293,11 @@ std::atomic<uae_u32> beam{0x2c00};
 uae_u16 chip_regs[4] = {0x0200, 0x4020, 0x0020, 0x1100};
 uae_u8 pra = 0xfc;
 bool pra_ok = true;
+bool pos_ok = true;
 unsigned pra_reads;
 bool custom_cpu_thread_pos(uae_u16 *vposr, uae_u16 *vhposr) {
+    if (!pos_ok)
+        return false;
     const uae_u32 b = beam.load(std::memory_order_relaxed);
     *vposr = b >> 16;
     *vhposr = (uae_u16)b;
@@ -1341,6 +1344,16 @@ int main() {
     beam = 0x00012c41;
     cpu_thread_snap_publish(true);
     assert(must(custom_bank, 0xdff006, 1) == 0x2c41);
+    pos_ok = false;
+    cpu_thread_snap_publish(true);
+    assert(!rd(custom_bank, 0xdff004, 2, &v));             // now requires a side effect
+    pos_ok = true;
+    beam = 0;
+    cpu_thread_snap_arm(&custom_bank, 0xdff004, 2);
+    cpu_thread_snap_publish(true);
+    assert(must(custom_bank, 0xdff004, 2) == 0);           // zero is a valid pair
+    beam = 0x00012c41;
+    cpu_thread_snap_publish(true);
     // Only armed groups are used.
     assert(!rd(custom_bank, 0xdff01e, 1, &v));
     cpu_thread_snap_arm(&custom_bank, 0xdff01e, 1);
@@ -1493,24 +1506,22 @@ int main() {
     // Concurrent copies are never torn: VPOSR and VHPOSR always match.
     beam = 0x0000ffff;
     cpu_thread_snap_arm(&custom_bank, 0xdff006, 1);
-    cpu_thread_snap_publish(false);
+    cpu_thread_snap_publish(true);                         // seed the worker's clock check
     std::atomic<bool> done{false};
     std::thread chipset([&] {
         for (uae_u32 n = 0; n < 2000000; n++) {
             beam = (n & 0xffff) << 16 | (uae_u16)~n;
-            cpu_thread_snap_publish(!(n % 64));   // colour clocks refill the read budget
+            cpu_thread_snap_publish(!(n % 64));           // keep the group armed
         }
         done = true;
     });
-    unsigned hits = 0;
-    while (!done) {
-        if (rd(custom_bank, 0xdff004, 2, &v)) {
-            assert((uae_u16)v == (uae_u16)~(v >> 16));
-            ++hits;
-        }
-    }
+    do {
+        // Isolate publication contention from the read budget tested above.
+        cpu_thread_snap_worker.custom_budget = 2;
+        v = must(custom_bank, 0xdff004, 2);
+        assert((uae_u16)v == (uae_u16)~(v >> 16));
+    } while (!done);
     chipset.join();
-    assert(hits > 0);
 }
 """)
 

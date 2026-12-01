@@ -174,13 +174,11 @@ through the main thread, and stops about a frame (65536 colour clocks) after
 that, so guests that never poll pay nothing. A stopped group falls back to
 the main thread, which re-arms it.
 
-The snapshot is a sequence lock: the worker never sees a torn or partly
-updated group. A read that catches a group mid-write reads it again, a few
-times, before it makes a round trip: the main thread rewrites the beam
-position every colour clock, and a beam polling loop would otherwise send a
-few percent of its reads through the mailbox (about 4,500 per frame on the
-Jim Power title screen), which the counts on the main thread during a flood
-hold never see. It stays coherent with the CPU's own accesses because every
+VPOSR and VHPOSR are published together in one atomic word. Polling can read
+the previous complete pair while the chipset computes the next one, without
+retrying or falling back to the mailbox mid-write. Interrupt, DMA, and CIA
+snapshots still use a sequence lock and retry briefly if a write is in
+progress. Snapshots stay coherent with the CPU's own accesses because every
 access served on the main thread republishes the armed groups before the
 reply, and a resume after a pause or a reset republishes them before the worker
 continues. When the worker takes an interrupt, it does not use the interrupt
