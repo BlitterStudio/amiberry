@@ -2339,29 +2339,21 @@ static uae_u32 REGPARAM2 picasso_SetSpriteColor (TrapContext *ctx)
 }
 
 #ifdef AMIBERRY
-static void putmousepixel(const SDL_Surface* cursor_surface, const int x, const int y, const int c, const uae_u32 *ct)
-{
-	const auto* fmt = SDL_GetPixelFormatDetails(cursor_surface->format);
-	const int bpp = fmt ? fmt->bytes_per_pixel : 4;
-	auto* const target_pixel = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(cursor_surface->pixels) + y * cursor_surface->pitch + x * bpp);
-	if (c == 0) {
-		*target_pixel = 0;
-	} else {
-		*target_pixel = amiberry_cursor_rgba32_from_rgb24(ct[c]);
-	}
-}
-
-static SDL_Surface* create_host_cursor_surface(const uae_u8* image, const int pitch,
-	const int src_w, const int src_h, const uae_u32* ct, const int dst_w, const int dst_h)
+// pixel_at(x, y) returns source pixel (x, y) as RGBA32, 0 where transparent.
+template <typename PixelAt>
+static SDL_Surface* create_host_cursor_surface(const int src_w, const int src_h,
+	const int dst_w, const int dst_h, const PixelAt& pixel_at)
 {
 	SDL_Surface* surface = SDL_CreateSurface(dst_w, dst_h, SDL_PIXELFORMAT_RGBA32);
 	if (!surface) {
 		return nullptr;
 	}
 	for (int y = 0; y < dst_h; y++) {
-		const uae_u8* row = image + amiberry_cursor_scaled_source_index(y, dst_h, src_h) * pitch;
+		auto* const row = reinterpret_cast<uint32_t*>(
+			static_cast<uint8_t*>(surface->pixels) + y * surface->pitch);
+		const int src_y = amiberry_cursor_scaled_source_index(y, dst_h, src_h);
 		for (int x = 0; x < dst_w; x++) {
-			putmousepixel(surface, x, y, row[amiberry_cursor_scaled_source_index(x, dst_w, src_w)], ct);
+			row[x] = pixel_at(amiberry_cursor_scaled_source_index(x, dst_w, src_w), src_y);
 		}
 	}
 	return surface;
@@ -2382,18 +2374,19 @@ static void host_cursor_display_scale(const int monid, const bool native,
 	*pixel_density = window ? SDL_GetWindowPixelDensity(window) : 1.0f;
 }
 
-static SDL_Cursor* create_host_cursor(const uae_u8* image, const int pitch,
-	const int src_w, const int src_h, const uae_u32* ct, const AmiberryCursorHostImage& layout)
+template <typename PixelAt>
+static SDL_Cursor* create_host_cursor(const int src_w, const int src_h,
+	const AmiberryCursorHostImage& layout, const PixelAt& pixel_at)
 {
-	SDL_Surface* surface = create_host_cursor_surface(image, pitch, src_w, src_h, ct,
-		layout.width, layout.height);
+	SDL_Surface* surface = create_host_cursor_surface(src_w, src_h,
+		layout.width, layout.height, pixel_at);
 	if (!surface) {
 		return nullptr;
 	}
 	if (layout.pixel_width != layout.width || layout.pixel_height != layout.height) {
 		// HiDPI windows pick this copy instead of upscaling the cursor units.
-		SDL_Surface* hidpi = create_host_cursor_surface(image, pitch, src_w, src_h, ct,
-			layout.pixel_width, layout.pixel_height);
+		SDL_Surface* hidpi = create_host_cursor_surface(src_w, src_h,
+			layout.pixel_width, layout.pixel_height, pixel_at);
 		if (hidpi) {
 			SDL_AddSurfaceAlternateImage(surface, hidpi);
 			SDL_DestroySurface(hidpi);
@@ -2402,6 +2395,16 @@ static SDL_Cursor* create_host_cursor(const uae_u8* image, const int pitch,
 	SDL_Cursor* cursor = SDL_CreateColorCursor(surface, layout.hot_x, layout.hot_y);
 	SDL_DestroySurface(surface);
 	return cursor;
+}
+
+// Pen image: pen 0 is transparent, pens 1-3 take their colour from ct.
+static SDL_Cursor* create_host_cursor(const uae_u8* image, const int pitch,
+	const int src_w, const int src_h, const uae_u32* ct, const AmiberryCursorHostImage& layout)
+{
+	return create_host_cursor(src_w, src_h, layout, [=](const int x, const int y) {
+		const int c = image[y * pitch + x];
+		return c ? amiberry_cursor_rgba32_from_rgb24(ct[c]) : 0u;
+	});
 }
 #else
 static void putwinmousepixel(HDC andDC, HDC xorDC, int x, int y, int c, uae_u32 *ct)
@@ -2427,6 +2430,8 @@ static int tmp_sprite_residual_x, tmp_sprite_residual_y;
 static int tmp_sprite_chipset = -1;
 static int tmp_sprite_monid = -1;
 static AmiberryCursorHostImage tmp_sprite_layout;
+// Last image picasso_update_external_host_cursor() built p96_cursor from.
+static uae_u32 tmp_external_cursor_data[CURSORMAXWIDTH * CURSORMAXHEIGHT];
 #endif
 
 extern uaecptr sprite_0;
@@ -2861,11 +2866,10 @@ exit:
 }
 
 #ifdef AMIBERRY
-void picasso_update_external_host_cursor(const int monid, const uae_u8* image, const int image_pitch,
-	const int width, const int height, const uae_u32* colors,
-	int hotspot_x, int hotspot_y)
+void picasso_update_external_host_cursor(const int monid, const uae_u32* image, const int image_pitch,
+	const int width, const int height, int hotspot_x, int hotspot_y)
 {
-	if (!picasso_uses_host_cursor(monid) || !image || !colors
+	if (!picasso_uses_host_cursor(monid) || !image
 		|| width <= 0 || height <= 0 || image_pitch < width
 		|| width > CURSORMAXWIDTH || height > CURSORMAXHEIGHT) {
 		picasso_clear_external_host_cursor(monid);
@@ -2882,10 +2886,10 @@ void picasso_update_external_host_cursor(const int monid, const uae_u8* image, c
 		&& tmp_sprite_monid == monid
 		&& tmp_sprite_w == width && tmp_sprite_h == height
 		&& tmp_sprite_hotspot_x == hotspot_x && tmp_sprite_hotspot_y == hotspot_y
-		&& amiberry_cursor_host_image_equal(layout, tmp_sprite_layout)
-		&& !memcmp(tmp_sprite_colors, colors, sizeof(uae_u32) * 4);
+		&& amiberry_cursor_host_image_equal(layout, tmp_sprite_layout);
 	for (int y = 0; same_image && y < height; ++y) {
-		same_image = !memcmp(tmp_sprite_data + y * width, image + y * image_pitch, width);
+		same_image = !memcmp(tmp_external_cursor_data + y * width, image + y * image_pitch,
+			width * sizeof(uae_u32));
 	}
 	if (same_image) {
 		if (SDL_GetCursor() != p96_cursor) {
@@ -2899,12 +2903,15 @@ void picasso_update_external_host_cursor(const int monid, const uae_u8* image, c
 
 	bool has_visible_pixel = false;
 	for (int y = 0; y < height && !has_visible_pixel; ++y) {
-		const uae_u8* row = image + y * image_pitch;
-		has_visible_pixel = std::any_of(row, row + width, [](const uae_u8 c) { return c != 0; });
+		const uae_u32* row = image + y * image_pitch;
+		has_visible_pixel = std::any_of(row, row + width, [](const uae_u32 c) { return (c >> 24) != 0; });
 	}
 
 	SDL_Cursor* new_cursor = has_visible_pixel
-		? create_host_cursor(image, image_pitch, width, height, colors, layout)
+		? create_host_cursor(width, height, layout, [=](const int x, const int y) {
+			const uae_u32 c = image[y * image_pitch + x];
+			return (c >> 24) ? amiberry_cursor_rgba32_from_rgb24(c & 0x00ffffff) : 0u;
+		})
 		: nullptr;
 	if (!new_cursor) {
 		picasso_clear_external_host_cursor(monid);
@@ -2923,9 +2930,9 @@ void picasso_update_external_host_cursor(const int monid, const uae_u8* image, c
 	tmp_sprite_monid = monid;
 	tmp_sprite_layout = layout;
 	for (int y = 0; y < height; ++y) {
-		memcpy(tmp_sprite_data + y * width, image + y * image_pitch, width);
+		memcpy(tmp_external_cursor_data + y * width, image + y * image_pitch,
+			width * sizeof(uae_u32));
 	}
-	memcpy(tmp_sprite_colors, colors, sizeof(uae_u32) * 4);
 
 	SDL_SetCursor(p96_cursor);
 	SDL_ShowCursor();

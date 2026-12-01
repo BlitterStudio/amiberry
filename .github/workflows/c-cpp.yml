@@ -1357,7 +1357,10 @@ jobs:
         id: cache-llvm-mingw
         uses: actions/cache@v5
         with:
-          path: C:/llvm-mingw
+          # Under runner.temp rather than a fixed C:/ path: actions/cache
+          # stores paths relative to the workspace, and some runners keep
+          # the workspace on D:, where a C:/ entry restores to D:/.
+          path: ${{ runner.temp }}/llvm-mingw-toolchain
           key: llvm-mingw-${{ env.LLVM_MINGW_TAG }}-${{ env.LLVM_MINGW_FLAVOR }}
 
       - name: Install llvm-mingw
@@ -1371,15 +1374,16 @@ jobs:
           Write-Host "Downloading $url"
           Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
           Expand-Archive -Path "$env:RUNNER_TEMP\llvm-mingw.zip" -DestinationPath "$env:RUNNER_TEMP\llvm-mingw"
-          New-Item -ItemType Directory -Force -Path "C:/llvm-mingw" | Out-Null
-          # The archive extracts into a single subdir named $base; flatten.
-          Move-Item "$env:RUNNER_TEMP\llvm-mingw\$base\*" "C:/llvm-mingw" -Force
+          # The archive extracts into a single subdir named $base.
+          Move-Item "$env:RUNNER_TEMP\llvm-mingw\$base" "$env:RUNNER_TEMP\llvm-mingw-toolchain"
 
       - name: Expose llvm-mingw to subsequent steps
         shell: pwsh
         run: |
-          "LLVM_MINGW_ROOT=C:/llvm-mingw" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "C:/llvm-mingw/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          $root = "$env:RUNNER_TEMP/llvm-mingw-toolchain" -replace '\\', '/'
+          if (-not (Test-Path "$root/bin/clang.exe")) { throw "llvm-mingw is missing from $root" }
+          "LLVM_MINGW_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
         shell: pwsh
@@ -1723,7 +1727,8 @@ jobs:
         id: cache-llvm-mingw
         uses: actions/cache@v5
         with:
-          path: C:/llvm-mingw
+          # See build-windows: the workspace drive differs between runners.
+          path: ${{ runner.temp }}/llvm-mingw-toolchain
           key: llvm-mingw-${{ env.LLVM_MINGW_TAG }}-${{ env.LLVM_MINGW_FLAVOR }}
 
       - name: Install llvm-mingw
@@ -1737,15 +1742,16 @@ jobs:
           Write-Host "Downloading $url"
           Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\llvm-mingw.zip"
           Expand-Archive -Path "$env:RUNNER_TEMP\llvm-mingw.zip" -DestinationPath "$env:RUNNER_TEMP\llvm-mingw"
-          New-Item -ItemType Directory -Force -Path "C:/llvm-mingw" | Out-Null
-          # The archive extracts into a single subdir named $base; flatten.
-          Move-Item "$env:RUNNER_TEMP\llvm-mingw\$base\*" "C:/llvm-mingw" -Force
+          # The archive extracts into a single subdir named $base.
+          Move-Item "$env:RUNNER_TEMP\llvm-mingw\$base" "$env:RUNNER_TEMP\llvm-mingw-toolchain"
 
       - name: Expose llvm-mingw to subsequent steps
         shell: pwsh
         run: |
-          "LLVM_MINGW_ROOT=C:/llvm-mingw" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "C:/llvm-mingw/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          $root = "$env:RUNNER_TEMP/llvm-mingw-toolchain" -replace '\\', '/'
+          if (-not (Test-Path "$root/bin/clang.exe")) { throw "llvm-mingw is missing from $root" }
+          "LLVM_MINGW_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
         shell: pwsh

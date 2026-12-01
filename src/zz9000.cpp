@@ -100,6 +100,7 @@ enum zz9000_register {
 	ZZ_REG_ACC_OP = 0x5c,
 	ZZ_REG_SPLIT_POS = 0x5e,
 	ZZ_REG_SET_FEATURE = 0x60,
+	ZZ_REG_SCANOUT_FORMAT = 0x66,
 	ZZ_REG_ETH_TX = 0x80,
 	ZZ_REG_ETH_RX = 0x82,
 	ZZ_REG_ETH_MAC_HI = 0x84,
@@ -225,6 +226,8 @@ struct zz9000_state {
 	bool mode_changed;
 	bool capture_mode;
 	bool display_blank;
+	// REG_ZZ_SCANOUT_FORMAT 1: the 565 screen is shown as big-endian RGB 4-4-4-4.
+	bool scanout_rgb4444;
 	bool overlay_feature;
 	bool secondary_palette_feature;
 	uae_u16 config_key;
@@ -263,6 +266,8 @@ struct zz9000_state {
 	zz9000_overlay overlay;
 
 	bool sprite_visible;
+	// The image came from OP_SPRITE_CLUT_BITMAP: sprite_rgb, not sprite_pixels.
+	bool sprite_clut;
 	int sprite_x;
 	int sprite_y;
 	int sprite_x_offset;
@@ -270,6 +275,8 @@ struct zz9000_state {
 	int sprite_width;
 	int sprite_height;
 	uae_u8 sprite_pixels[32 * 48];
+	// 0xff000000 | RGB per pixel, 0 where transparent.
+	uae_u32 sprite_rgb[32 * 48];
 	uae_u32 sprite_colors[4];
 
 	// ZZ9000AX audio (AHI card): same physical MNT ZZ9000 board as the RTG
@@ -1059,6 +1066,7 @@ static void zz_decode_sprite(zz9000_state *data, uae_u32 source, int width_field
 	const bool hires = (height_field & 0x100) != 0;
 	const int width = std::min(width_field & 0xff, 32);
 	const int height = std::min(height_field & 0xff, 48);
+	data->sprite_clut = false;
 	memset(data->sprite_pixels, 0, sizeof data->sprite_pixels);
 	const int full_source_pitch = (std::max(8, width_field & 0xff) / 8) * 2;
 	const int source_pitch = doubled && !hires ? full_source_pitch / 2 : full_source_pitch;
@@ -1087,6 +1095,42 @@ static void zz_decode_sprite(zz9000_state *data, uae_u32 source, int width_field
 	data->sprite_width = std::min(source_width * output_scale, 32);
 	data->sprite_height = std::min(source_height * output_scale, 48);
 	data->modified = true;
+}
+
+// OP_SPRITE_CLUT_BITMAP: one byte per pixel in rows of width_field bytes at a
+// card offset (not a framebuffer offset). Bytes equal to key_index are
+// transparent; the others take their colour from the GFXData CLUT, which the
+// firmware copies into the sprite at this point.
+static void zz_decode_clut_sprite(zz9000_state *data, uae_u32 address, int width_field,
+	int height_field, uae_u8 key_index)
+{
+	const int width = std::min(width_field, 32);
+	const int height = std::min(height_field, 48);
+	data->sprite_clut = true;
+	data->sprite_width = width;
+	data->sprite_height = height;
+	data->modified = true;
+	memset(data->sprite_rgb, 0, sizeof data->sprite_rgb);
+	const uae_u8 *clut = zz_gfxdata_ptr(data, 92, 768);
+	const uae_u8 *source = address >= ZZ9000_MEMORY_BASE
+		? zz_memory_ptr(data, address - ZZ9000_MEMORY_BASE,
+			static_cast<uae_u32>(height) * width_field)
+		: nullptr;
+	if (!clut || !source)
+		return;
+	for (int y = 0; y < height; ++y, source += width_field) {
+		for (int x = 0; x < width; ++x) {
+			const uae_u8 index = source[x];
+			if (index == key_index)
+				continue;
+			const uae_u8 *entry = clut + index * 3;
+			uae_u32 color = (static_cast<uae_u32>(entry[0]) << 16) | (entry[1] << 8) | entry[2];
+			// Magenta is the formatter's transparent colour.
+			if (color == 0x00ff00ff)
+				color = 0x00fe00fe;
+			data->sprite_rgb[y * 32 + x] = 0xff000000 | color;
+		}
+	}
 }
 
 static void zz_handle_overlay(zz9000_state *data)
@@ -1234,6 +1278,13 @@ static void zz_handle_dma(zz9000_state *data, int operation)
 			data->sprite_y_offset = y0;
 			zz_decode_sprite(data, source, x1, y1);
 			break;
+		case ZZ_OP_SPRITE_CLUT_BITMAP:
+			// The firmware negates these offsets for this op only.
+			data->sprite_x_offset = -x0;
+			data->sprite_y_offset = -y0;
+			zz_decode_clut_sprite(data, source, zz_gd_u16(data, 18), zz_gd_u16(data, 26),
+				zz_gd_u8(data, 59));
+			break;
 		case ZZ_OP_SET_PALETTE: {
 			const int start = user0;
 			const int count = std::min<int>(user1, 256);
@@ -1349,6 +1400,16 @@ static void zz_handle_acc(zz9000_state *data, int operation)
 	}
 }
 
+static void zz_set_scanout_rgb4444(zz9000_state *data, bool enabled)
+{
+	if (data->scanout_rgb4444 == enabled)
+		return;
+	data->scanout_rgb4444 = enabled;
+	// The host surface switches between 16 and 32 bits.
+	data->mode_changed = true;
+	data->modified = true;
+}
+
 static void zz_set_mode(zz9000_state *data, uae_u16 value)
 {
 	int width, height;
@@ -1363,6 +1424,8 @@ static void zz_set_mode(zz9000_state *data, uae_u16 value)
 	data->width = scale_mode & 1 ? width / 2 : width;
 	data->height = scale_mode & 2 ? height / 2 : height;
 	data->display_blank = false;
+	// Every mode set clears the scan-out override.
+	data->scanout_rgb4444 = false;
 	// ZZ9000OS preserves the virtual framebuffer stride across SetGC calls.
 	// SetPanning owns subsequent updates; only provide an initial fallback here.
 	if (!data->pan_width)
@@ -2040,11 +2103,11 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			data->modified = true;
 			break;
 		case ZZ_REG_SPRITE_Y:
-			if (data->sprite_visible) {
-				data->sprite_x = static_cast<int16_t>(data->x[0]);
-				data->sprite_y = static_cast<int16_t>(data->y[0]);
-				data->modified = true;
-			}
+			// As in the firmware since zz9000-firmware #350, the position is
+			// kept while the sprite is hidden and used when it is shown again.
+			data->sprite_x = static_cast<int16_t>(data->x[0]);
+			data->sprite_y = static_cast<int16_t>(data->y[0]);
+			data->modified = true;
 			break;
 		case ZZ_REG_SPRITE_COLORS:
 			if (value < 4) {
@@ -2063,6 +2126,15 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			else if (data->user[0] == 4)
 				data->display_blank = value != 0;
 			data->modified = true;
+			break;
+		case ZZ_REG_SCANOUT_FORMAT:
+			// 0 restores the mode's own format. 1 shows a 565 RTG screen as
+			// big-endian RGB 4-4-4-4 and is ignored in any other mode or
+			// while native video owns the output. Other values are ignored.
+			if (value == 0)
+				zz_set_scanout_rgb4444(data, false);
+			else if (value == 1 && data->color_mode == ZZ_COLOR_RGB565 && !data->capture_mode)
+				zz_set_scanout_rgb4444(data, true);
 			break;
 		case ZZ_REG_CONFIG_KEY:
 			data->config_key = value;
@@ -2118,6 +2190,10 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			break;
 		case 0x1006:
 			data->capture_mode = value != 0;
+			// Native video takes the output with a mode set of its own,
+			// which clears the scan-out override.
+			if (data->capture_mode)
+				zz_set_scanout_rgb4444(data, false);
 			gfxboard_set(data->monitor_id, !data->capture_mode);
 			break;
 		case ZZ_REG_SPLIT_POS:
@@ -2236,9 +2312,11 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_CONFIG_KEY:
 		case ZZ_REG_CONFIG_PRESENT:
 			// Key 10 (yuv_rect) is reserved and reads absent, as in the
-			// firmware's zz_config_query().
+			// firmware's zz_config_query(). Key 39 (scan-out formats) reads
+			// 1 for both value and presence: bit 0 is RGB 4-4-4-4.
 			return (data->config_key == 5 && data->int2) ||
-				data->config_key == 9 || data->config_key == 11 ? 1 : 0;
+				data->config_key == 9 || data->config_key == 11 ||
+				data->config_key == 39 ? 1 : 0;
 		case ZZ_REG_CONFIG_FILE:
 			return data->config_file_status;
 		case ZZ_REG_CONFIG_FILE_LEN:
@@ -2452,7 +2530,28 @@ static uae_u8 zz_nearest_palette_color(zz9000_state *data, int red, int green, i
 	return static_cast<uae_u8>(best);
 }
 
-static void zz_composite_sprite_row(zz9000_state *data, uae_u8 *row, int screen_y)
+// Sprite pixel as 0xff000000 | RGB, or 0 where it is transparent.
+static uae_u32 zz_sprite_pixel(const zz9000_state *data, int index)
+{
+	if (data->sprite_clut)
+		return data->sprite_rgb[index];
+	const int pen = data->sprite_pixels[index] & 3;
+	return pen ? 0xff000000 | (data->sprite_colors[pen] & 0x00ffffff) : 0;
+}
+
+// Big-endian RGB 4-4-4-4 to the B8G8R8A8 layout; each nibble n becomes n * 17.
+static void zz_unpack_rgb4444_row(uae_u8 *destination, const uae_u8 *source, int width)
+{
+	for (int x = 0; x < width; ++x, source += 2, destination += 4) {
+		destination[0] = static_cast<uae_u8>((source[1] >> 4) * 17);
+		destination[1] = static_cast<uae_u8>((source[0] & 0x0f) * 17);
+		destination[2] = static_cast<uae_u8>((source[0] >> 4) * 17);
+		destination[3] = 0xff;
+	}
+}
+
+static void zz_composite_sprite_row(zz9000_state *data, uae_u8 *row, int screen_y,
+	int color_mode)
 {
 	if (!data->sprite_visible || !data->sprite_width || !data->sprite_height)
 		return;
@@ -2461,23 +2560,22 @@ static void zz_composite_sprite_row(zz9000_state *data, uae_u8 *row, int screen_
 	const int source_y = screen_y - sprite_y;
 	if (source_y < 0 || source_y >= data->sprite_height)
 		return;
-	const int bpp = zz_bytes_per_pixel(data->color_mode);
+	const int bpp = zz_bytes_per_pixel(color_mode);
 	for (int source_x = 0; source_x < data->sprite_width; ++source_x) {
 		const int screen_x = sprite_x + source_x;
 		if (screen_x < 0 || screen_x >= data->width)
 			continue;
-		const int pen = data->sprite_pixels[source_y * 32 + source_x];
-		if (!pen)
+		const uae_u32 color = zz_sprite_pixel(data, source_y * 32 + source_x);
+		if (!color)
 			continue;
-		const uae_u32 color = data->sprite_colors[pen & 3];
 		const int red = (color >> 16) & 0xff;
 		const int green = (color >> 8) & 0xff;
 		const int blue = color & 0xff;
 		uae_u8 *destination = row + screen_x * bpp;
-		if (data->color_mode == ZZ_COLOR_CLUT)
+		if (color_mode == ZZ_COLOR_CLUT)
 			destination[0] = zz_nearest_palette_color(data, red, green, blue);
 		else
-			zz_write_native_pixel(destination, data->color_mode, red, green, blue);
+			zz_write_native_pixel(destination, color_mode, red, green, blue);
 	}
 }
 
@@ -2487,7 +2585,11 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 	if (!data->memory || !data->visible || data->capture_mode || !data->width || !data->height)
 		return false;
 	const int bpp = zz_bytes_per_pixel(data->color_mode);
-	const RGBFTYPE rgb_format = zz_rgb_format(data->color_mode);
+	// The scan-out override leaves the card in 565 and changes only how the
+	// output unpacks it, so the host surface is 32-bit while it is set.
+	const int output_mode = data->scanout_rgb4444 ? ZZ_COLOR_BGRA32 : data->color_mode;
+	const int output_bpp = zz_bytes_per_pixel(output_mode);
+	const RGBFTYPE rgb_format = zz_rgb_format(output_mode);
 	if (!bpp || rgb_format == RGBFB_NONE)
 		return false;
 
@@ -2499,8 +2601,13 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 #ifdef AMIBERRY
 	const bool host_only_cursor = picasso_uses_host_cursor(data->monitor_id);
 	if (host_only_cursor && data->sprite_visible) {
-		picasso_update_external_host_cursor(data->monitor_id, data->sprite_pixels, 32,
-			data->sprite_width, data->sprite_height, data->sprite_colors,
+		uae_u32 cursor[32 * 48];
+		for (int y = 0; y < data->sprite_height; ++y) {
+			for (int x = 0; x < data->sprite_width; ++x)
+				cursor[y * 32 + x] = zz_sprite_pixel(data, y * 32 + x);
+		}
+		picasso_update_external_host_cursor(data->monitor_id, cursor, 32,
+			data->sprite_width, data->sprite_height,
 			amiberry_cursor_hotspot_from_zz9000_offset(
 				data->sprite_x_offset, data->sprite_width),
 			amiberry_cursor_hotspot_from_zz9000_offset(
@@ -2517,7 +2624,8 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 	uae_u8 *surface = gfx_lock_picasso(data->monitor_id, false);
 	if (!surface)
 		return false;
-	const size_t line_size = static_cast<size_t>(data->width) * bpp;
+	const size_t line_size = static_cast<size_t>(data->width) * output_bpp;
+	const uae_u32 source_size = static_cast<uae_u32>(data->width) * bpp;
 	if (data->line_buffer.size() != line_size)
 		data->line_buffer.resize(line_size);
 	uae_u8 *line = data->line_buffer.data();
@@ -2533,22 +2641,26 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 			secondary_palette_active = true;
 		}
 		const uae_u8 *source = zz_memory_ptr(data, source_base + source_y * source_pitch,
-			static_cast<uae_u32>(line_size));
+			source_size);
 		if (data->display_blank || !source)
 			memset(line, 0, line_size);
+		else if (data->scanout_rgb4444)
+			zz_unpack_rgb4444_row(line, source, data->width);
 		else
 			memcpy(line, source, line_size);
 		if (!data->display_blank) {
-			zz_composite_overlay_row(data, line, y);
+			// The overlay plane is not supported with the 4-4-4-4 scan-out.
+			if (!data->scanout_rgb4444)
+				zz_composite_overlay_row(data, line, y);
 #ifdef AMIBERRY
 			if (!host_only_cursor) {
-				zz_composite_sprite_row(data, line, y);
+				zz_composite_sprite_row(data, line, y, output_mode);
 			}
 #else
-			zz_composite_sprite_row(data, line, y);
+			zz_composite_sprite_row(data, line, y, output_mode);
 #endif
 		}
-		fb_copyrow(data->monitor_id, line, surface, 0, 0, data->width, bpp, y);
+		fb_copyrow(data->monitor_id, line, surface, 0, 0, data->width, output_bpp, y);
 	}
 	if (secondary_palette_active)
 		zz_activate_palette(data, data->primary_palette);
@@ -2652,6 +2764,7 @@ static void zz9000_reset(void *userdata)
 	data->overlay_feature = false;
 	data->secondary_palette_feature = false;
 	data->display_blank = false;
+	data->scanout_rgb4444 = false;
 	data->sprite_visible = false;
 	data->split_position = 0;
 	data->audio_play = false;
