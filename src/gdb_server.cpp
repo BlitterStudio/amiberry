@@ -93,6 +93,7 @@ void listen_local(int port)
 
 bool gdb_server_connected() { return session != nullptr; }
 bool gdb_server_halted() { return session && session->stopped(); }
+bool gdb_server_listening() { return listener != invalid_socket; }
 
 void gdb_server_close()
 {

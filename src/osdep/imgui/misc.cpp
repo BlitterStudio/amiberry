@@ -8,6 +8,9 @@
 #include "gui.h"
 #include "gui/gui_handling.h"
 #include "target.h"
+#include "gdb_server.h"
+
+#include <algorithm>
 
 enum MiscSpecial {
 	MISC_NORMAL = 0,
@@ -390,6 +393,47 @@ void HotkeyCapture_RenderPopup()
 	}
 }
 
+#if defined(DEBUGGER) && defined(GDBSERVER)
+static void render_gdb_server()
+{
+	bool enabled = (changed_prefs.debugging_features & DEBUG_FEATURE_GDBSERVER) != 0;
+	if (AmigaCheckbox("GDB server", &enabled)) {
+		if (enabled)
+			changed_prefs.debugging_features |= DEBUG_FEATURE_GDBSERVER;
+		else
+			changed_prefs.debugging_features &= ~DEBUG_FEATURE_GDBSERVER;
+	}
+	ShowHelpMarker("Let a GDB client debug the emulated 68k CPU over the GDB remote protocol. "
+		"The server listens on 127.0.0.1 only and has no password: any program on this computer "
+		"can connect and take full control of the emulation.");
+
+	ImGui::SameLine();
+	ImGui::BeginDisabled(!enabled);
+	ImGui::Text("Port:");
+	ImGui::SameLine();
+	ImGui::SetNextItemWidth(ImGui::CalcTextSize("000000").x + ImGui::GetStyle().FramePadding.x * 2);
+	int port = changed_prefs.gdb_port;
+	if (ImGui::InputInt("##GdbPort", &port, 0, 0))
+		changed_prefs.gdb_port = std::clamp(port, 1, 65535);
+	AmigaBevel(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), true);
+	ImGui::EndDisabled();
+	ShowHelpMarker("TCP port on 127.0.0.1 for the GDB client (target remote 127.0.0.1:PORT). "
+		"The default is 2345.");
+
+	// What the running server does with the settings now in use; pending
+	// changes apply when the emulation resumes.
+	if (!emulating || !enabled || !(currprefs.debugging_features & DEBUG_FEATURE_GDBSERVER)
+		|| currprefs.gdb_port != changed_prefs.gdb_port)
+		return;
+	if (gdb_server_connected())
+		ImGui::TextColored(GetSuccessTextColor(), "Client connected");
+	else if (gdb_server_listening())
+		ImGui::Text("Listening on 127.0.0.1:%d", currprefs.gdb_port);
+	else
+		ImGui::TextColored(GetErrorTextColor(), "Cannot listen on port %d", currprefs.gdb_port);
+}
+#endif
+
 void render_panel_misc()
 {
 	ImGui::Indent(4.0f);
@@ -539,6 +583,11 @@ void render_panel_misc()
 
 			ImGui::EndTable();
 		}
+
+#if defined(DEBUGGER) && defined(GDBSERVER)
+		ImGui::Separator();
+		render_gdb_server();
+#endif
 
 		ImGui::EndTable();
 	}
