@@ -713,8 +713,9 @@ bool p96_cursor_needs_update();
 void p96_cleanup_cursor_overlay();
 #ifdef AMIBERRY
 bool picasso_uses_host_cursor(int monid);
-void picasso_update_external_host_cursor(int monid, const uae_u8* image, int image_pitch,
-	int width, int height, const uae_u32* colors, int hotspot_x, int hotspot_y);
+// image holds 0xAARRGGBB pixels; alpha 0 is transparent, any other value opaque.
+void picasso_update_external_host_cursor(int monid, const uae_u32* image, int image_pitch,
+	int width, int height, int hotspot_x, int hotspot_y);
 void picasso_clear_external_host_cursor(int monid);
 #endif
 
