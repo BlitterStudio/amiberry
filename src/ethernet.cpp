@@ -261,6 +261,11 @@ void ethernet_close (struct netdriverdata *ndd, void *vsd)
 	}
 }
 
+#ifdef AMIBERRY
+// Set while target_ethernet_enumerate() holds a cached driver list.
+extern int net_enumerated;
+#endif
+
 void ethernet_enumerate_free (void)
 {
 #ifdef WITH_UAENET_TAP
@@ -268,6 +273,10 @@ void ethernet_enumerate_free (void)
 #endif
 #ifdef WITH_UAENET_PCAP
 	uaenet_enumerate_free ();
+#endif
+#ifdef AMIBERRY
+	// That list points into the descriptors freed above: rebuild it on next use.
+	net_enumerated = 0;
 #endif
 }
 
