@@ -221,6 +221,21 @@ if(ANDROID)
         GIT_TAG        1.5.0
     )
 
+    # mpg123: MP3 audio tracks in CD images and the MHI MP3 decoder.
+    if(USE_MPG123)
+        set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
+        FetchContent_Declare(
+            mpg123
+            # The official release tarball; the git mirror publishes no tags.
+            # No DOWNLOAD_EXTRACT_TIMESTAMP: Android's CMake 3.22 predates it.
+            URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
+            URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
+            SOURCE_SUBDIR  ports/cmake
+            PATCH_COMMAND  ${CMAKE_COMMAND} -DMPG123_SOURCE_DIR=<SOURCE_DIR>
+                           -P "${CMAKE_SOURCE_DIR}/cmake/mpg123_fix_android.cmake"
+        )
+    endif()
+
     # libpng
     set(PNG_SHARED OFF CACHE BOOL "Build shared lib" FORCE)
     set(PNG_STATIC ON CACHE BOOL "Build static lib" FORCE)
@@ -291,9 +306,15 @@ if(ANDROID)
         add_dependencies(libcurl mbedtls mbedx509 mbedcrypto)
     endif()
 
-    # Materialize remaining deps (order matters: SDL first for *_image).
-    # No mpg123: USE_MPG123 is forced OFF on Android (CMakeLists.txt).
+    # Materialize remaining deps (order matters: SDL first for *_image)
     FetchContent_MakeAvailable(sdl3 sdl3_image flac libpng zstd nlohmann_json)
+    if(USE_MPG123)
+        FetchContent_MakeAvailable(mpg123)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_MPG123)
+        # The target exports only its build directory; the public headers
+        # stay in the source tree.
+        target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
+    endif()
 
     # Make zstd discoverable for the rest of this file (later FindHelper/pkg-config logic).
     if(TARGET libzstd_static)
