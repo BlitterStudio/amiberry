@@ -12282,6 +12282,11 @@ static int dcache040_fill_line(int index, uae_u32 tag, uaecptr addr)
 		line = dcachelinecnt & (CACHELINES040 - 1);
 		dcachelinecnt++;
 		dcache040_push_line(index, line, false, true);
+		if (hardware_bus_error) {
+			// the victim keeps its dirty data and the line; the caller's accessor
+			// raises the bus error
+			return line;
+		}
 	} else {
 		// at least one invalid
 		for (line = 0; line < CACHELINES040; line++) {
