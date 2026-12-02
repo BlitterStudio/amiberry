@@ -567,6 +567,13 @@ else()
         set_source_files_properties("${CMAKE_SOURCE_DIR}/data/icon.icns" PROPERTIES
                 MACOSX_PACKAGE_LOCATION Resources)
     endif()
+    # IPF disks need the CAPSImage plugin, which the Mac App Store build
+    # leaves out (macos/install.cmake): its plist does not claim them.
+    if(MACOS_APP_STORE)
+        set(AMIBERRY_PLIST_IPF_EXTENSION "")
+    else()
+        set(AMIBERRY_PLIST_IPF_EXTENSION "<string>ipf</string>")
+    endif()
     set_target_properties(${PROJECT_NAME} PROPERTIES
             MACOSX_BUNDLE_ICON_FILE "icon"
             MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/packaging/MacOSXBundleInfo.plist.in"

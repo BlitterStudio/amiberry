@@ -53,6 +53,7 @@ extern int vsync_isdone(frame_time_t*);
 extern void doflashscreen(void);
 extern int flashscreen;
 extern void updatedisplayarea(int monid);
+extern void redraw_display(int monid);
 extern int isvsync_chipset(void);
 extern int isvsync_rtg(void);
 extern int isvsync(void);

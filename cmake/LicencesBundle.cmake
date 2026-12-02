@@ -97,7 +97,20 @@ file(MAKE_DIRECTORY "${DEST_DIR}/texts")
 foreach(_text IN LISTS _texts)
 	file(COPY "${SRC_DIR}/texts/${_text}" DESTINATION "${DEST_DIR}/texts")
 endforeach()
-file(COPY "${SRC_DIR}/catalogue.json" DESTINATION "${DEST_DIR}")
+# Amiberry's own entry carries the version of this build, taken from the
+# source offer (generated from the project version), not a literal that
+# would go stale with every release.
+file(READ "${OFFER_FILE}" _offer)
+string(JSON _version GET "${_offer}" "version")
+string(JSON _count LENGTH "${_catalogue}" "components")
+math(EXPR _last "${_count} - 1")
+foreach(_i RANGE ${_last})
+	string(JSON _id GET "${_catalogue}" "components" ${_i} "id")
+	if(_id STREQUAL "amiberry")
+		string(JSON _catalogue SET "${_catalogue}" "components" ${_i} "version" "\"${_version}\"")
+	endif()
+endforeach()
+file(WRITE "${DEST_DIR}/catalogue.json" "${_catalogue}")
 configure_file("${OFFER_FILE}" "${DEST_DIR}/source-offer.json" COPYONLY)
 
 # The copy changed an already-built, signed bundle. The executable's

@@ -50,7 +50,7 @@
 				<string>uae</string>
 				<string>adf</string>
 				<string>lha</string>
-				<string>ipf</string>
+				${AMIBERRY_PLIST_IPF_EXTENSION}
 				<string>dms</string>
 				<string>cue</string>
 				<string>uss</string>

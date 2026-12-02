@@ -98,7 +98,15 @@ enum ROMImport {
 
 /// What can be played straight from a file (dropped, opened or chosen).
 enum QuickPlay {
-	static let extensions: Set<String> = ["adf", "adz", "dms", "ipf", "zip", "7z", "lha", "cue", "iso", "chd", "uae", "rp9"]
+	/// IPF images need the CAPSImage plugin, which only the direct-download
+	/// Mac app bundles: its licence keeps it out of the App Store builds.
+	static let ipfSupported = Bundle.main.url(forResource: "libcapsimage", withExtension: "dylib",
+		subdirectory: "plugins") != nil
+
+	static let extensions: Set<String> = {
+		let all: Set<String> = ["adf", "adz", "dms", "ipf", "zip", "7z", "lha", "cue", "iso", "chd", "uae", "rp9"]
+		return ipfSupported ? all : all.subtracting(["ipf"])
+	}()
 
 	static func accepts(_ url: URL) -> Bool {
 		url.isFileURL && extensions.contains(url.pathExtension.lowercased())
@@ -1257,15 +1265,31 @@ struct EmptyLibraryView: View {
 		} description: {
 			Text("Start from a model, set it up, then save it to find it here. Or play a disk, CD or WHDLoad archive straight away.")
 		} actions: {
-			HStack {
-				ForEach(MachinePresets.all.prefix(4)) { preset in
-					Button(preset.label) { model.newMachine(preset: preset.id) }
+			// Below the description, not beside "Play a File…": a Mac lays the
+			// actions out in one row, too wide for the Library's default width.
+			// Four model buttons in a row where they fit, two by two where not.
+			VStack(spacing: 12) {
+				ViewThatFits(in: .horizontal) {
+					HStack { presetButtons(models) }
+					Grid {
+						GridRow { presetButtons(models.prefix(2)) }
+						GridRow { presetButtons(models.dropFirst(2)) }
+					}
 				}
+				.buttonStyle(.bordered)
+				Button("Play a File\u{2026}") { model.chooseFileToPlay() }
+					.fixedSize()
 			}
-			.buttonStyle(.bordered)
-			Button("Play a File\u{2026}") { model.chooseFileToPlay() }
 		}
 		.frame(maxWidth: .infinity, maxHeight: .infinity)
+	}
+
+	private var models: ArraySlice<MachinePreset> { MachinePresets.all.prefix(4) }
+
+	private func presetButtons(_ presets: ArraySlice<MachinePreset>) -> some View {
+		ForEach(presets) { preset in
+			Button(preset.label) { model.newMachine(preset: preset.id) }
+		}
 	}
 }
 

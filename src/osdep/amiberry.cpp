@@ -2777,7 +2777,17 @@ static int setsizemove(AmigaMonitor* mon, SDL_Window* hWnd)
 					content_h != changed_prefs.gfx_monitor[mon->monitor_id].gfx_size_win.height) {
 					changed_prefs.gfx_monitor[mon->monitor_id].gfx_size_win.width = content_w;
 					changed_prefs.gfx_monitor[mon->monitor_id].gfx_size_win.height = content_h;
-					set_config_changed();
+					if (pause_emulation) {
+						// A paused machine cannot redraw its picture: a display
+						// reopen resets the drawing and clears the frame, leaving
+						// the window black until the machine resumes. The renderer
+						// scales to the window by itself, so only note the size
+						// (handle_resized_event() repaints the retained frame).
+						currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.width = content_w;
+						currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.height = content_h;
+					} else {
+						set_config_changed();
+					}
 				}
 				//if (mon->hStatusWnd)
 				//	SendMessage(mon->hStatusWnd, WM_SIZE, SIZE_RESTORED, MAKELONG(w, h));
@@ -2886,6 +2896,10 @@ static void handle_resized_event(AmigaMonitor* mon, int width, int height)
 	update_hidpi_scale(mon);
 	if (IRenderer* renderer = get_renderer(mon->monitor_id))
 		renderer->refresh_scaling_after_resize(mon->monitor_id);
+	// A running machine presents its next frame at the new size; a paused one
+	// has none coming, so repaint the retained frame now.
+	if (pause_emulation)
+		redraw_display(mon->monitor_id);
 }
 
 static void handle_enter_event(AmigaMonitor* mon)
