@@ -198,7 +198,7 @@ typedef struct permedia2_t
 	int gp_packedlimitxstart, gp_packedlimitxend;
 
 	int gp_s, gp_t, gp_texpitch, gp_texbpp, gp_texelsize;
-	int gp_sstart;
+	int gp_sstart, gp_tstart;
 	int gp_texw, gp_texh;
 	int swrapmode, twrapmode;
 
@@ -812,18 +812,36 @@ static uint32_t readtex(struct permedia2_t *permedia2, uint32_t c, bool *texture
 		return c;
 	}
 
-	if (permedia2->gp_s >= 0 && (permedia2->gp_s >> 20) < permedia2->gp_texw &&
-		permedia2->gp_t >= 0 && (permedia2->gp_t >> 20) < permedia2->gp_texh) {
+	/* Texel coordinates, with the repeat (1) and mirror (2) wrap modes applied; texture
+	   width and height are powers of two. Other modes leave pixels outside the texture undrawn. */
+	int s = permedia2->gp_s >> 20;
+	int t = permedia2->gp_t >> 20;
+	if (permedia2->swrapmode == 1) {
+		s &= permedia2->gp_texw - 1;
+	} else if (permedia2->swrapmode == 2) {
+		s &= 2 * permedia2->gp_texw - 1;
+		if (s >= permedia2->gp_texw)
+			s = 2 * permedia2->gp_texw - 1 - s;
+	}
+	if (permedia2->twrapmode == 1) {
+		t &= permedia2->gp_texh - 1;
+	} else if (permedia2->twrapmode == 2) {
+		t &= 2 * permedia2->gp_texh - 1;
+		if (t >= permedia2->gp_texh)
+			t = 2 * permedia2->gp_texh - 1 - t;
+	}
+
+	if (s >= 0 && s < permedia2->gp_texw && t >= 0 && t < permedia2->gp_texh) {
 
 		uint32_t baseaddr = (permedia2->gp_regs[REG_TEX_BASE_ADDRESS >> 3] & 0xffffff) * permedia2->gp_texelsize;
 		uint32_t taddr;
 		uint32_t tmf = permedia2->gp_regs[REG_TEX_MAP_FORMAT >> 3];
 		if (tmf & (1 << 16)) { // window origin
-			taddr = baseaddr - (permedia2->gp_t >> 20) * permedia2->gp_texpitch * permedia2->gp_texelsize +
-				(permedia2->gp_s >> 20) * permedia2->gp_texelsize;
+			taddr = baseaddr - t * permedia2->gp_texpitch * permedia2->gp_texelsize +
+				s * permedia2->gp_texelsize;
 		} else {
-			taddr = baseaddr + (permedia2->gp_t >> 20) * permedia2->gp_texpitch * permedia2->gp_texelsize +
-				(permedia2->gp_s >> 20) * permedia2->gp_texelsize;
+			taddr = baseaddr + t * permedia2->gp_texpitch * permedia2->gp_texelsize +
+				s * permedia2->gp_texelsize;
 		}
 
 		uint32_t addr = (taddr >> 1) & permedia2->svga.vram_mask;
@@ -1188,24 +1206,8 @@ static void do_blit_rect(permedia2_t *permedia2)
 				permedia2->gp_sstart += sd;
 				permedia2->gp_s = permedia2->gp_sstart;
 				int td = TOFRACT1218(permedia2->gp_regs[REG_TEX_DTDYDOM >> 3]);
-				permedia2->gp_t += td;
-
-				if (permedia2->swrapmode == 1) {
-					if (permedia2->gp_s < 0) {
-						permedia2->gp_s += permedia2->gp_texw;
-					}
-					if ((permedia2->gp_s >> 20) >= permedia2->gp_texw) {
-						permedia2->gp_s -= permedia2->gp_texw;
-					}
-				}
-				if (permedia2->twrapmode == 1) {
-					if (permedia2->gp_t < 0) {
-						permedia2->gp_t += permedia2->gp_texh;
-					}
-					if ((permedia2->gp_t >> 20) >= permedia2->gp_texh) {
-						permedia2->gp_t -= permedia2->gp_texh;
-					}
-				}
+				permedia2->gp_tstart += td;
+				permedia2->gp_t = permedia2->gp_tstart;
 			}
 
 			if (permedia2->gp_synconbitmask) {
@@ -1535,12 +1537,13 @@ static void permedia2_blit(permedia2_t *permedia2)
 		uint32_t readmode = permedia2->gp_regs[REG_TEX_READ_MODE >> 3];
 		permedia2->gp_texw = 1 << ((readmode >> 9) & 15);
 		permedia2->gp_texh = 1 << ((readmode >> 13) & 15);
-		permedia2->swrapmode = (readmode & (1 << 1)) & 3;
-		permedia2->twrapmode = (readmode & (1 << 3)) & 3;
+		permedia2->swrapmode = (readmode >> 1) & 3;
+		permedia2->twrapmode = (readmode >> 3) & 3;
 
 		permedia2->gp_sstart = TOFRACT1218(permedia2->gp_regs[REG_TEX_SSTART >> 3]);
 		permedia2->gp_s = permedia2->gp_sstart;
-		permedia2->gp_t = TOFRACT1218(permedia2->gp_regs[REG_TEX_TSTART >> 3]);
+		permedia2->gp_tstart = TOFRACT1218(permedia2->gp_regs[REG_TEX_TSTART >> 3]);
+		permedia2->gp_t = permedia2->gp_tstart;
 		permedia2->gp_texpitch = unpackwidth(permedia2->gp_regs[REG_TEX_MAP_FORMAT >> 3], 0);
 
 
