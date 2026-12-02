@@ -120,7 +120,28 @@ else()
     message(STATUS "FFmpeg media decoding disabled")
 endif()
 
-if(USE_WEBP)
+if(USE_WEBP AND MACOS_DEPS_FROM_SOURCE)
+    include(FetchContent)
+    set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_DWEBP OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_GIF2WEBP OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_IMG2WEBP OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_VWEBP OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_WEBPINFO OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "" FORCE)
+    set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        libwebp
+        GIT_REPOSITORY https://github.com/webmproject/libwebp.git
+        GIT_TAG        v1.6.0
+    )
+    FetchContent_MakeAvailable(libwebp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_WEBP)
+    target_link_libraries(${PROJECT_NAME} PRIVATE webp webpdemux)
+    set(AMIBERRY_WITH_WEBP ON)
+    message(STATUS "libwebp still and animated WebP decoding enabled (built from source)")
+elseif(USE_WEBP)
     find_package(WebP CONFIG QUIET)
     if(TARGET WebP::webp AND TARGET WebP::webpdemux)
         target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_WEBP)
@@ -511,43 +532,51 @@ if(ANDROID)
     endif()
 
     # --- Existing dependencies ---
-elseif(IOS)
-    # iOS: SDL3 and SDL3_image are built from source via FetchContent with the
-    # same pinned tags as the Android build, so a clean checkout configures for
-    # iOS with nothing but Xcode and the iOS SDK. Most optional codecs and
-    # network libs are unavailable or unnecessary on iOS.
+elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
+    # iOS, and macOS with MACOS_DEPS_FROM_SOURCE: the libraries are built
+    # from source via FetchContent with the same pinned tags as the Android
+    # build, for the app's deployment target, and linked statically. A clean
+    # checkout configures with nothing but Xcode and the SDK. Most optional
+    # codecs and network libs are unavailable or unnecessary on iOS.
     include(FetchContent)
-    set(SDL_STATIC ON CACHE BOOL "Build SDL3 as a static library on iOS" FORCE)
-    set(SDL_SHARED OFF CACHE BOOL "Shared SDL3 is not usable in an iOS app bundle" FORCE)
-    # iOS permission strings (ITMS-90683): Amiberry drives game controllers
-    # through GameController (SDL_INIT_GAMEPAD) and uses neither the raw
-    # SDL_hid API nor SDL's sensor API. SDL3's iOS hidapi backend is a
-    # Steam-Controller-over-Bluetooth implementation (CoreBluetooth) and its
-    # sensor backend is CoreMotion; leaving them enabled would reference
-    # CBCentralManager and CMMotionManager, which App Store processing then
-    # flags as requiring NSBluetoothAlwaysUsageDescription and motion
-    # permission. The camera (SDL_INIT_CAMERA, the genlock capture source)
-    # and audio capture (the sampler, the sound cards' recording input)
-    # are real features: their usage strings are in iOSBundleInfo.plist.in.
-    set(SDL_HIDAPI OFF CACHE BOOL "No raw HID on iOS: controllers come via GameController" FORCE)
-    set(SDL_SENSOR OFF CACHE BOOL "No SDL sensor API use on iOS (CoreMotion)" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "Build SDL3 as a static library" FORCE)
+    set(SDL_SHARED OFF CACHE BOOL "The app links SDL3 statically" FORCE)
+    if(IOS)
+        # iOS permission strings (ITMS-90683): Amiberry drives game controllers
+        # through GameController (SDL_INIT_GAMEPAD) and uses neither the raw
+        # SDL_hid API nor SDL's sensor API. SDL3's iOS hidapi backend is a
+        # Steam-Controller-over-Bluetooth implementation (CoreBluetooth) and its
+        # sensor backend is CoreMotion; leaving them enabled would reference
+        # CBCentralManager and CMMotionManager, which App Store processing then
+        # flags as requiring NSBluetoothAlwaysUsageDescription and motion
+        # permission. The camera (SDL_INIT_CAMERA, the genlock capture source)
+        # and audio capture (the sampler, the sound cards' recording input)
+        # are real features: their usage strings are in iOSBundleInfo.plist.in.
+        set(SDL_HIDAPI OFF CACHE BOOL "No raw HID on iOS: controllers come via GameController" FORCE)
+        set(SDL_SENSOR OFF CACHE BOOL "No SDL sensor API use on iOS (CoreMotion)" FORCE)
+    endif()
     FetchContent_Declare(
         sdl3
         GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
         GIT_TAG        release-3.4.16
     )
     # SDL_image defines BUILD_SHARED_LIBS (default ON) via cmake_dependent_option,
-    # which would make it expect a shared SDL3 (SDL3::SDL3-shared) that iOS does
-    # not build. Pin it OFF up front; iOS bundles only link static libraries.
+    # which would make it expect a shared SDL3 (SDL3::SDL3-shared) that is not
+    # built here. Pin it OFF up front; the app links only static libraries.
     # (capsimage is unaffected: it builds SHARED explicitly.)
-    set(BUILD_SHARED_LIBS OFF CACHE BOOL "iOS builds link static libraries" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static third-party libraries" FORCE)
     FetchContent_Declare(
         sdl3_image
         GIT_REPOSITORY https://github.com/libsdl-org/SDL_image.git
         GIT_TAG        release-3.4.6
     )
-    set(SDLIMAGE_AVIF OFF CACHE BOOL "Disable AVIF support in iOS vendored SDL_image" FORCE)
-    set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "Use SDL's PNG helpers instead of SDL_image's vendored libpng on iOS" FORCE)
+    set(SDLIMAGE_AVIF OFF CACHE BOOL "Disable AVIF support in the vendored SDL_image" FORCE)
+    set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "Use SDL's PNG helpers instead of SDL_image's vendored libpng" FORCE)
+    if(NOT IOS)
+        # Amiberry decodes WebP with libwebp itself (USE_WEBP); SDL_image
+        # would only find a package-manager copy to load at run time.
+        set(SDLIMAGE_WEBP OFF CACHE BOOL "No WebP in the vendored SDL_image" FORCE)
+    endif()
     FetchContent_MakeAvailable(sdl3 sdl3_image)
     # SDL3_image's CONFIG package links SDL3 transitively; the FetchContent
     # static targets may not, so link SDL3 explicitly.
@@ -572,11 +601,10 @@ elseif(IOS)
     if(EXISTS "${libpng_SOURCE_DIR}")
         target_include_directories(${PROJECT_NAME} PRIVATE "${libpng_SOURCE_DIR}")
     endif()
-    # pnglibconf.h is generated into libpng's binary dir; include it so png.h
-    # can find it.
-    if(EXISTS "${libpng_BINARY_DIR}/pnglibconf.h")
-        target_include_directories(${PROJECT_NAME} PRIVATE "${libpng_BINARY_DIR}")
-    endif()
+    # pnglibconf.h is generated into libpng's binary dir at build time; include
+    # it so png.h can find it. It does not exist yet when a clean tree is
+    # configured, so the directory is added unconditionally.
+    target_include_directories(${PROJECT_NAME} PRIVATE "${libpng_BINARY_DIR}")
 
     # nlohmann_json: header-only, fetch if not found
     find_package(nlohmann_json CONFIG QUIET)
@@ -607,9 +635,100 @@ elseif(IOS)
     )
     FetchContent_MakeAvailable(flac)
 
-    # No mpg123 or CURL on iOS
-    # - mpg123: audio codec lib not needed (no CD audio ripping on mobile)
-    # - CURL: self-update is disabled on iOS
+    if(IOS)
+        # No mpg123 or CURL on iOS
+        # - mpg123: audio codec lib not needed (no CD audio ripping on mobile)
+        # - CURL: self-update is disabled on iOS
+    else()
+        # curl, zlib and libpcap come from the macOS SDK.
+        find_package(CURL REQUIRED)
+
+        if(USE_MPG123)
+            set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
+            FetchContent_Declare(
+                mpg123
+                # The release tarball: the Android build's mirror commit is
+                # no longer reachable from a plain clone.
+                URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
+                URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+                SOURCE_SUBDIR  ports/cmake
+            )
+            FetchContent_MakeAvailable(mpg123)
+            target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_MPG123)
+            # The target exports only its build directory; the public
+            # headers stay in the source tree.
+            target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
+        endif()
+
+        if(USE_ZSTD)
+            set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "Build zstd programs" FORCE)
+            set(ZSTD_BUILD_SHARED OFF CACHE BOOL "Build zstd shared lib" FORCE)
+            set(ZSTD_BUILD_STATIC ON CACHE BOOL "Build zstd static lib" FORCE)
+            FetchContent_Declare(
+                zstd
+                GIT_REPOSITORY https://github.com/facebook/zstd.git
+                GIT_TAG        v1.5.6
+                SOURCE_SUBDIR  build/cmake
+            )
+            FetchContent_MakeAvailable(zstd)
+        endif()
+
+        if(USE_LIBENET)
+            FetchContent_Declare(
+                enet
+                GIT_REPOSITORY https://github.com/lsalzman/enet
+                GIT_TAG        v1.3.18
+            )
+            FetchContent_MakeAvailable(enet)
+            target_include_directories(${PROJECT_NAME} PRIVATE "${enet_SOURCE_DIR}/include")
+        endif()
+
+        if(USE_PORTMIDI)
+            FetchContent_Declare(
+                portmidi
+                GIT_REPOSITORY https://github.com/PortMidi/portmidi.git
+                GIT_TAG        v2.0.4
+            )
+            # PortMidi puts CMAKE_OSX_DEPLOYMENT_TARGET 10.9 in the cache when
+            # it is not there, and the next configure would then build all of
+            # Amiberry for 10.9. The app's own value goes in first.
+            set(CMAKE_OSX_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}" CACHE STRING "Minimum macOS version")
+            FetchContent_MakeAvailable(portmidi)
+            target_include_directories(${PROJECT_NAME} PRIVATE
+                "${portmidi_SOURCE_DIR}/pm_common" "${portmidi_SOURCE_DIR}/porttime")
+        endif()
+
+        if(USE_LIBMPEG2)
+            # libmpeg2 has no CMake build: its two libraries are compiled here
+            # from the release tarball, in portable C (no ARCH_* accelerations).
+            FetchContent_Declare(
+                libmpeg2
+                URL      https://download.videolan.org/contrib/libmpeg2/libmpeg2-0.5.1.tar.gz
+                URL_HASH SHA256=dee22e893cb5fc2b2b6ebd60b88478ab8556cb3b93f9a0d7ce8f3b61851871d4
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+                # No CMakeLists.txt there, so MakeAvailable only unpacks it.
+                SOURCE_SUBDIR  no-cmake-build
+            )
+            FetchContent_MakeAvailable(libmpeg2)
+            file(CONFIGURE OUTPUT "${libmpeg2_BINARY_DIR}/config/config.h"
+                CONTENT "#define HAVE_BUILTIN_EXPECT 1\n#define ATTRIBUTE_ALIGNED_MAX 64\n")
+            set(_mpeg2_src "${libmpeg2_SOURCE_DIR}/libmpeg2")
+            add_library(mpeg2 STATIC
+                ${_mpeg2_src}/alloc.c ${_mpeg2_src}/cpu_accel.c ${_mpeg2_src}/cpu_state.c
+                ${_mpeg2_src}/decode.c ${_mpeg2_src}/header.c ${_mpeg2_src}/idct.c
+                ${_mpeg2_src}/motion_comp.c ${_mpeg2_src}/slice.c)
+            add_library(mpeg2convert STATIC ${_mpeg2_src}/convert/rgb.c ${_mpeg2_src}/convert/uyvy.c)
+            foreach(_mpeg2_target mpeg2 mpeg2convert)
+                target_include_directories(${_mpeg2_target} PRIVATE
+                    "${libmpeg2_BINARY_DIR}/config" "${libmpeg2_SOURCE_DIR}/include" "${_mpeg2_src}")
+            endforeach()
+            # Amiberry includes "mpeg2dec/mpeg2.h", the installed layout.
+            file(COPY "${libmpeg2_SOURCE_DIR}/include/mpeg2.h" "${libmpeg2_SOURCE_DIR}/include/mpeg2convert.h"
+                DESTINATION "${libmpeg2_BINARY_DIR}/include/mpeg2dec")
+            target_include_directories(${PROJECT_NAME} PRIVATE "${libmpeg2_BINARY_DIR}/include")
+        endif()
+    endif()
 else()
     find_package(SDL3 CONFIG REQUIRED)
     find_package(SDL3_image CONFIG REQUIRED)
@@ -627,8 +746,9 @@ endif()
 if (USE_ZSTD)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_ZSTD)
 
-    # On Android, zstd is provided via FetchContent above. Prefer its CMake target.
-    if(ANDROID)
+    # On Android and with MACOS_DEPS_FROM_SOURCE, zstd is provided via
+    # FetchContent above. Prefer its CMake target.
+    if(ANDROID OR MACOS_DEPS_FROM_SOURCE)
         if(TARGET libzstd_static)
             target_include_directories(${PROJECT_NAME} PRIVATE "${zstd_SOURCE_DIR}/lib")
             target_link_libraries(${PROJECT_NAME} PRIVATE libzstd_static)
@@ -699,19 +819,29 @@ endif ()
 
 if (USE_LIBMPEG2)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_LIBMPEG2)
-    find_helper(LIBMPEG2_CONVERT libmpeg2convert mpeg2convert.h mpeg2convert)
-    find_helper(LIBMPEG2 libmpeg2 mpeg2.h mpeg2)
-    target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBMPEG2_LIBRARIES} ${LIBMPEG2_CONVERT_LIBRARIES})
+    if(TARGET mpeg2)
+        # Built from source above (MACOS_DEPS_FROM_SOURCE).
+        target_link_libraries(${PROJECT_NAME} PRIVATE mpeg2 mpeg2convert)
+    else()
+        find_helper(LIBMPEG2_CONVERT libmpeg2convert mpeg2convert.h mpeg2convert)
+        find_helper(LIBMPEG2 libmpeg2 mpeg2.h mpeg2)
+        target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBMPEG2_LIBRARIES} ${LIBMPEG2_CONVERT_LIBRARIES})
+    endif()
 endif ()
 
 if (USE_LIBENET)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_LIBENET)
-    find_helper(LIBENET libenet enet/enet.h enet)
-    if(NOT LIBENET_FOUND)
-        message(STATUS "LibENET library not found - network emulation will not be supported")
+    if(TARGET enet)
+        # Built from source above (Android, MACOS_DEPS_FROM_SOURCE).
+        target_link_libraries(${PROJECT_NAME} PRIVATE enet)
     else()
-        target_include_directories(${PROJECT_NAME} PRIVATE ${LIBENET_INCLUDE_DIRS})
-        target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBENET_LIBRARIES})
+        find_helper(LIBENET libenet enet/enet.h enet)
+        if(NOT LIBENET_FOUND)
+            message(STATUS "LibENET library not found - network emulation will not be supported")
+        else()
+            target_include_directories(${PROJECT_NAME} PRIVATE ${LIBENET_INCLUDE_DIRS})
+            target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBENET_LIBRARIES})
+        endif()
     endif()
 endif ()
 
