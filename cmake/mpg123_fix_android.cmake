@@ -1,4 +1,5 @@
-# Fix mpg123's CMake port for Android builds.
+# Fix mpg123's CMake port for Android builds. Applied wherever mpg123 is
+# built from source; on Apple targets the patched condition is already true.
 # Usage: cmake -DMPG123_SOURCE_DIR=<dir> -P mpg123_fix_android.cmake
 #
 # ports/cmake decides between floating-point and fixed-point decoding by

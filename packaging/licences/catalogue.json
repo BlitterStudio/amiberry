@@ -623,7 +623,8 @@
       ],
       "platforms": [
         "macos",
-        "macos-store"
+        "macos-store",
+        "ios"
       ]
     },
     {
@@ -637,7 +638,8 @@
       "text": "LGPL-2.1.txt",
       "platforms": [
         "macos",
-        "macos-store"
+        "macos-store",
+        "ios"
       ]
     },
     {
@@ -665,7 +667,8 @@
       "text": "GPL-2.0.txt",
       "platforms": [
         "macos",
-        "macos-store"
+        "macos-store",
+        "ios"
       ]
     },
     {
@@ -721,7 +724,8 @@
       "text": "BSD-3-Clause.txt",
       "platforms": [
         "macos",
-        "macos-store"
+        "macos-store",
+        "ios"
       ]
     },
     {

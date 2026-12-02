@@ -120,7 +120,23 @@ else()
     message(STATUS "FFmpeg media decoding disabled")
 endif()
 
-if(USE_WEBP AND MACOS_DEPS_FROM_SOURCE)
+# Android, iOS and the Mac App Store build (MACOS_DEPS_FROM_SOURCE) build
+# their third-party libraries from source instead of taking the system's.
+if(ANDROID OR IOS OR MACOS_DEPS_FROM_SOURCE)
+    set(AMIBERRY_DEPS_FROM_SOURCE ON)
+else()
+    set(AMIBERRY_DEPS_FROM_SOURCE OFF)
+endif()
+# Archive downloads get extraction-time timestamps (CMP0135); Android's
+# CMake 3.22 predates the keyword.
+set(AMIBERRY_URL_TIMESTAMP "")
+if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    set(AMIBERRY_URL_TIMESTAMP DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
+
+if(USE_WEBP AND ANDROID)
+    # SDL_image's vendored libwebp, linked in the Android section below.
+elseif(USE_WEBP AND AMIBERRY_DEPS_FROM_SOURCE)
     include(FetchContent)
     set(WEBP_BUILD_ANIM_UTILS OFF CACHE BOOL "" FORCE)
     set(WEBP_BUILD_CWEBP OFF CACHE BOOL "" FORCE)
@@ -221,21 +237,6 @@ if(ANDROID)
         GIT_TAG        1.5.0
     )
 
-    # mpg123: MP3 audio tracks in CD images and the MHI MP3 decoder.
-    if(USE_MPG123)
-        set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
-        FetchContent_Declare(
-            mpg123
-            # The official release tarball; the git mirror publishes no tags.
-            # No DOWNLOAD_EXTRACT_TIMESTAMP: Android's CMake 3.22 predates it.
-            URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
-            URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
-            SOURCE_SUBDIR  ports/cmake
-            PATCH_COMMAND  ${CMAKE_COMMAND} -DMPG123_SOURCE_DIR=<SOURCE_DIR>
-                           -P "${CMAKE_SOURCE_DIR}/cmake/mpg123_fix_android.cmake"
-        )
-    endif()
-
     # libpng
     set(PNG_SHARED OFF CACHE BOOL "Build shared lib" FORCE)
     set(PNG_STATIC ON CACHE BOOL "Build static lib" FORCE)
@@ -308,12 +309,11 @@ if(ANDROID)
 
     # Materialize remaining deps (order matters: SDL first for *_image)
     FetchContent_MakeAvailable(sdl3 sdl3_image flac libpng zstd nlohmann_json)
-    if(USE_MPG123)
-        FetchContent_MakeAvailable(mpg123)
-        target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_MPG123)
-        # The target exports only its build directory; the public headers
-        # stay in the source tree.
-        target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
+    if(USE_WEBP)
+        # SDL_image's vendored libwebp: shared libraries the APK ships anyway.
+        target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_WEBP)
+        target_link_libraries(${PROJECT_NAME} PRIVATE WebP::webp WebP::webpdemux)
+        message(STATUS "libwebp still and animated WebP decoding enabled (SDL_image's vendored libwebp)")
     endif()
 
     # Make zstd discoverable for the rest of this file (later FindHelper/pkg-config logic).
@@ -568,11 +568,9 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
     )
     set(SDLIMAGE_AVIF OFF CACHE BOOL "Disable AVIF support in the vendored SDL_image" FORCE)
     set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "Use SDL's PNG helpers instead of SDL_image's vendored libpng" FORCE)
-    if(NOT IOS)
-        # Amiberry decodes WebP with libwebp itself (USE_WEBP); SDL_image
-        # would only find a package-manager copy to load at run time.
-        set(SDLIMAGE_WEBP OFF CACHE BOOL "No WebP in the vendored SDL_image" FORCE)
-    endif()
+    # Amiberry decodes WebP with libwebp itself (USE_WEBP); SDL_image would
+    # only find a package-manager copy to load at run time.
+    set(SDLIMAGE_WEBP OFF CACHE BOOL "No WebP in the vendored SDL_image" FORCE)
     FetchContent_MakeAvailable(sdl3 sdl3_image)
     # SDL3_image's CONFIG package links SDL3 transitively; the FetchContent
     # static targets may not, so link SDL3 explicitly.
@@ -632,97 +630,49 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
     FetchContent_MakeAvailable(flac)
 
     if(IOS)
-        # No mpg123 or CURL on iOS
-        # - mpg123: audio codec lib not needed (no CD audio ripping on mobile)
-        # - CURL: self-update is disabled on iOS
+        # No curl on iOS: download_file() uses NSURLSession
+        # (amiberry_download_ios.mm).
     else()
         # curl, zlib and libpcap come from the macOS SDK.
         find_package(CURL REQUIRED)
+    endif()
 
-        if(USE_MPG123)
-            set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
-            FetchContent_Declare(
-                mpg123
-                # The release tarball: the git mirror publishes no tags.
-                URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
-                URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
-                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-                SOURCE_SUBDIR  ports/cmake
-            )
-            FetchContent_MakeAvailable(mpg123)
-            target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_MPG123)
-            # The target exports only its build directory; the public
-            # headers stay in the source tree.
-            target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
-        endif()
+    if(USE_ZSTD)
+        set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "Build zstd programs" FORCE)
+        set(ZSTD_BUILD_SHARED OFF CACHE BOOL "Build zstd shared lib" FORCE)
+        set(ZSTD_BUILD_STATIC ON CACHE BOOL "Build zstd static lib" FORCE)
+        FetchContent_Declare(
+            zstd
+            GIT_REPOSITORY https://github.com/facebook/zstd.git
+            GIT_TAG        v1.5.6
+            SOURCE_SUBDIR  build/cmake
+        )
+        FetchContent_MakeAvailable(zstd)
+    endif()
 
-        if(USE_ZSTD)
-            set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "Build zstd programs" FORCE)
-            set(ZSTD_BUILD_SHARED OFF CACHE BOOL "Build zstd shared lib" FORCE)
-            set(ZSTD_BUILD_STATIC ON CACHE BOOL "Build zstd static lib" FORCE)
-            FetchContent_Declare(
-                zstd
-                GIT_REPOSITORY https://github.com/facebook/zstd.git
-                GIT_TAG        v1.5.6
-                SOURCE_SUBDIR  build/cmake
-            )
-            FetchContent_MakeAvailable(zstd)
-        endif()
+    if(USE_LIBENET)
+        FetchContent_Declare(
+            enet
+            GIT_REPOSITORY https://github.com/lsalzman/enet
+            GIT_TAG        v1.3.18
+        )
+        FetchContent_MakeAvailable(enet)
+        target_include_directories(${PROJECT_NAME} PRIVATE "${enet_SOURCE_DIR}/include")
+    endif()
 
-        if(USE_LIBENET)
-            FetchContent_Declare(
-                enet
-                GIT_REPOSITORY https://github.com/lsalzman/enet
-                GIT_TAG        v1.3.18
-            )
-            FetchContent_MakeAvailable(enet)
-            target_include_directories(${PROJECT_NAME} PRIVATE "${enet_SOURCE_DIR}/include")
-        endif()
-
-        if(USE_PORTMIDI)
-            FetchContent_Declare(
-                portmidi
-                GIT_REPOSITORY https://github.com/PortMidi/portmidi.git
-                GIT_TAG        v2.0.4
-            )
-            # PortMidi puts CMAKE_OSX_DEPLOYMENT_TARGET 10.9 in the cache when
-            # it is not there, and the next configure would then build all of
-            # Amiberry for 10.9. The app's own value goes in first.
-            set(CMAKE_OSX_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}" CACHE STRING "Minimum macOS version")
-            FetchContent_MakeAvailable(portmidi)
-            target_include_directories(${PROJECT_NAME} PRIVATE
-                "${portmidi_SOURCE_DIR}/pm_common" "${portmidi_SOURCE_DIR}/porttime")
-        endif()
-
-        if(USE_LIBMPEG2)
-            # libmpeg2 has no CMake build: its two libraries are compiled here
-            # from the release tarball, in portable C (no ARCH_* accelerations).
-            FetchContent_Declare(
-                libmpeg2
-                URL      https://download.videolan.org/contrib/libmpeg2/libmpeg2-0.5.1.tar.gz
-                URL_HASH SHA256=dee22e893cb5fc2b2b6ebd60b88478ab8556cb3b93f9a0d7ce8f3b61851871d4
-                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-                # No CMakeLists.txt there, so MakeAvailable only unpacks it.
-                SOURCE_SUBDIR  no-cmake-build
-            )
-            FetchContent_MakeAvailable(libmpeg2)
-            file(CONFIGURE OUTPUT "${libmpeg2_BINARY_DIR}/config/config.h"
-                CONTENT "#define HAVE_BUILTIN_EXPECT 1\n#define ATTRIBUTE_ALIGNED_MAX 64\n")
-            set(_mpeg2_src "${libmpeg2_SOURCE_DIR}/libmpeg2")
-            add_library(mpeg2 STATIC
-                ${_mpeg2_src}/alloc.c ${_mpeg2_src}/cpu_accel.c ${_mpeg2_src}/cpu_state.c
-                ${_mpeg2_src}/decode.c ${_mpeg2_src}/header.c ${_mpeg2_src}/idct.c
-                ${_mpeg2_src}/motion_comp.c ${_mpeg2_src}/slice.c)
-            add_library(mpeg2convert STATIC ${_mpeg2_src}/convert/rgb.c ${_mpeg2_src}/convert/uyvy.c)
-            foreach(_mpeg2_target mpeg2 mpeg2convert)
-                target_include_directories(${_mpeg2_target} PRIVATE
-                    "${libmpeg2_BINARY_DIR}/config" "${libmpeg2_SOURCE_DIR}/include" "${_mpeg2_src}")
-            endforeach()
-            # Amiberry includes "mpeg2dec/mpeg2.h", the installed layout.
-            file(COPY "${libmpeg2_SOURCE_DIR}/include/mpeg2.h" "${libmpeg2_SOURCE_DIR}/include/mpeg2convert.h"
-                DESTINATION "${libmpeg2_BINARY_DIR}/include/mpeg2dec")
-            target_include_directories(${PROJECT_NAME} PRIVATE "${libmpeg2_BINARY_DIR}/include")
-        endif()
+    if(USE_PORTMIDI)
+        FetchContent_Declare(
+            portmidi
+            GIT_REPOSITORY https://github.com/PortMidi/portmidi.git
+            GIT_TAG        v2.0.4
+        )
+        # PortMidi puts CMAKE_OSX_DEPLOYMENT_TARGET 10.9 in the cache when
+        # it is not there, and the next configure would then build all of
+        # Amiberry for 10.9. The app's own value goes in first.
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}" CACHE STRING "Minimum macOS version")
+        FetchContent_MakeAvailable(portmidi)
+        target_include_directories(${PROJECT_NAME} PRIVATE
+            "${portmidi_SOURCE_DIR}/pm_common" "${portmidi_SOURCE_DIR}/porttime")
     endif()
 else()
     find_package(SDL3 CONFIG REQUIRED)
@@ -738,12 +688,33 @@ else()
     find_package(nlohmann_json CONFIG REQUIRED)
 endif()
 
+# mpg123: MP3 audio tracks in CD images and the MHI MP3 decoder. After the
+# platform sections, which have made BUILD_SHARED_LIBS OFF.
+if(USE_MPG123 AND AMIBERRY_DEPS_FROM_SOURCE)
+    set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
+    FetchContent_Declare(
+        mpg123
+        # The official release tarball; the git mirror publishes no tags.
+        URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
+        URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
+        ${AMIBERRY_URL_TIMESTAMP}
+        SOURCE_SUBDIR  ports/cmake
+        PATCH_COMMAND  ${CMAKE_COMMAND} -DMPG123_SOURCE_DIR=<SOURCE_DIR>
+                       -P "${CMAKE_SOURCE_DIR}/cmake/mpg123_fix_android.cmake"
+    )
+    FetchContent_MakeAvailable(mpg123)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE HAVE_MPG123)
+    # The target exports only its build directory; the public headers stay
+    # in the source tree.
+    target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
+endif()
+
 if (USE_ZSTD)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_ZSTD)
 
-    # On Android and with MACOS_DEPS_FROM_SOURCE, zstd is provided via
-    # FetchContent above. Prefer its CMake target.
-    if(ANDROID OR MACOS_DEPS_FROM_SOURCE)
+    # Android, iOS and MACOS_DEPS_FROM_SOURCE get zstd via FetchContent
+    # above. Prefer its CMake target.
+    if(AMIBERRY_DEPS_FROM_SOURCE)
         if(TARGET libzstd_static)
             target_include_directories(${PROJECT_NAME} PRIVATE "${zstd_SOURCE_DIR}/lib")
             target_link_libraries(${PROJECT_NAME} PRIVATE libzstd_static)
@@ -814,8 +785,35 @@ endif ()
 
 if (USE_LIBMPEG2)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_LIBMPEG2)
-    if(TARGET mpeg2)
-        # Built from source above (MACOS_DEPS_FROM_SOURCE).
+    if(AMIBERRY_DEPS_FROM_SOURCE)
+        # libmpeg2 has no CMake build: its two libraries are compiled here
+        # from the release tarball, in portable C (no ARCH_* accelerations).
+        include(FetchContent)
+        FetchContent_Declare(
+            libmpeg2
+            URL      https://download.videolan.org/contrib/libmpeg2/libmpeg2-0.5.1.tar.gz
+            URL_HASH SHA256=dee22e893cb5fc2b2b6ebd60b88478ab8556cb3b93f9a0d7ce8f3b61851871d4
+            ${AMIBERRY_URL_TIMESTAMP}
+            # No CMakeLists.txt there, so MakeAvailable only unpacks it.
+            SOURCE_SUBDIR  no-cmake-build
+        )
+        FetchContent_MakeAvailable(libmpeg2)
+        file(CONFIGURE OUTPUT "${libmpeg2_BINARY_DIR}/config/config.h"
+            CONTENT "#define HAVE_BUILTIN_EXPECT 1\n#define ATTRIBUTE_ALIGNED_MAX 64\n")
+        set(_mpeg2_src "${libmpeg2_SOURCE_DIR}/libmpeg2")
+        add_library(mpeg2 STATIC
+            ${_mpeg2_src}/alloc.c ${_mpeg2_src}/cpu_accel.c ${_mpeg2_src}/cpu_state.c
+            ${_mpeg2_src}/decode.c ${_mpeg2_src}/header.c ${_mpeg2_src}/idct.c
+            ${_mpeg2_src}/motion_comp.c ${_mpeg2_src}/slice.c)
+        add_library(mpeg2convert STATIC ${_mpeg2_src}/convert/rgb.c ${_mpeg2_src}/convert/uyvy.c)
+        foreach(_mpeg2_target mpeg2 mpeg2convert)
+            target_include_directories(${_mpeg2_target} PRIVATE
+                "${libmpeg2_BINARY_DIR}/config" "${libmpeg2_SOURCE_DIR}/include" "${_mpeg2_src}")
+        endforeach()
+        # Amiberry includes "mpeg2dec/mpeg2.h", the installed layout.
+        file(COPY "${libmpeg2_SOURCE_DIR}/include/mpeg2.h" "${libmpeg2_SOURCE_DIR}/include/mpeg2convert.h"
+            DESTINATION "${libmpeg2_BINARY_DIR}/include/mpeg2dec")
+        target_include_directories(${PROJECT_NAME} PRIVATE "${libmpeg2_BINARY_DIR}/include")
         target_link_libraries(${PROJECT_NAME} PRIVATE mpeg2 mpeg2convert)
     else()
         find_helper(LIBMPEG2_CONVERT libmpeg2convert mpeg2convert.h mpeg2convert)
