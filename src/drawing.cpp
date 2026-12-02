@@ -7349,7 +7349,7 @@ static void select_lts(void)
 		} else {
 			int oddeven = denise_max_odd_even ? 1 : 0;
 			int idx = hresolution * 2 + oddeven;
-			if (idx == RES_HIRES && currprefs.gfx_lores_mode) {
+			if (hresolution == RES_HIRES && currprefs.gfx_lores_mode) {
 				if (need_genlock_data) {
 					lts = oddeven ? lts_ecs_shres_n1_dhires_genlock_filtered : lts_ecs_shres_n0_dhires_genlock_filtered;
 				} else {
@@ -7502,7 +7502,7 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 		uae_u8 gpix = 0xff;
 		if (!denise_blank_active) {
 			// borderblank ends 1 shres pixel early
-			dpix_val = cnt == denise_brdstop && denise_hdiw ? denise_colors.acolors[0] : bordercolor;
+			dpix_val = cnt == denise_brdstop && (!denise_hdiw && cnt + 1 == denise_hstrt) ? denise_colors.acolors[0] : bordercolor;
 			gpix = 0;
 			if (denise_hdiw && bpl1dat_trigger) {
 				pix = loaded_pixs[ipix];
@@ -7739,7 +7739,7 @@ static void lts_unaligned_ecs(int cnt, int cnt_next, int h)
 		uae_u8 gpix = 0xff;
 		if (!denise_blank_active) {
 			// borderblank ends 1 shres pixel early
-			dpix_val = cnt == denise_brdstop && denise_hdiw ? denise_colors.acolors[0] : bordercolor;
+			dpix_val = cnt == denise_brdstop && (!denise_hdiw && cnt + 1 == denise_hstrt) ? denise_colors.acolors[0] : bordercolor;
 			gpix = 0;
 			if (denise_hdiw && bpl1dat_trigger) {
 				pix = getbpl6();
