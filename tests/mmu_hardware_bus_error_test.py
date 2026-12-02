@@ -52,6 +52,12 @@ CASES_040 = CASES_030 + [
     ("MOVE16 write", FAULTPG + 0x0B0, True, 16, 5),
 ]
 IFETCH = FAULTPG + 0x0C0
+# A table search that hits a bus error: the descriptor is in unclaimed memory
+WALK = 0x02000010
+# Slots after the cases above: instruction fetch, table walk, (68040 only,
+# PTEST has no frame) and a clean access. A frame there is a stale error flag.
+SLOT_IFETCH_030, SLOT_WALK_030, SLOT_CLEAN_030 = 9, 10, 11
+SLOT_IFETCH_040, SLOT_WALK_040, SLOT_CLEAN_040 = 11, 12, 14
 
 
 def check(name, condition, detail=""):
@@ -162,6 +168,7 @@ def run(binary, rom, work, cpu, compatible, ncases):
             time.sleep(0.1)
         results["magic"] = control.read_long(RESULTS)
         results["unexp"] = control.read_long(RESULTS + 4)
+        results["mmusr"] = control.read_long(RESULTS + 8)
         results["frames"] = [[control.read_long(SLOTS + 16 * n + 4 * i) for i in range(4)]
                              for n in range(ncases)]
         control.request("QUIT")
@@ -195,6 +202,43 @@ def check_030(p, frames):
               f"SSW {hexs(ssw)}")
 
 
+def check_walk_030(p, r):
+    fmt, ssw, dcfa, _ = r["frames"][SLOT_WALK_030]
+    check(f"{p}: table search bus error: bus fault frame", fmt in (0xA008, 0xB008), f"format word {hexs(fmt)}")
+    check(f"{p}: table search bus error: fault address is the logical address", dcfa == WALK,
+          f"frame has {hexs(dcfa)}, expected {hexs(WALK)}")
+    check(f"{p}: table search bus error: data read fault", ssw is not None and ssw & 0x0100 and ssw & 0x0040,
+          f"SSW {hexs(ssw)}")
+    mmusr = r["mmusr"]
+    check(f"{p}: PTEST of the unreadable table reports a bus error",
+          mmusr is not None and (mmusr & 0xFFFF) != 0xFFFF and mmusr & 0x8000, f"MMUSR {hexs(mmusr)}")
+    check(f"{p}: no bus error left pending for the next access", r["frames"][SLOT_CLEAN_030][0] == 0,
+          f"frame {[hexs(v) for v in r['frames'][SLOT_CLEAN_030]]}")
+
+
+def check_walk_040(p, cpu, r):
+    fmt, ea, word, fa = r["frames"][SLOT_WALK_040]
+    check(f"{p}: table walk bus error: access error frame", fmt == (0x7008 if cpu == 68040 else 0x4008),
+          f"format word {hexs(fmt)}")
+    if cpu == 68040:
+        check(f"{p}: table walk bus error: fault address is the logical address", fa == WALK,
+              f"frame has {hexs(fa)}, expected {hexs(WALK)}")
+        ssw = word >> 16 if word is not None else 0
+        check(f"{p}: table walk bus error: SSW read with the supervisor data function code",
+              ssw & 0x0100 and (ssw & 7) == 5, f"SSW {hexs(ssw)}")
+        mmusr = r["mmusr"]
+        check(f"{p}: PTEST of the unreadable table reports a bus error",
+              mmusr is not None and mmusr != 0xFFFFFFFF and mmusr & 0x0800, f"MMUSR {hexs(mmusr)}")
+    else:
+        check(f"{p}: table walk bus error: fault address is the logical address", ea == WALK,
+              f"frame has {hexs(ea)}, expected {hexs(WALK)}")
+        check(f"{p}: table walk bus error: FSLW read with the table walk error bit",
+              word is not None and word & 0x01000000 and word & 0x40 and ((word >> 16) & 7) == 5,
+              f"FSLW {hexs(word)}")
+    check(f"{p}: no bus error left pending for the next access", r["frames"][SLOT_CLEAN_040][0] == 0,
+          f"frame {[hexs(v) for v in r['frames'][SLOT_CLEAN_040]]}")
+
+
 def check_040(p, cpu, frames):
     for (name, address, write, size, fc), (fmt, ea, word, fa) in zip(CASES_040, frames):
         want_fmt = 0x7008 if cpu == 68040 else 0x4008
@@ -221,7 +265,7 @@ def check_040(p, cpu, frames):
                   and (word & (0x10 | 0x20)) == (0x10 if write else 0x20)
                   and (word & 0x00600000) == size_bits and ((word >> 16) & 7) == fc,
                   f"FSLW {hexs(word)}")
-    fmt, ea, word, fa = frames[len(CASES_040)]
+    fmt, ea, word, fa = frames[SLOT_IFETCH_040]
     if cpu == 68040:
         check(f"{p}: instruction fetch: logical page in the fault address",
               fa is not None and (fa & ~0xFFF) == FAULTPG, f"frame has {hexs(fa)}")
@@ -245,17 +289,19 @@ def main():
         for cpu in (68030, 68040, 68060):
             for compatible in (False, True):
                 p = f"{cpu} cpu_compatible={'on' if compatible else 'off'}"
-                ncases = len(CASES_030) + 1 if cpu == 68030 else len(CASES_040) + 1
+                ncases = SLOT_CLEAN_030 + 1 if cpu == 68030 else SLOT_CLEAN_040 + 1
                 r = run(binary, roms[68030 if cpu == 68030 else 68040], work, cpu, compatible, ncases)
                 check(f"{p}: test ROM finished", r["magic"] == 0x444F4E45 and r["unexp"] == 0xFFFF,
                       f"magic {hexs(r['magic'])} unexpected vector {hexs(r['unexp'])}")
                 if cpu == 68030:
                     check_030(p, r["frames"])
-                    fmt, ssw, dcfa, _ = r["frames"][len(CASES_030)]
+                    fmt, ssw, dcfa, _ = r["frames"][SLOT_IFETCH_030]
                     check(f"{p}: instruction fetch: bus error frame", fmt in (0xA008, 0xB008),
                           f"format word {hexs(fmt)}")
+                    check_walk_030(p, r)
                 else:
                     check_040(p, cpu, r["frames"])
+                    check_walk_040(p, cpu, r)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if failures:

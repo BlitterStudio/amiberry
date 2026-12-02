@@ -17,11 +17,15 @@
 ;   2 supervisor read.l $600034     7 MOVES write.l $600084 (DFC 5)
 ;   3 supervisor write.b $600043    8 MOVES read.l $600090 (SFC 1)
 ;   4 supervisor write.w $600052    9 jsr $6000c0 (instruction fetch)
+;  10 supervisor read.l $2000010: the level B descriptor, in unclaimed
+;     memory, ends the table search with a bus error
+;     PTEST of $2000010 follows: MMUSR.B
+;  11 read.l $20000, which must not fault
 ; Results, one long each from $2000: magic ('DONE', or 'FAIL' after an
-; unexpected exception), unexpected vector ($FFFF if none), then from
-; $2010 four longs per case: format/vector word, SSW (word at $a(sp)), data
-; cycle fault address ($10(sp)), data output buffer ($18(sp)) of the access
-; error frame.
+; unexpected exception), unexpected vector ($FFFF if none), MMUSR after
+; case 10 ($FFFFFFFF if PTEST did not run), then from $2010 four longs per
+; case: format/vector word, SSW (word at $a(sp)), data cycle fault address
+; ($10(sp)), data output buffer ($18(sp)) of the access error frame.
 
 TABLEA	equ	$10000
 TABLEB	equ	$10400
@@ -29,11 +33,14 @@ TABLEC	equ	$10800
 TABLED	equ	$10c00
 FAULTPG	equ	$600000
 PHYSPG	equ	$d01000
+WALKPG	equ	$02000000
+WALKTAB	equ	$d04000
 
 RES	equ	$2000
 RES_UNEXP	equ	RES+$04
+RES_MMUSR	equ	RES+$08
 SLOTS	equ	RES+$10
-NCASES	equ	10
+NCASES	equ	12
 
 CASE	macro				; \1 = slot, \2 = label after the access
 	lea	\2(pc),a5
@@ -106,6 +113,7 @@ start:
 	add.l	#$1000,d1
 	dbf	d0,.td
 	move.l	#PHYSPG+1,TABLED
+	move.l	#WALKTAB+2,TABLEA+(WALKPG>>24)*4	; level B table in unclaimed memory
 
 	lea	crp_val(pc),a0
 	pmove	(a0),crp
@@ -158,6 +166,18 @@ c8:
 	CASE	9,c9
 	jsr	FAULTPG+$0c0
 c9:
+	CASE	10,c10			; the table B descriptor is unreadable
+	move.l	#WALKPG+$010,a0
+	move.l	(a0),d0
+c10:
+	move.l	#-1,RES_MMUSR		; PTEST sees the same bus error
+	move.l	#WALKPG+$010,a0
+	ptestr	#5,(a0),#7
+	lea	RES_MMUSR+2,a1
+	pmove	mmusr,(a1)
+	CASE	11,c11			; and nothing is left pending for the next access
+	move.l	$20000,d0
+c11:
 
 	move.l	#'DONE',RES
 idle:	stop	#$2700

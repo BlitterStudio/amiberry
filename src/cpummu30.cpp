@@ -1036,18 +1036,32 @@ static void mmu030_atc_handle_history_bit(int entry_num) {
 	}
 }
 
+// A hardware bus error while accessing a descriptor only sets hardware_bus_error,
+// so raise it for the table search's CATCH, which needs the access direction.
+static void desc_bus_error_check(bool read)
+{
+	if (hardware_bus_error) {
+		hardware_bus_error = 0;
+		bBusErrorReadWrite = read;
+		THROW(2);
+	}
+}
 static void desc_put_long(uaecptr addr, uae_u32 v)
 {
 	x_phys_put_long(addr, v);
+	desc_bus_error_check(false);
 }
 static uae_u32 desc_get_long(uaecptr addr)
 {
-	return x_phys_get_long(addr);
+	uae_u32 v = x_phys_get_long(addr);
+	desc_bus_error_check(true);
+	return v;
 }
 static void desc_get_quad(uaecptr addr, uae_u32 *descr)
 {
 	descr[0] = x_phys_get_long(addr);
 	descr[1] = x_phys_get_long(addr + 4);
+	desc_bus_error_check(true);
 }
 
 

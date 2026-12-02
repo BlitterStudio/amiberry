@@ -18,19 +18,28 @@
 ;   3 supervisor write.b $600043    9 MOVE16 read $6000a0
 ;   4 supervisor write.w $600052   10 MOVE16 write $6000b0
 ;   5 supervisor write.l $600064   11 jsr $6000c0 (instruction fetch)
+;  12 supervisor read.l $2000010: the pointer table descriptor, in unclaimed
+;     memory, ends the table walk with a bus error
+;  13 PTEST of $2000010 (68040 only): MMUSR.B; the exceptions the 68060 takes
+;     for PTEST are skipped
+;  14 read.l $20000, which must not fault
 ; Results, one long each from $2000: magic ('DONE', or 'FAIL' after an
-; unexpected exception), unexpected vector ($FFFF if none), then from
-; $2010 four longs per case: format/vector word, 8(sp), $c(sp), $14(sp) of
-; the access error frame.
+; unexpected exception), unexpected vector ($FFFF if none), MMUSR after
+; case 13 ($FFFFFFFF if PTEST did not run), then from $2010 four longs per
+; case: format/vector word, 8(sp), $c(sp), $14(sp) of the access error
+; frame.
 
 TREE	equ	$100000
 FAULTPG	equ	$600000
 PHYSPG	equ	$d01000
+WALKPG	equ	$02000000
+WALKTAB	equ	$d03000
 
 RES	equ	$2000
 RES_UNEXP	equ	RES+$04
+RES_MMUSR	equ	RES+$08
 SLOTS	equ	RES+$10
-NCASES	equ	12
+NCASES	equ	15
 
 CASE	macro				; \1 = slot, \2 = label after the access
 	lea	\2(pc),a5
@@ -77,12 +86,17 @@ start:
 	dbf	d0,.vec
 	lea	accfault(pc),a1
 	move.l	a1,2*4
+	lea	skipinst(pc),a1
+	move.l	a1,4*4			; illegal instruction
+	move.l	a1,11*4			; line F
+	move.l	a1,61*4			; unimplemented integer instruction
 
 	move.b	#$80,$de0001		; Fat Gary: bus error on non-existing memory
 
 	lea	TREE,a0
 	bsr	build4k
 	move.l	#PHYSPG+1,TREE+$400+(FAULTPG>>12)*4
+	move.l	#WALKTAB+2,TREE+WALKPG/$2000000*4	; pointer table in unclaimed memory
 	move.l	#TREE,d0
 	movec	d0,urp
 	movec	d0,srp
@@ -144,6 +158,22 @@ c10:
 	CASE	11,c11
 	jsr	FAULTPG+$0c0
 c11:
+	CASE	12,c12			; the pointer table descriptor is unreadable
+	move.l	#WALKPG+$010,a0
+	move.l	(a0),d0
+c12:
+	move.l	#-1,RES_MMUSR		; 68040: PTEST sees the same bus error
+	lea	c13(pc),a5
+	move.l	sp,a6
+	lea	SLOTS+13*16,a4
+	move.l	#WALKPG+$010,a0
+	ptestr	(a0)
+	movec	mmusr,d0
+	move.l	d0,RES_MMUSR
+c13:
+	CASE	14,c14			; and nothing is left pending for the next access
+	move.l	$20000,d0
+c14:
 
 	move.l	#'DONE',RES
 idle:	stop	#$2700
@@ -194,3 +224,8 @@ unexp:
 	move.l	d0,RES_UNEXP
 	move.l	#'FAIL',RES
 	bra.w	idle
+
+; PTEST is not a 68060 instruction: carry on after its exception
+skipinst:
+	move.l	a6,sp
+	jmp	(a5)

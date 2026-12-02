@@ -583,17 +583,29 @@ void mmu_bus_error_ttr_write_fault(uaecptr addr, bool super, bool data, uae_u32 
 	mmu_bus_error(addr, val, mmu_get_fc (super, data), true, size, status, false);
 }
 
+// A hardware bus error while accessing a descriptor only sets hardware_bus_error,
+// so raise it for the table walk's CATCH.
+static void desc_bus_error_check(void)
+{
+	if (hardware_bus_error) {
+		hardware_bus_error = 0;
+		THROW(2);
+	}
+}
 // Descriptor read accesses can use data cache but never allocate new cache lines.
 static uae_u32 desc_get_long(uaecptr addr)
 {
 	mmu_cache_state = ce_cachable[addr >>16] | CACHE_DISABLE_ALLOCATE;
-	return x_phys_get_long(addr);
+	uae_u32 v = x_phys_get_long(addr);
+	desc_bus_error_check();
+	return v;
 }
 // Write accesses probably are always pushed to memory
 static void desc_put_long(uaecptr addr, uae_u32 v)
 {
 	mmu_cache_state = CACHE_DISABLE_MMU;
 	x_phys_put_long(addr, v);
+	desc_bus_error_check();
 }
 
 /*

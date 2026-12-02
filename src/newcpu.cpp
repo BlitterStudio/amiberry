@@ -11890,6 +11890,10 @@ static NOINLINE uae_u32 fill_icache040_uncached(uae_u32 addr2, int lws)
 	regs.prefetch040[1] = icache_fetch(addr2 +  4);
 	regs.prefetch040[2] = icache_fetch(addr2 +  8);
 	regs.prefetch040[3] = icache_fetch(addr2 + 12);
+	if (hardware_bus_error) {
+		// the accessor raises the bus error: do not keep the failed prefetch
+		regs.prefetch020addr = 0xffffffff;
+	}
 	return regs.prefetch040[lws];
 }
 
@@ -11902,6 +11906,10 @@ static NOINLINE uae_u32 fill_icache040_miss(uae_u32 addr2, int lws, struct cache
 	regs.prefetch040[1] = icache_fetch(addr2 +  4);
 	regs.prefetch040[2] = icache_fetch(addr2 +  8);
 	regs.prefetch040[3] = icache_fetch(addr2 + 12);
+	if (hardware_bus_error) {
+		// the accessor raises the bus error: keep neither prefetch data nor a line
+		return regs.prefetch040[lws];
+	}
 	regs.prefetch020addr = addr2;
 	if (!(cs & CACHE_ENABLE_INS) || (cs & CACHE_DISABLE_MMU))
 		return regs.prefetch040[lws];
@@ -12270,7 +12278,9 @@ static int dcache040_fill_line(int index, uae_u32 tag, uaecptr addr)
 	c->data[line][1] = dcache_lget(addr + 4);
 	c->data[line][2] = dcache_lget(addr + 8);
 	c->data[line][3] = dcache_lget(addr + 12);
-	c->valid[line] = true;
+	// With MMU emulation a hardware bus error only sets hardware_bus_error and
+	// the accessor raises it after this fill: do not keep a line of failed reads.
+	c->valid[line] = hardware_bus_error == 0;
 	return line;
 }
 
@@ -12405,6 +12415,10 @@ nocache:
 	}
 	// Allocate new cache line and update it with new data.
 	line = dcache040_fill_line(index, tag, addr);
+	if (hardware_bus_error) {
+		// the fill failed, the caller raises the bus error
+		return;
+	}
 	dcache040_update(addr_o, c, line, val, size);
 	if (DISABLE_68040_COPYBACK) {
 		dcache040_push_line(index, line, true, false);
