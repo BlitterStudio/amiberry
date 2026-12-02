@@ -1362,6 +1362,8 @@ void mmu_get_move16(uaecptr addr, uae_u32 *v, bool data, int size)
 	mmu_cache_state |= CACHE_DISABLE_ALLOCATE;
 	for (int i = 0; i < 4; i++) {
 		v[i] = x_phys_get_long(paddr + i * 4);
+		if (hardware_bus_error)
+			break;
 	}
 	if (hardware_bus_error) {
 		mmu_bus_error(addr, v[0], FC_DATA, false, size, MMU_FSLW_RE, true);
@@ -1382,6 +1384,8 @@ void mmu_put_move16(uaecptr addr, uae_u32 *val, bool data, int size)
 	mmu_cache_state = CACHE_DISABLE_MMU;
 	for (int i = 0; i < 4; i++) {
 		x_phys_put_long(paddr + i * 4, val[i]);
+		if (hardware_bus_error)
+			break;
 	}
 	if (hardware_bus_error) {
 		mmu_bus_error(addr, val[0], FC_DATA, true, size, MMU_FSLW_WE, true);
