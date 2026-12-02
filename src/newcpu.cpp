@@ -1705,8 +1705,6 @@ static void validate_dcache040(void)
 }
 #endif
 
-// Physical address of the last cache line push that hit a hardware bus error
-static uaecptr dcache040_push_fault;
 static void dcache040_push_line(int index, int line, bool writethrough, bool invalidate)
 {
 	struct cache040 *c = &dcaches040[index];
@@ -1721,10 +1719,10 @@ static void dcache040_push_line(int index, int line, bool writethrough, bool inv
 			if (c->dirty[line][i] || (!writethrough && currprefs.cpu_model == 68060)) {
 				dcache_lput(addr + i * 4, c->data[line][i]);
 				if (hardware_bus_error) {
-					// With MMU emulation the failed push is raised by the caller
-					// (the accessor or CPUSH): the line keeps its dirty data.
-					dcache040_push_fault = addr + i * 4;
-					return;
+					// The writeback is a physical access independent of the operand.
+					// Raise it before changing the dirty line or attempting the operand.
+					mmu_bus_error(addr + i * 4, c->data[line][i], FC_DATA,
+						true, sz_long, MMU_FSLW_WE, true);
 				}
 				c->dirty[line][i] = false;
 			}
@@ -1763,10 +1761,6 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 							if (c->valid[j]) {
 								if (push) {
 									dcache040_push_line(i, j, false, pushinv);
-									if (hardware_bus_error) {
-										// the caller raises the bus error for this push
-										return;
-									}
 								} else {
 									c->valid[j] = false;
 								}
@@ -1812,10 +1806,6 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 							// on the instruction cache invalidates the line
 							if (push && !k) {
 								dcache040_push_line(index, i, false, pushinv);
-								if (hardware_bus_error) {
-									// the caller raises the bus error for this push
-									return;
-								}
 							} else {
 								c->valid[i] = false;
 							}
@@ -1844,9 +1834,6 @@ void flush_cpu_caches_040(uae_u16 opcode)
 	}
 #endif
 	mmu_flush_cache();
-	if (hardware_bus_error) {
-		mmu_bus_error(dcache040_push_fault, 0, FC_DATA, true, sz_long, MMU_FSLW_WE, true);
-	}
 }
 
 void cpu_invalidate_cache(uaecptr addr, int size)
@@ -12307,11 +12294,6 @@ static int dcache040_fill_line(int index, uae_u32 tag, uaecptr addr)
 		line = dcachelinecnt & (CACHELINES040 - 1);
 		dcachelinecnt++;
 		dcache040_push_line(index, line, false, true);
-		if (hardware_bus_error) {
-			// the victim keeps its dirty data and the line; the caller's accessor
-			// raises the bus error
-			return line;
-		}
 	} else {
 		// at least one invalid
 		for (line = 0; line < CACHELINES040; line++) {
@@ -12399,10 +12381,6 @@ static uae_u32 read_dcache040(uae_u32 addr, int size, uae_u32 (*fetch)(uaecptr))
 			// Cache hit but MMU disabled: do not cache, push and invalidate possible existing line
 			if (cs & CACHE_DISABLE_MMU) {
 				dcache040_push_line(index, line, false, true);
-				if (hardware_bus_error) {
-					// the accessor raises the bus error: do not perform the access
-					return 0;
-				}
 				goto nocache;
 			}
 			return dcache040_get_data(addr_o, c, line, size);
@@ -12448,10 +12426,6 @@ static void write_dcache040(uae_u32 addr, uae_u32 val, int size, void (*store)(u
 			// Cache hit but MMU disabled: do not cache, push and invalidate possible existing line
 			if (cs & CACHE_DISABLE_MMU) {
 				dcache040_push_line(index, line, false, true);
-				if (hardware_bus_error) {
-					// the accessor raises the bus error: do not perform the access
-					return;
-				}
 				goto nocache;
 			}
 			dcache040_update(addr_o, c, line, val, size);
