@@ -1705,6 +1705,8 @@ static void validate_dcache040(void)
 }
 #endif
 
+// Physical address of the last cache line push that hit a hardware bus error
+static uaecptr dcache040_push_fault;
 static void dcache040_push_line(int index, int line, bool writethrough, bool invalidate)
 {
 	struct cache040 *c = &dcaches040[index];
@@ -1718,6 +1720,12 @@ static void dcache040_push_line(int index, int line, bool writethrough, bool inv
 		for (int i = 0; i < 4; i++) {
 			if (c->dirty[line][i] || (!writethrough && currprefs.cpu_model == 68060)) {
 				dcache_lput(addr + i * 4, c->data[line][i]);
+				if (hardware_bus_error) {
+					// With MMU emulation the failed push is raised by the caller
+					// (the accessor or CPUSH): the line keeps its dirty data.
+					dcache040_push_fault = addr + i * 4;
+					return;
+				}
 				c->dirty[line][i] = false;
 			}
 		}
@@ -1828,6 +1836,9 @@ void flush_cpu_caches_040(uae_u16 opcode)
 	}
 #endif
 	mmu_flush_cache();
+	if (hardware_bus_error) {
+		mmu_bus_error(dcache040_push_fault, 0, FC_DATA, true, sz_long, MMU_FSLW_WE, true);
+	}
 }
 
 void cpu_invalidate_cache(uaecptr addr, int size)
@@ -11274,6 +11285,11 @@ static NOINLINE void fill_icache030_miss(uae_u32 addr, struct cache030 *c, uae_u
 								i++;
 								i &= 3;
 								c->data[i] = get_longi(baddr + i * 4);
+								if (hardware_bus_error) {
+									// abort the burst fetch, do not report it
+									hardware_bus_error = 0;
+									break;
+								}
 								c->valid[i] = true;
 
 								if (currprefs.cpu_cycle_exact)
@@ -11482,6 +11498,11 @@ static void dcache030_maybe_burst(uaecptr addr, struct cache030 *c, int lws, uae
 						i++;
 						i &= 3;
 						c->data[i] = get_long(baddr + i * 4);
+						if (hardware_bus_error) {
+							// abort the burst fetch, do not report it
+							hardware_bus_error = 0;
+							break;
+						}
 						c->valid[i] = true;
 
 						if (currprefs.cpu_cycle_exact)
