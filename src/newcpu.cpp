@@ -12487,14 +12487,22 @@ void put_long_cache_040(uaecptr addr, uae_u32 v)
 {
 	int offset = addr & 15;
 	// access must not cross cachelines
+	// A hardware bus error with MMU emulation only sets hardware_bus_error, which
+	// the MMU accessor raises: do not perform the remaining accesses.
 	if (offset < 13) {
 		write_dcache040(addr, v, 2, dcache_lput);
 	} else if (offset == 13 || offset == 15) {
 		write_dcache040(addr + 0, v >> 24, 0, dcache_bput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 1, v >>  8, 1, dcache_wput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 3, v >>  0, 0, dcache_bput);
 	} else if (offset == 14) {
 		write_dcache040(addr + 0, v >> 16, 1, dcache_wput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 2, v >>  0, 1, dcache_wput);
 	}
 }
@@ -12505,6 +12513,8 @@ void put_word_cache_040(uaecptr addr, uae_u32 v)
 		write_dcache040(addr, v, 1, dcache_wput);
 	} else {
 		write_dcache040(addr + 0, v >> 8, 0, dcache_bput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 1, v >> 0, 0, dcache_bput);
 	}
 }
@@ -12521,10 +12531,16 @@ uae_u32 get_long_cache_040(uaecptr addr)
 		v = read_dcache040(addr, 2, dcache_lget);
 	} else if (offset == 13 || offset == 15) {
 		v =  read_dcache040(addr + 0, 0, dcache_bget) << 24;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 1, 1, dcache_wget) <<  8;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 3, 0, dcache_bget) <<  0;
 	} else /* if (offset == 14) */ {
 		v =  read_dcache040(addr + 0, 1, dcache_wget) << 16;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 2, 1, dcache_wget) <<  0;
 	}
 	return v;
@@ -12537,6 +12553,8 @@ uae_u32 get_word_cache_040(uaecptr addr)
 		v = read_dcache040(addr, 1, dcache_wget);
 	} else {
 		v =  read_dcache040(addr + 0, 0, dcache_bget) << 8;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 1, 0, dcache_bget) << 0;
 	}
 	return v;
