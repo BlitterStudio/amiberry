@@ -341,16 +341,14 @@ int getcapslock()
 	int capstable[7];
 
 	// this returns bogus state if caps change when in exclusive mode...
-	host_capslockstate = SDL_GetModState() & SDL_KMOD_CAPS;
-	host_numlockstate = SDL_GetModState() & SDL_KMOD_NUM;
+	const SDL_Keymod mods = SDL_GetModState();
+	host_capslockstate = (mods & SDL_KMOD_CAPS) ? 1 : 0;
+	host_numlockstate = (mods & SDL_KMOD_NUM) ? 1 : 0;
 	host_scrolllockstate = 0; //SDL_GetModState() & ;
 	capstable[0] = SDL_SCANCODE_CAPSLOCK;
 	capstable[1] = host_capslockstate;
-	capstable[2] = SDL_SCANCODE_NUMLOCKCLEAR;
-	capstable[3] = host_numlockstate;
-	capstable[4] = SDL_SCANCODE_SCROLLLOCK;
-	capstable[5] = host_scrolllockstate;
-	capstable[6] = 0;
+	capstable[2] = 0;
+	// Num lock and scroll lock are not synced yet (as upstream).
 	capslockstate = inputdevice_synccapslock(capslockstate, capstable);
 	if (currprefs.keyboard_mode == 0) {
 		gui_data.capslock = host_capslockstate;
