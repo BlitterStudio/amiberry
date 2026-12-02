@@ -173,7 +173,6 @@ if(ANDROID)
     # Android doesn't provide ALSA. Disable ALSA backends in bundled deps that try to detect it.
     set(SDL_ALSA OFF CACHE BOOL "Disable ALSA for Android" FORCE)
     set(SDL_ALSA_SHARED OFF CACHE BOOL "Disable ALSA shared loading for Android" FORCE)
-    set(DEFAULT_OUTPUT_MODULE "" CACHE STRING "Disable mpg123 default output module selection" FORCE)
 
     # -------------------------------------------------------------------------
     # Android: build third-party deps from source via FetchContent (pinned tags)
@@ -221,23 +220,6 @@ if(ANDROID)
         GIT_REPOSITORY https://github.com/xiph/flac.git
         GIT_TAG        1.5.0
     )
-
-    # mpg123 (only if enabled)
-    if(USE_MPG123)
-        set(BUILD_PROGRAMS OFF CACHE BOOL "Build programs" FORCE)
-        set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
-        set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build shared libs" FORCE)
-        FetchContent_Declare(
-            mpg123
-            # madebr/mpg123 is a mirror of the upstream SVN repo but does not publish git tags.
-            # Pin to an mpg123 1.33.6-era commit for reproducible builds. Later upstream
-            # release commits raise the embedded CMake port minimum to 3.27; keep this
-            # compatible with Amiberry's current CMake baseline until that policy changes.
-            GIT_REPOSITORY https://github.com/madebr/mpg123.git
-            GIT_TAG        70cf64fe5c6a9031921cd88378aceea8311e0673
-            SOURCE_SUBDIR  ports/cmake
-        )
-    endif()
 
     # libpng
     set(PNG_SHARED OFF CACHE BOOL "Build shared lib" FORCE)
@@ -309,12 +291,9 @@ if(ANDROID)
         add_dependencies(libcurl mbedtls mbedx509 mbedcrypto)
     endif()
 
-    # Materialize remaining deps (order matters: SDL first for *_image)
-    if(USE_MPG123)
-        FetchContent_MakeAvailable(sdl3 sdl3_image flac mpg123 libpng zstd nlohmann_json)
-    else()
-        FetchContent_MakeAvailable(sdl3 sdl3_image flac libpng zstd nlohmann_json)
-    endif()
+    # Materialize remaining deps (order matters: SDL first for *_image).
+    # No mpg123: USE_MPG123 is forced OFF on Android (CMakeLists.txt).
+    FetchContent_MakeAvailable(sdl3 sdl3_image flac libpng zstd nlohmann_json)
 
     # Make zstd discoverable for the rest of this file (later FindHelper/pkg-config logic).
     if(TARGET libzstd_static)
@@ -413,10 +392,6 @@ if(ANDROID)
         endif()
     endforeach()
 
-    # mpg123 include path (subproject)
-    if(USE_MPG123 AND EXISTS "${mpg123_SOURCE_DIR}/src/include")
-        target_include_directories(${PROJECT_NAME} PRIVATE "${mpg123_SOURCE_DIR}/src/include")
-    endif()
     # libpng (headers are exported by the target, but keep compatible include behavior)
     if(EXISTS "${libpng_SOURCE_DIR}")
         target_include_directories(${PROJECT_NAME} PRIVATE "${libpng_SOURCE_DIR}")
@@ -647,8 +622,7 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
             set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
             FetchContent_Declare(
                 mpg123
-                # The release tarball: the Android build's mirror commit is
-                # no longer reachable from a plain clone.
+                # The release tarball: the git mirror publishes no tags.
                 URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
                 URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
                 DOWNLOAD_EXTRACT_TIMESTAMP TRUE
