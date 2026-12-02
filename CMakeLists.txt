@@ -254,6 +254,27 @@ if(MACOS_APP_STORE)
     message(STATUS "Mac App Store build enabled: sandbox entitlements, serial/IPC/FFmpeg disabled")
 endif()
 
+# Mac App Store builds: the third-party libraries are built from source for
+# the app's deployment target and linked statically, as on iOS. Homebrew
+# builds its libraries for the build machine's macOS, and the newest of them
+# sets the app's real minimum. Only the store build's feature set (no
+# serial port or FFmpeg) is covered; OFF bundles Homebrew's as before.
+cmake_dependent_option(MACOS_DEPS_FROM_SOURCE "Build the Mac App Store build's third-party libraries from source and link them statically" ON "MACOS_APP_STORE" OFF)
+if(MACOS_DEPS_FROM_SOURCE)
+    # The fetched libraries are static, so there is nothing to bundle.
+    # CAPSImage and floppybridge stay plugins: they ask for SHARED.
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "Static third-party libraries" FORCE)
+    # Keep Homebrew and MacPorts out of every find_* call, so no library or
+    # header from them reaches the build; the rest comes from the SDK.
+    # pkg-config hints would lead straight back to them, so it finds nothing.
+    list(APPEND CMAKE_IGNORE_PREFIX_PATH /opt/homebrew /opt/local /usr/local)
+    set(ENV{PKG_CONFIG_LIBDIR} "${CMAKE_BINARY_DIR}/no-pkg-config")
+    unset(ENV{PKG_CONFIG_PATH})
+    # SDL3 and SDL_image have Objective-C sources (Cocoa, ImageIO).
+    enable_language(OBJC)
+    message(STATUS "macOS third-party libraries are built from source for macOS ${CMAKE_OSX_DEPLOYMENT_TARGET}")
+endif()
+
 # Pre-release version suffix
 set(VERSION_PRE_RELEASE "" CACHE STRING "Pre-release version")
 set(AMIBERRY_PRODUCT_VERSION "${PROJECT_VERSION}")

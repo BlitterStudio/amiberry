@@ -108,8 +108,9 @@ pb "Set :CFBundleVersion $build_number" "$contents/Info.plist"
 # The Mac app is built by Ninja, not Xcode, so its Info.plist lacks the
 # platform and toolchain keys Xcode writes and App Store Connect reads.
 # LSMinimumSystemVersion is the newest minimum of any binary in the bundle:
-# the bundled Homebrew libraries are built for the build machine's macOS,
-# whatever the app's own deployment target.
+# libraries bundled from a package manager (a build without
+# MACOS_DEPS_FROM_SOURCE) are built for the build machine's macOS, whatever
+# the app's own deployment target.
 if [ "$platform" = macos ]; then
 	min_os=0
 	while IFS= read -r -d '' file; do
