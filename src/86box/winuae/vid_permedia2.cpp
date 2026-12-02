@@ -90,6 +90,7 @@ static __inline uint32_t do_byteswap_32(uint32_t v)
 #define REG_FBHARDWRITEMASK     0x0ac0
 #define REG_FBBLOCKCOLOR        0x0ac8
 #define REG_FBREADPIXEL         0x0ad0
+#define REG_FILTERMODE          0x0c00
 #define REG_SYNC                0x0c40
 #define REG_FBSOURCEBASE        0x0d80
 #define REG_FBSOURCEDELTA       0x0d88
@@ -114,6 +115,7 @@ static __inline uint32_t do_byteswap_32(uint32_t v)
 #define REG_YUV_MODE            0x0f00
 #define REG_DITHERMODE          0x0818
 
+#define GP_FIFO_SIZE 16
 
 typedef struct permedia2_t
 {
@@ -202,8 +204,10 @@ typedef struct permedia2_t
 
 	uint32_t chromalow[4], chromaupper[4];
 
+	/* GP output FIFO (Sync tag/data words), oldest word first. */
+	uint32_t gp_outfifo[GP_FIFO_SIZE];
 	uint32_t gp_outfifocnt;
-	uint32_t gp_outfifodata;
+	uint32_t gp_outfiford;
 
 } permedia2_t;
 
@@ -222,8 +226,18 @@ static void permedia2_update_irqs(permedia2_t *permedia2)
 	if (permedia2->vblank_irq > 0 && permedia2_vsync_enabled(permedia2)) {
 		permedia2->intreq |= 0x10;
 		pci_set_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
+	} else if (permedia2->intreq & permedia2->intena & 0x02) {
+		pci_set_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
 	} else {
 		pci_clear_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
+	}
+}
+
+static void permedia2_outfifo_push(permedia2_t * permedia2, uint32_t v)
+{
+	if (permedia2->gp_outfifocnt < GP_FIFO_SIZE) {
+		permedia2->gp_outfifo[(permedia2->gp_outfiford + permedia2->gp_outfifocnt) & (GP_FIFO_SIZE - 1)] = v;
+		permedia2->gp_outfifocnt++;
 	}
 }
 
@@ -1687,8 +1701,21 @@ static void permedia2_mmio_write_l(uint32_t addr, uint32_t val, void *p)
 		} else if (reg == REG_CONTINUENEWSUB) {
 			pclog("REG_CONTINUENEWSUB unimplemented\n");
 		} else if (reg == REG_SYNC) {
-			permedia2->gp_outfifodata = tag;
-			permedia2->gp_outfifocnt = 1;
+			/* FilterMode bit 10 passes the Sync tag and bit 11 the Sync data to
+			   the output FIFO; with neither bit the Sync is filtered out and data
+			   bit 31 does not raise the Sync interrupt either (real Permedia 2:
+			   0x0C00 tag+data, 0x0400 tag, 0x0000 nothing). */
+			uint32_t filter = permedia2->gp_regs[REG_FILTERMODE >> 3];
+			if (filter & 0x400) {
+				 permedia2_outfifo_push(permedia2, tag);
+			}
+			if (filter & 0x800) {
+				permedia2_outfifo_push(permedia2, val);
+			}
+			if ((filter & 0xc00) && (val & 0x80000000)) {
+				permedia2->intreq |= 0x02;
+				permedia2_update_irqs(permedia2);
+			}
 		} else if (reg == REG_CHROMA_LOW) {
 			permedia2->chromalow[0] = val & 0xff000000;
 			permedia2->chromalow[1] = val & 0x00ff0000;
@@ -1717,6 +1744,7 @@ static void permedia2_mmio_write_l(uint32_t addr, uint32_t val, void *p)
 					permedia2->vblank_irq = 0;
 				}
 				permedia2->intreq &= ~val;
+				permedia2_update_irqs(permedia2);
 				break;
 			case 0x50:
 				//pclog("Aperture 1: %02x\n", val);
@@ -1740,13 +1768,16 @@ static uint32_t permedia2_mmio_readl(uint32_t addr, void *p)
 	int reg = (addr & 0xffff);
 
 	if (reg >= 0x8000 && reg < 0xa000) {
-		int tag = reg >> 3;
+		int tag = (reg & 0x7fff) >> 3;
 		v = permedia2->gp_regs[tag];
 	} else if (reg >= 0x4000 && reg < 0x5000) {
 		v = permedia2_ramdac_read(reg & 0xff, p);
 	} else if (reg >= 0x2000 && reg < 0x3000) {
-		v = permedia2->gp_outfifodata;
-		permedia2->gp_outfifocnt = 0;
+		if (permedia2->gp_outfifocnt) {
+			v = permedia2->gp_outfifo[permedia2->gp_outfiford & (GP_FIFO_SIZE - 1)];
+			permedia2->gp_outfiford = (permedia2->gp_outfiford + 1) & (GP_FIFO_SIZE - 1);
+			permedia2->gp_outfifocnt--;
+		}
 	} else if (reg >= 0x3000 && reg < 0x4000) {
 		int vcreg = reg & 0xff;
 		v = permedia2->vc_regs[vcreg / 4];
