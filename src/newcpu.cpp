@@ -12014,6 +12014,8 @@ STATIC_INLINE void do_cycles_c040_mem (int clocks, uae_u32 val)
 	x_do_cycles_post (clocks * cpucycleunit, val);
 }
 
+// A hardware bus error with MMU emulation only sets hardware_bus_error, which the
+// MMU accessor raises: the second part of a split access is not performed.
 uae_u32 mem_access_delay_longi_read_c040 (uaecptr addr)
 {
 	uae_u32 v;
@@ -12021,12 +12023,14 @@ uae_u32 mem_access_delay_longi_read_c040 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -2);
 		}
@@ -12051,12 +12055,14 @@ uae_u32 mem_access_delay_long_read_c040 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -1);
 		}
@@ -12084,7 +12090,8 @@ uae_u32 mem_access_delay_word_read_c040 (uaecptr addr)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 0) << 8;
-			v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, 1);
 		}
@@ -12155,7 +12162,8 @@ void mem_access_delay_word_write_c040 (uaecptr addr, uae_u32 v)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 0, (v >> 8) & 0xff);
-			wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, v);
 		}
@@ -12182,12 +12190,14 @@ void mem_access_delay_long_write_c040 (uaecptr addr, uae_u32 v)
 	{
 	case CE_MEMBANK_CHIP16:
 		wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-		wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+		if (!hardware_bus_error)
+			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, -1, v);
 		}
