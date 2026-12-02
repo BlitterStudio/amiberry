@@ -1036,18 +1036,31 @@ static void mmu030_atc_handle_history_bit(int entry_num) {
 	}
 }
 
+// A hardware bus error while accessing a descriptor only sets hardware_bus_error,
+// so raise it for the table search's CATCH, which needs the access direction.
+static void desc_bus_error_check(bool read)
+{
+	if (hardware_bus_error) {
+		hardware_bus_error = 0;
+		bBusErrorReadWrite = read;
+		THROW(2);
+	}
+}
 static void desc_put_long(uaecptr addr, uae_u32 v)
 {
 	x_phys_put_long(addr, v);
+	desc_bus_error_check(false);
 }
 static uae_u32 desc_get_long(uaecptr addr)
 {
-	return x_phys_get_long(addr);
+	uae_u32 v = x_phys_get_long(addr);
+	desc_bus_error_check(true);
+	return v;
 }
 static void desc_get_quad(uaecptr addr, uae_u32 *descr)
 {
-	descr[0] = x_phys_get_long(addr);
-	descr[1] = x_phys_get_long(addr + 4);
+	descr[0] = desc_get_long(addr);
+	descr[1] = desc_get_long(addr + 4);
 }
 
 
@@ -1882,6 +1895,7 @@ void mmu030_page_fault(uaecptr addr, bool read, int flags, uae_u32 fc)
 
 	ismoves030 = false;
 	islrmw030 = false;
+	hardware_bus_error = 0;
 
 #if 0
 	if (mmu030_state[1] & MMU030_STATEFLAG1_SUBACCESS0)
@@ -1891,23 +1905,6 @@ void mmu030_page_fault(uaecptr addr, bool read, int flags, uae_u32 fc)
 #endif
 
 	THROW(2);
-}
-
-void mmu030_hardware_bus_error(uaecptr addr, uae_u32 v, bool read, bool ins, int size)
-{
-	int flags = size == sz_byte ? MMU030_SSW_SIZE_B : (size == sz_word ? MMU030_SSW_SIZE_W : MMU030_SSW_SIZE_L);
-	int fc;
-	if (ismoves030) {
-		fc = read ? regs.sfc : regs.dfc;
-	} else {
-		fc = (regs.s ? 4 : 0) | (ins ? 2 : 1);
-	}
-	if (!read) {
-		mmu030_data_buffer_out = v;
-	} else {
-		flags |= MMU030_SSW_RW;
-	}
-	mmu030_page_fault(addr, read, flags, fc);
 }
 
 bool mmu030_is_super_access(bool read)
@@ -2119,6 +2116,7 @@ static inline void cacheablecheck(uaecptr addr)
 
 void mmu030_put_long(uaecptr addr, uae_u32 val, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		mmu030_put_generic(addr, val, fc, sz_long, MMU030_SSW_RM | MMU030_SSW_SIZE_L);
 		return;
@@ -2129,26 +2127,31 @@ void mmu030_put_long(uaecptr addr, uae_u32 val, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_write[idx2].log == idx1) {
-			addr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_write[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 			if (atc_line_num>=0) {
-				addr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
+				paddr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
 			} else {
 				mmu030_table_search(addr,fc,true,0);
-				addr = mmu030_put_atc(addr, mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_L);
+				paddr = mmu030_put_atc(addr, mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_L);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	x_phys_put_long(addr,val);
+	cacheablecheck(paddr);
+	x_phys_put_long(paddr, val);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, false, MMU030_SSW_SIZE_L, fc);
+	}
 }
 
 void mmu030_put_word(uaecptr addr, uae_u16 val, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		mmu030_put_generic(addr, val, fc, sz_word, MMU030_SSW_RM | MMU030_SSW_SIZE_W);
 		return;
@@ -2159,26 +2162,31 @@ void mmu030_put_word(uaecptr addr, uae_u16 val, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_write[idx2].log == idx1) {
-			addr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_write[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 			if (atc_line_num>=0) {
-				addr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
+				paddr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
 			} else {
 				mmu030_table_search(addr, fc, true, 0);
-				addr = mmu030_put_atc(addr,  mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_W);
+				paddr = mmu030_put_atc(addr,  mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_W);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	x_phys_put_word(addr,val);
+	cacheablecheck(paddr);
+	x_phys_put_word(paddr, val);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, false, MMU030_SSW_SIZE_W, fc);
+	}
 }
 
 void mmu030_put_byte(uaecptr addr, uae_u8 val, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		mmu030_put_generic(addr, val, fc, sz_byte, MMU030_SSW_RM | MMU030_SSW_SIZE_B);
 		return;
@@ -2189,27 +2197,32 @@ void mmu030_put_byte(uaecptr addr, uae_u8 val, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_write[idx2].log == idx1) {
-			addr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_write[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_write[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 			if (atc_line_num>=0) {
-				addr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_B);
+				paddr = mmu030_put_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_B);
 			} else {
 				mmu030_table_search(addr, fc, true, 0);
-				addr = mmu030_put_atc(addr, mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_B);
+				paddr = mmu030_put_atc(addr, mmu030_logical_is_in_atc(addr,fc,true), fc, MMU030_SSW_SIZE_B);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	x_phys_put_byte(addr,val);
+	cacheablecheck(paddr);
+	x_phys_put_byte(paddr, val);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, false, MMU030_SSW_SIZE_B, fc);
+	}
 }
 
 
 uae_u32 mmu030_get_long(uaecptr addr, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		return mmu030_get_generic(addr, fc, sz_long, MMU030_SSW_RM | MMU030_SSW_SIZE_L);
 	}
@@ -2219,27 +2232,32 @@ uae_u32 mmu030_get_long(uaecptr addr, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_read[idx2].log == idx1) {
-			addr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_read[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 			if (atc_line_num>=0) {
-				addr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
+				paddr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
 			} else {
 				mmu030_table_search(addr, fc, false, 0);
-				addr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_L);
+				paddr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_L);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	uae_u32 v = x_phys_get_long(addr);
+	cacheablecheck(paddr);
+	uae_u32 v = x_phys_get_long(paddr);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, MMU030_SSW_SIZE_L, fc);
+	}
 	return v;
 }
 
 uae_u16 mmu030_get_word(uaecptr addr, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		return mmu030_get_generic(addr, fc, sz_word, MMU030_SSW_RM | MMU030_SSW_SIZE_W);
 	}
@@ -2249,27 +2267,32 @@ uae_u16 mmu030_get_word(uaecptr addr, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_read[idx2].log == idx1) {
-			addr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_read[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 		    if (atc_line_num>=0) {
-				addr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
+				paddr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
 			} else {
 				mmu030_table_search(addr, fc, false, 0);
-				addr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_W);
+				paddr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_W);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	uae_u16 v = x_phys_get_word(addr);
+	cacheablecheck(paddr);
+	uae_u16 v = x_phys_get_word(paddr);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, MMU030_SSW_SIZE_W, fc);
+	}
 	return v;
 }
 
 uae_u8 mmu030_get_byte(uaecptr addr, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	if (islrmw030) {
 		return mmu030_get_generic(addr, fc, sz_byte, MMU030_SSW_RM | MMU030_SSW_SIZE_B);
 	}
@@ -2279,28 +2302,33 @@ uae_u8 mmu030_get_byte(uaecptr addr, uae_u32 fc)
 		uae_u32 idx1 = ((addr & mmu030.translation.page.imask) >> mmu030.translation.page.size3m) | fc;
 		uae_u32 idx2 = idx1 & (MMUFASTCACHE_ENTRIES030 - 1);
 		if (atc_data_cache_read[idx2].log == idx1) {
-			addr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
+			paddr = atc_data_cache_read[idx2].phys | (addr & mmu030.translation.page.mask);
 			mmu030_cache_state = atc_data_cache_read[idx2].cs;
 		} else
 #endif
 		{
 			int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 			if (atc_line_num>=0) {
-				addr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_B);
+				paddr = mmu030_get_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_B);
 			} else {
 				mmu030_table_search(addr, fc, false, 0);
-				addr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_B);
+				paddr = mmu030_get_atc(addr, mmu030_logical_is_in_atc(addr,fc,false), fc, MMU030_SSW_SIZE_B);
 			}
 		}
 	}
-	cacheablecheck(addr);
-	uae_u8 v = x_phys_get_byte(addr);
+	cacheablecheck(paddr);
+	uae_u8 v = x_phys_get_byte(paddr);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, MMU030_SSW_SIZE_B, fc);
+	}
 	return v;
 }
 
 
 uae_u32 mmu030_get_ilong(uaecptr addr, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	uae_u32 v;
 #if MMU_IPAGECACHE030
 	if (((addr & mmu030.translation.page.imask) | fc) == mmu030.mmu030_last_logical_address) {
@@ -2310,7 +2338,7 @@ uae_u32 mmu030_get_ilong(uaecptr addr, uae_u32 fc)
 #else
 		mmu030_cache_state = mmu030.mmu030_cache_state;
 		v = x_phys_get_ilong(mmu030.mmu030_last_physical_address + (addr & mmu030.translation.page.mask));
-		return v;
+		goto done;
 #endif
 	}
 	mmu030.mmu030_last_logical_address = 0xffffffff;
@@ -2320,19 +2348,25 @@ uae_u32 mmu030_get_ilong(uaecptr addr, uae_u32 fc)
 	if (fc != 7 && (!tt_enabled || !mmu030_match_ttr_access(addr, fc, false)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 		if (atc_line_num >= 0) {
-			addr = mmu030_get_i_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
+			paddr = mmu030_get_i_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_L);
 		} else {
 			mmu030_table_search(addr, fc, false, 0);
-			addr = mmu030_get_i_atc(addr, mmu030_logical_is_in_atc(addr, fc, false), fc, MMU030_SSW_SIZE_L);
+			paddr = mmu030_get_i_atc(addr, mmu030_logical_is_in_atc(addr, fc, false), fc, MMU030_SSW_SIZE_L);
 		}
 	}
-	cacheablecheck(addr);
-	v = x_phys_get_ilong(addr);
+	cacheablecheck(paddr);
+	v = x_phys_get_ilong(paddr);
+done:
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, MMU030_SSW_SIZE_L, fc);
+	}
+
 	return v;
 }
 
 uae_u16 mmu030_get_iword(uaecptr addr, uae_u32 fc)
 {
+	uaecptr paddr = addr;
 	uae_u16 v;
 #if MMU_IPAGECACHE030
 	if (((addr & mmu030.translation.page.imask) | fc) == mmu030.mmu030_last_logical_address) {
@@ -2342,7 +2376,7 @@ uae_u16 mmu030_get_iword(uaecptr addr, uae_u32 fc)
 #else
 		mmu030_cache_state = mmu030.mmu030_cache_state;
 		v = x_phys_get_iword(mmu030.mmu030_last_physical_address + (addr & mmu030.translation.page.mask));
-		return v;
+		goto done;
 #endif
 	}
 	mmu030.mmu030_last_logical_address = 0xffffffff;
@@ -2352,14 +2386,20 @@ uae_u16 mmu030_get_iword(uaecptr addr, uae_u32 fc)
 	if (fc != 7 && (!tt_enabled || !mmu030_match_ttr_access(addr, fc, false)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 		if (atc_line_num >= 0) {
-			addr = mmu030_get_i_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
+			paddr = mmu030_get_i_atc(addr, atc_line_num, fc, MMU030_SSW_SIZE_W);
 		} else {
 			mmu030_table_search(addr, fc, false, 0);
-			addr = mmu030_get_i_atc(addr, mmu030_logical_is_in_atc(addr, fc, false), fc, MMU030_SSW_SIZE_W);
+			paddr = mmu030_get_i_atc(addr, mmu030_logical_is_in_atc(addr, fc, false), fc, MMU030_SSW_SIZE_W);
 		}
 	}
-	cacheablecheck(addr);
-	v = x_phys_get_iword(addr);
+	cacheablecheck(paddr);
+	v = x_phys_get_iword(paddr);
+
+done:
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, MMU030_SSW_SIZE_W, fc);
+	}
+
 	return v;
 }
 
@@ -2367,30 +2407,36 @@ uae_u16 mmu030_get_iword(uaecptr addr, uae_u32 fc)
 
 static void mmu030_put_generic_lrmw(uaecptr addr, uae_u32 val, uae_u32 fc, int size, int flags)
 {
- 	mmu030_cache_state = CACHE_ENABLE_ALL;
+	uaecptr paddr = addr;
+	mmu030_cache_state = CACHE_ENABLE_ALL;
 	if (fc != 7 && (!tt_enabled || !mmu030_match_lrmw_ttr_access(addr,fc)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 		if (atc_line_num>=0) {
-			addr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
+			paddr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
 		} else {
 			mmu030_table_search(addr, fc, true, 0);
 			atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
-			addr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
+			paddr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
 		}
 	}
 
-	cacheablecheck(addr);
+	cacheablecheck(paddr);
 	if (size == sz_byte)
-		x_phys_put_byte(addr, val);
+		x_phys_put_byte(paddr, val);
 	else if (size == sz_word)
-		x_phys_put_word(addr, val);
+		x_phys_put_word(paddr, val);
 	else
-		x_phys_put_long(addr, val);
+		x_phys_put_long(paddr, val);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, false, flags, fc);
+	}
 }
 
 void mmu030_put_generic(uaecptr addr, uae_u32 val, uae_u32 fc, int size, int flags)
 {
- 	mmu030_cache_state = CACHE_ENABLE_ALL;
+	uaecptr paddr = addr;
+	mmu030_cache_state = CACHE_ENABLE_ALL;
 
 	if (flags & MMU030_SSW_RM) {
 		mmu030_put_generic_lrmw(addr, val, fc, size, flags);
@@ -2400,76 +2446,91 @@ void mmu030_put_generic(uaecptr addr, uae_u32 val, uae_u32 fc, int size, int fla
 	if (fc != 7 && (!tt_enabled || !mmu030_match_ttr_access(addr,fc,true)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 		if (atc_line_num>=0) {
-			addr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
+			paddr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
 		} else {
 			mmu030_table_search(addr, fc, true, 0);
 			atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
-			addr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
+			paddr = mmu030_put_atc_generic(addr, atc_line_num, fc, flags);
 		}
 	}
 
-	cacheablecheck(addr);
+	cacheablecheck(paddr);
 	if (size == sz_byte)
-		x_phys_put_byte(addr, val);
+		x_phys_put_byte(paddr, val);
 	else if (size == sz_word)
-		x_phys_put_word(addr, val);
+		x_phys_put_word(paddr, val);
 	else
-		x_phys_put_long(addr, val);
+		x_phys_put_long(paddr, val);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, false, flags, fc);
+	}
 }
 
 static uae_u32 mmu030_get_generic_lrmw(uaecptr addr, uae_u32 fc, int size, int flags)
 {
+	uaecptr paddr = addr;
 	uae_u32 v;
 	mmu030_cache_state = CACHE_ENABLE_ALL;
 	if (fc != 7 && (!tt_enabled || !mmu030_match_lrmw_ttr_access(addr,fc)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
 		if (atc_line_num>=0) {
-			addr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, true);
+			paddr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, true);
 		} else {
 			mmu030_table_search(addr, fc, true, 0);
 			atc_line_num = mmu030_logical_is_in_atc(addr, fc, true);
-			addr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, true);
+			paddr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, true);
 		}
 	}
 
-	cacheablecheck(addr);
+	cacheablecheck(paddr);
 	if (size == sz_byte)
-		v = x_phys_get_byte(addr);
+		v = x_phys_get_byte(paddr);
 	else if (size == sz_word)
-		v = x_phys_get_word(addr);
+		v = x_phys_get_word(paddr);
 	else
-		v = x_phys_get_long(addr);
+		v = x_phys_get_long(paddr);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, flags, fc);
+	}
 
 	return v;
 }
 
 uae_u32 mmu030_get_generic(uaecptr addr, uae_u32 fc, int size, int flags)
 {
+	uaecptr paddr = addr;
 	uae_u32 v;
 	mmu030_cache_state = CACHE_ENABLE_ALL;
 
 	if (flags & MMU030_SSW_RM) {
-		return mmu030_get_generic_lrmw(addr, fc, size, flags);
+		v = mmu030_get_generic_lrmw(addr, fc, size, flags);
+		return v;
 	}
 
 	if (fc != 7 && (!tt_enabled || !mmu030_match_ttr_access(addr,fc,false)) && mmu030.enabled) {
 		int atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
 		if (atc_line_num>=0) {
-			addr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, false);
+			paddr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, false);
 		} else {
 			mmu030_table_search(addr, fc, false, 0);
 			atc_line_num = mmu030_logical_is_in_atc(addr, fc, false);
-			addr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, false);
+			paddr = mmu030_get_atc_generic(addr, atc_line_num, fc, flags, false);
 		}
 	}
 
-	cacheablecheck(addr);
+	cacheablecheck(paddr);
 	if (size == sz_byte)
-		v = x_phys_get_byte(addr);
+		v = x_phys_get_byte(paddr);
 	else if (size == sz_word)
-		v = x_phys_get_word(addr);
+		v = x_phys_get_word(paddr);
 	else
-		v = x_phys_get_long(addr);
+		v = x_phys_get_long(paddr);
+
+	if (hardware_bus_error) {
+		mmu030_page_fault(addr, true, flags, fc);
+	}
 
 	return v;
 }

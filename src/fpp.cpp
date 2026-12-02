@@ -416,7 +416,7 @@ STATIC_INLINE bool fp_is_dyadic(uae_u16 extra)
 	return ((extra & 0x30) == 0x20 || (extra & 0x7f) == 0x38);
 }
 
-static bool fp_exception_pending_slow(bool pre)
+static bool fp_exception_pending_slow(bool pre, bool source_ea_completed)
 {
 	// first check for pending arithmetic exceptions
 	if (support_exceptions) {
@@ -438,7 +438,11 @@ static bool fp_exception_pending_slow(bool pre)
 			write_log(_T("FPU unimplemented datatype exception (%s) PC=%08x\n"), pre ? _T("pre") : _T("mid/post"), regs.instruction_pc);
 		}
 		if (currprefs.cpu_model == 68060 && fpu_mmu_fixup) {
-			m68k_areg(regs, mmufixup[0].reg) = mmufixup[0].value;
+			// A consumed source EA belongs to the current mid-instruction trap.
+			// FPSP uses the saved operand, so it does not repeat its An update.
+			if (pre || !source_ea_completed) {
+				m68k_areg(regs, mmufixup[0].reg) = mmufixup[0].value;
+			}
 			mmufixup[0].reg = -1;
 		}
 		regs.fpu_exp_pre = pre;
@@ -452,11 +456,11 @@ static bool fp_exception_pending_slow(bool pre)
 }
 
 // the common case, nothing pending, without a call
-static inline bool fp_exception_pending(bool pre)
+static inline bool fp_exception_pending(bool pre, bool source_ea_completed)
 {
 	if (!((support_exceptions && regs.fp_exp_pend) || regs.fp_unimp_pend))
 		return false;
-	return fp_exception_pending_slow(pre);
+	return fp_exception_pending_slow(pre, source_ea_completed);
 }
 
 static void fp_unimp_instruction_exception_pending(void)
@@ -849,7 +853,7 @@ static int fpsr_set_bsun(void)
 		write_log(_T("FPU exception: BSUN! (FPSR: %08x, FPCR: %08x)\n"), regs.fpsr, regs.fpcr);
 		if (support_exceptions) {
 			regs.fp_exp_pend = fpsr_get_vector(FPSR_BSUN);
-			fp_exception_pending(true);
+			fp_exception_pending(true, false);
 			return 1;
 		}
 	}
@@ -1725,7 +1729,7 @@ static bool fault_if_68040_integer_nonmaskable(uae_u16 opcode, uae_u16 extra, ua
 		fpsr_make_status();
 		if (regs.fpsr & (FPSR_SNAN | FPSR_OPERR)) {
 			fpsr_check_arithmetic_exception(FPSR_SNAN | FPSR_OPERR, src, opcode, extra, ea, easet, oldpc);
-			fp_exception_pending(false); // post
+			fp_exception_pending(false, false); // post
 			return true;
 		}
 	}
@@ -2077,6 +2081,11 @@ static int put_fp_value2(fpdata *value, uae_u32 opcode, uae_u16 extra, uaecptr o
 			// 68060 no fpu -(an): EA points to -4, not -12 if extended precision
 			// or if packed datatype
 			if (currprefs.cpu_model == 68060 && ((if_no_fpu() && sz1[size] == 12) || size == 3 || size == 7)) {
+				// P{Dn} has no sz1/sz2 entry, but the 68060 packed datatype trap
+				// stacks actual <ea> (An - 12) + 8 for FPSP's _calc_ea_fout.
+				if (size == 7 && !if_no_fpu() && currprefs.fpu_no_unimplemented) {
+					ad -= 12;
+				}
 				ad += 8;
 			}
 			break;
@@ -2127,7 +2136,10 @@ static int put_fp_value2(fpdata *value, uae_u32 opcode, uae_u16 extra, uaecptr o
 			break;
 		case 2: // X
 			{
-				if (normalize_or_fault_if_no_denormal_support(opcode, extra, ad, adset, oldpc, value))
+				// 68060 extended -(An) datatype trap stacks actual <ea> + 8;
+				// FPSP's _calc_ea_fout subtracts 8 and updates An itself.
+				uaecptr dtea = (currprefs.cpu_model == 68060 && mode == 4) ? ad + 8 : ad;
+				if (normalize_or_fault_if_no_denormal_support(opcode, extra, dtea, adset, oldpc, value))
 					return 1;
 				uae_u32 wrd1, wrd2, wrd3;
 				fpp_from_exten(value, &wrd1, &wrd2, &wrd3);
@@ -2264,7 +2276,7 @@ static int put_fp_value(fpdata *value, uae_u32 opcode, uae_u16 extra, uaecptr ol
 			uae_u32 wrd[3];
 			if (fault_if_no_packed_support(opcode, extra, 0, false, oldpc, value, wrd)) {
 				if (regs.fp_unimp_pend) {
-					fp_exception_pending(false);
+					fp_exception_pending(false, false);
 				}
 				return -1;
 			}
@@ -2865,7 +2877,7 @@ void fpuop_dbcc (uae_u32 opcode, uae_u16 extra)
 	int cc;
 
 	fpu_timing_begin();
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return;
 	regs.fp_exception = false;
 
@@ -2919,7 +2931,7 @@ void fpuop_scc (uae_u32 opcode, uae_u16 extra)
 
 	fpu_timing_begin();
 	fpu_timing_wait(6);
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return;
 	regs.fp_exception = false;
 
@@ -2979,7 +2991,7 @@ void fpuop_trapcc (uae_u32 opcode, uaecptr oldpc, uae_u16 extra)
 	int cc;
 
 	fpu_timing_begin();
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return;
 	regs.fp_exception = false;
 
@@ -3012,7 +3024,7 @@ void fpuop_bcc(uae_u32 opcode, uaecptr oldpc, uae_u32 extra)
 	int cc;
 
 	fpu_timing_begin();
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return;
 	regs.fp_exception = false;
 
@@ -3943,8 +3955,9 @@ static void fpuop_arith_regmem(uae_u32 opcode, uae_u16 extra, uaecptr pc, const 
 
 	// unimplemented datatype was checked in get_fp_value
 	if (regs.fp_unimp_pend) {
-		// simplification: always mid/post-instruction exception
-		fp_exception_pending(false);
+		// Non-packed sources have been read, including their EA update.
+		// Packed operands are fetched by FPSP and still require rollback.
+		fp_exception_pending(false, regs.fp_unimp_pend != 2);
 		return;
 	}
 
@@ -3960,7 +3973,7 @@ static void fpuop_arith_regmem(uae_u32 opcode, uae_u16 extra, uaecptr pc, const 
 	}
 
 	if (nonmaskable) {
-		fp_exception_pending(false);
+		fp_exception_pending(false, false);
 	}
 }
 
@@ -3972,7 +3985,7 @@ static inline bool fpuop_arith_regmem_direct(uae_u32 opcode, uae_u16 extra, cons
 	const uaecptr pc = jit_ea ? regs.instruction_pc : m68k_getpc () - 4;
 	if (fault_if_no_6888x(opcode, extra, pc))
 		return true;
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return true;
 	fpuop_arith_regmem(opcode, extra, pc, jit_ea);
 	return true;
@@ -3996,12 +4009,13 @@ static NOINLINE void fpuop_arithmetic2 (uae_u32 opcode, uae_u16 extra, const uae
 	if (fault_if_no_6888x(opcode, extra, pc))
 		return;
 
-	if (fp_exception_pending(true))
+	if (fp_exception_pending(true, false))
 		return;
 
 	switch ((extra >> 13) & 0x7)
 	{
 		case 3:
+		{
 			// FMOVE FPP->EA
 			fpsr_clear_status();
 			src = regs.fp[(extra >> 7) & 7];
@@ -4015,8 +4029,13 @@ static NOINLINE void fpuop_arithmetic2 (uae_u32 opcode, uae_u16 extra, const uae
 			fpsr_make_status();
 			maybe_set_fpiar(pc);
 			fpsr_check_arithmetic_exception(0, &src, opcode, extra, ad, adset, pc);
-			fp_exception_pending(false); // post/mid instruction
+			// 68060 UNNORM/DENORM FMOVE out (FPSP fu_out/fout): B/W/L/S/D keep the
+			// hardware An update and stack the actual <ea>. X and packed leave An
+			// unchanged; FPSP's _calc_ea_fout updates it.
+			int dstfmt = (extra >> 10) & 7;
+			fp_exception_pending(false, regs.fp_unimp_pend == 3 && dstfmt != 2 && dstfmt != 3 && dstfmt != 7); // post/mid instruction
 			return;
+		}
 
 		case 4:
 		case 5:

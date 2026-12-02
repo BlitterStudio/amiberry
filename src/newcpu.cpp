@@ -1718,6 +1718,12 @@ static void dcache040_push_line(int index, int line, bool writethrough, bool inv
 		for (int i = 0; i < 4; i++) {
 			if (c->dirty[line][i] || (!writethrough && currprefs.cpu_model == 68060)) {
 				dcache_lput(addr + i * 4, c->data[line][i]);
+				if (hardware_bus_error) {
+					// The writeback is a physical access independent of the operand.
+					// Raise it before changing the dirty line or attempting the operand.
+					mmu_bus_error(addr + i * 4, c->data[line][i], FC_DATA,
+						true, sz_long, MMU_FSLW_WE, true);
+				}
 				c->dirty[line][i] = false;
 			}
 		}
@@ -10370,12 +10376,7 @@ void hardware_exception2(uaecptr addr, uae_u32 v, bool read, bool ins, int size)
 	if (currprefs.cpu_model <= 68010 && currprefs.cpu_compatible && HARDWARE_BUS_ERROR_EMULATION) {
 		hardware_bus_error = 1;
 	} else if (currprefs.mmu_model) {
-		if (currprefs.mmu_model == 68030) {
-			 mmu030_hardware_bus_error(addr, v, read, ins, size);
-		} else {
-			mmu_hardware_bus_error(addr, v, read, ins, size);
-		}
-		return;
+		hardware_bus_error = 1;
 	} else {
 		int fc = (regs.s ? 4 : 0) | (ins ? 2 : 1);
 		if (ismoves_nommu) {
@@ -10904,6 +10905,8 @@ uae_u32 get_word_020_prefetch (int o)
 	regs.ce020memcycles += get_cycles () - cycs
 #endif
 
+// A hardware bus error with MMU emulation only sets hardware_bus_error, which the
+// MMU accessor raises: the second part of a split access is not performed.
 uae_u32 mem_access_delay_long_read_ce020 (uaecptr addr)
 {
 	uae_u32 v;
@@ -10912,12 +10915,14 @@ uae_u32 mem_access_delay_long_read_ce020 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -1);
 		}
@@ -10948,12 +10953,14 @@ uae_u32 mem_access_delay_longi_read_ce020 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -2);
 		}
@@ -10986,7 +10993,8 @@ uae_u32 mem_access_delay_wordi_read_ce020 (uaecptr addr)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 0) << 8;
-			v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, 1);
 		}
@@ -11017,7 +11025,8 @@ uae_u32 mem_access_delay_word_read_ce020 (uaecptr addr)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 0) << 8;
-			v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, 1);
 		}
@@ -11091,7 +11100,8 @@ void mem_access_delay_word_write_ce020 (uaecptr addr, uae_u32 v)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 0, (v >> 8) & 0xff);
-			wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, v);
 		}
@@ -11118,12 +11128,14 @@ void mem_access_delay_long_write_ce020 (uaecptr addr, uae_u32 v)
 	{
 	case CE_MEMBANK_CHIP16:
 		wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-		wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+		if (!hardware_bus_error)
+			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, -1, v);
 		}
@@ -11279,6 +11291,11 @@ static NOINLINE void fill_icache030_miss(uae_u32 addr, struct cache030 *c, uae_u
 								i++;
 								i &= 3;
 								c->data[i] = get_longi(baddr + i * 4);
+								if (hardware_bus_error) {
+									// abort the burst fetch, do not report it
+									hardware_bus_error = 0;
+									break;
+								}
 								c->valid[i] = true;
 
 								if (currprefs.cpu_cycle_exact)
@@ -11487,6 +11504,11 @@ static void dcache030_maybe_burst(uaecptr addr, struct cache030 *c, int lws, uae
 						i++;
 						i &= 3;
 						c->data[i] = get_long(baddr + i * 4);
+						if (hardware_bus_error) {
+							// abort the burst fetch, do not report it
+							hardware_bus_error = 0;
+							break;
+						}
 						c->valid[i] = true;
 
 						if (currprefs.cpu_cycle_exact)
@@ -11891,10 +11913,12 @@ static NOINLINE uae_u32 fill_icache040_uncached(uae_u32 addr2, int lws)
 	if (regs.prefetch020addr == addr2)
 		return regs.prefetch040[lws];
 	regs.prefetch020addr = addr2;
-	regs.prefetch040[0] = icache_fetch(addr2 +  0);
-	regs.prefetch040[1] = icache_fetch(addr2 +  4);
-	regs.prefetch040[2] = icache_fetch(addr2 +  8);
-	regs.prefetch040[3] = icache_fetch(addr2 + 12);
+	for (int i = 0; i < 4 && !hardware_bus_error; i++)
+		regs.prefetch040[i] = icache_fetch(addr2 + i * 4);
+	if (hardware_bus_error) {
+		// the accessor raises the bus error: do not keep the failed prefetch
+		regs.prefetch020addr = 0xffffffff;
+	}
 	return regs.prefetch040[lws];
 }
 
@@ -11903,10 +11927,12 @@ static NOINLINE uae_u32 fill_icache040_miss(uae_u32 addr2, int lws, struct cache
 	int line;
 
 	regs.prefetch020addr = 0xffffffff;
-	regs.prefetch040[0] = icache_fetch(addr2 +  0);
-	regs.prefetch040[1] = icache_fetch(addr2 +  4);
-	regs.prefetch040[2] = icache_fetch(addr2 +  8);
-	regs.prefetch040[3] = icache_fetch(addr2 + 12);
+	for (int i = 0; i < 4 && !hardware_bus_error; i++)
+		regs.prefetch040[i] = icache_fetch(addr2 + i * 4);
+	if (hardware_bus_error) {
+		// the accessor raises the bus error: keep neither prefetch data nor a line
+		return regs.prefetch040[lws];
+	}
 	regs.prefetch020addr = addr2;
 	if (!(cs & CACHE_ENABLE_INS) || (cs & CACHE_DISABLE_MMU))
 		return regs.prefetch040[lws];
@@ -11986,6 +12012,8 @@ STATIC_INLINE void do_cycles_c040_mem (int clocks, uae_u32 val)
 	x_do_cycles_post (clocks * cpucycleunit, val);
 }
 
+// A hardware bus error with MMU emulation only sets hardware_bus_error, which the
+// MMU accessor raises: the second part of a split access is not performed.
 uae_u32 mem_access_delay_longi_read_c040 (uaecptr addr)
 {
 	uae_u32 v;
@@ -11993,12 +12021,14 @@ uae_u32 mem_access_delay_longi_read_c040 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 2) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 2) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -2);
 		}
@@ -12023,12 +12053,14 @@ uae_u32 mem_access_delay_long_read_c040 (uaecptr addr)
 	{
 	case CE_MEMBANK_CHIP16:
 		v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-		v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+		if (!hardware_bus_error)
+			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 1) << 16;
-			v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 2, 1) <<  0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, -1);
 		}
@@ -12056,7 +12088,8 @@ uae_u32 mem_access_delay_word_read_c040 (uaecptr addr)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			v  = wait_cpu_cycle_read_ce020 (addr + 0, 0) << 8;
-			v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
+			if (!hardware_bus_error)
+				v |= wait_cpu_cycle_read_ce020 (addr + 1, 0) << 0;
 		} else {
 			v = wait_cpu_cycle_read_ce020 (addr, 1);
 		}
@@ -12127,7 +12160,8 @@ void mem_access_delay_word_write_c040 (uaecptr addr, uae_u32 v)
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) == 3) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 0, (v >> 8) & 0xff);
-			wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 1, 0, (v >> 0) & 0xff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, v);
 		}
@@ -12154,12 +12188,14 @@ void mem_access_delay_long_write_c040 (uaecptr addr, uae_u32 v)
 	{
 	case CE_MEMBANK_CHIP16:
 		wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-		wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+		if (!hardware_bus_error)
+			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		break;
 	case CE_MEMBANK_CHIP32:
 		if ((addr & 3) != 0) {
 			wait_cpu_cycle_write_ce020 (addr + 0, 1, (v >> 16) & 0xffff);
-			wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
+			if (!hardware_bus_error)
+				wait_cpu_cycle_write_ce020 (addr + 2, 1, (v >>  0) & 0xffff);
 		} else {
 			wait_cpu_cycle_write_ce020 (addr + 0, -1, v);
 		}
@@ -12271,11 +12307,11 @@ static int dcache040_fill_line(int index, uae_u32 tag, uaecptr addr)
 	c->dirty[line][2] = false;
 	c->dirty[line][3] = false;
 	c->gdirty[line] = false;
-	c->data[line][0] = dcache_lget(addr + 0);
-	c->data[line][1] = dcache_lget(addr + 4);
-	c->data[line][2] = dcache_lget(addr + 8);
-	c->data[line][3] = dcache_lget(addr + 12);
-	c->valid[line] = true;
+	for (int i = 0; i < 4 && !hardware_bus_error; i++)
+		c->data[line][i] = dcache_lget(addr + i * 4);
+	// With MMU emulation a hardware bus error only sets hardware_bus_error and
+	// the accessor raises it after this fill: do not keep a line of failed reads.
+	c->valid[line] = hardware_bus_error == 0;
 	return line;
 }
 
@@ -12410,6 +12446,10 @@ nocache:
 	}
 	// Allocate new cache line and update it with new data.
 	line = dcache040_fill_line(index, tag, addr);
+	if (hardware_bus_error) {
+		// the fill failed, the caller raises the bus error
+		return;
+	}
 	dcache040_update(addr_o, c, line, val, size);
 	if (DISABLE_68040_COPYBACK) {
 		dcache040_push_line(index, line, true, false);
@@ -12426,7 +12466,7 @@ uae_u32 get_long_icache040(uaecptr addr)
 {
 	uae_u32 v1, v2;
 	v1 = fill_icache040_inline(addr);
-	if ((addr & 2) == 0)
+	if ((addr & 2) == 0 || hardware_bus_error)
 		return v1;
 	v2 = fill_icache040_inline(addr + 4);
 	return (v2 >> 16) | (v1 << 16);
@@ -12444,14 +12484,22 @@ void put_long_cache_040(uaecptr addr, uae_u32 v)
 {
 	int offset = addr & 15;
 	// access must not cross cachelines
+	// A hardware bus error with MMU emulation only sets hardware_bus_error, which
+	// the MMU accessor raises: do not perform the remaining accesses.
 	if (offset < 13) {
 		write_dcache040(addr, v, 2, dcache_lput);
 	} else if (offset == 13 || offset == 15) {
 		write_dcache040(addr + 0, v >> 24, 0, dcache_bput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 1, v >>  8, 1, dcache_wput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 3, v >>  0, 0, dcache_bput);
 	} else if (offset == 14) {
 		write_dcache040(addr + 0, v >> 16, 1, dcache_wput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 2, v >>  0, 1, dcache_wput);
 	}
 }
@@ -12462,6 +12510,8 @@ void put_word_cache_040(uaecptr addr, uae_u32 v)
 		write_dcache040(addr, v, 1, dcache_wput);
 	} else {
 		write_dcache040(addr + 0, v >> 8, 0, dcache_bput);
+		if (hardware_bus_error)
+			return;
 		write_dcache040(addr + 1, v >> 0, 0, dcache_bput);
 	}
 }
@@ -12478,10 +12528,16 @@ uae_u32 get_long_cache_040(uaecptr addr)
 		v = read_dcache040(addr, 2, dcache_lget);
 	} else if (offset == 13 || offset == 15) {
 		v =  read_dcache040(addr + 0, 0, dcache_bget) << 24;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 1, 1, dcache_wget) <<  8;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 3, 0, dcache_bget) <<  0;
 	} else /* if (offset == 14) */ {
 		v =  read_dcache040(addr + 0, 1, dcache_wget) << 16;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 2, 1, dcache_wget) <<  0;
 	}
 	return v;
@@ -12494,6 +12550,8 @@ uae_u32 get_word_cache_040(uaecptr addr)
 		v = read_dcache040(addr, 1, dcache_wget);
 	} else {
 		v =  read_dcache040(addr + 0, 0, dcache_bget) << 8;
+		if (hardware_bus_error)
+			return v;
 		v |= read_dcache040(addr + 1, 0, dcache_bget) << 0;
 	}
 	return v;
