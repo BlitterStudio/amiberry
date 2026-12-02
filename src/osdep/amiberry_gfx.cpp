@@ -2210,6 +2210,11 @@ void updatedisplayarea(const int monid)
 	}
 }
 
+void redraw_display(const int monid)
+{
+	updatedisplayarea2(monid);
+}
+
 void updatewinfsmode(const int monid, struct uae_prefs* p)
 {
 	struct MultiDisplay* md;
