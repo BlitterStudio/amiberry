@@ -5233,6 +5233,8 @@ static void denise_ecsshres_pixel(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3
 	}
 
 	if (bpldone) {
+		// Priority hiding below only affects colours: collisions use the raw bitplane data.
+		const uae_u8 pf0raw = pf0;
 		// really weird sprite/bitplane priority behavior.
 		if (sv0) {
 			pf0 = pf1 = 0;
@@ -5247,7 +5249,7 @@ static void denise_ecsshres_pixel(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3
 		}
 
 		// only first shres pixel in 4xshres pixel lores block can detect collisions.
-		clxdat |= bplcoltable[pf0];
+		clxdat |= bplcoltable[pf0raw];
 	}
 
 	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3);
@@ -5277,6 +5279,8 @@ static void denise_ecsshres_pixel_genlock(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, ua
 	}
 
 	if (bpldone) {
+		// Priority hiding below only affects colours: collisions use the raw bitplane data.
+		const uae_u8 pf0raw = pf0;
 		// really weird sprite/bitplane priority behavior.
 		if (sv0) {
 			pf0 = pf1 = 0;
@@ -5291,7 +5295,7 @@ static void denise_ecsshres_pixel_genlock(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, ua
 		}
 
 		// only first shres pixel in 4xshres pixel lores block can detect collisions.
-		clxdat |= bplcoltable[pf0];
+		clxdat |= bplcoltable[pf0raw];
 	}
 
 	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3);
