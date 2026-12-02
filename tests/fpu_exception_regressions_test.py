@@ -19,8 +19,8 @@ class FpuExceptionRegressions(unittest.TestCase):
             return source[start:source.index("\n}", start) + 2]
 
         production = "\n".join(function(signature) for signature in (
-            "static bool fp_exception_pending_slow(bool pre)",
-            "static inline bool fp_exception_pending(bool pre)",
+            "static bool fp_exception_pending_slow(bool pre, bool source_ea_completed)",
+            "static inline bool fp_exception_pending(bool pre, bool source_ea_completed)",
             "static void fp_unimp_instruction_exception_pending(",
             "void fpuop_trapcc (", "void fpuop_bcc(",
             "void fpuop_restore (",
@@ -89,15 +89,32 @@ int main()
             regs = {};
             vector = 0;
             regs.fp_exp_pend = pending;
-            assert(fp_exception_pending(true));
+            assert(fp_exception_pending(true, false));
             assert(vector == pending && regs.fp_exception && regs.fpu_exp_pre);
             assert(regs.fp_exp_pend == (model == 68882 ? pending : 0));
         }
         regs = {};
         regs.fp_unimp_pend = 1;
-        assert(fp_exception_pending(false));
+        assert(fp_exception_pending(false, false));
         assert(vector == 55 && regs.fp_exception && !regs.fpu_exp_pre);
         assert(!regs.fp_unimp_pend);
+        if (model == 68060) {
+            // A consumed source EA keeps its An update for a mid-instruction
+            // trap; a pre-instruction trap and an unconsumed EA roll it back.
+            fpu_mmu_fixup = true;
+            for (bool pre : {false, true}) {
+                for (bool completed : {false, true}) {
+                    regs = {};
+                    regs.fp_unimp_pend = 3;
+                    regs.a[3] = 0x2000;
+                    mmufixup[0] = {3, 0x1000};
+                    assert(fp_exception_pending(pre, completed));
+                    assert(regs.a[3] == ((!pre && completed) ? 0x2000u : 0x1000u));
+                    assert(mmufixup[0].reg == -1);
+                }
+            }
+            fpu_mmu_fixup = false;
+        }
         regs = {};
         regs.fp_unimp_ins = true;
         fp_unimp_instruction_exception_pending();

@@ -2883,6 +2883,13 @@ struct { uae_u32 fc030 = 5; } regs;
 uae_u8 ce_cachable[65536];
 int mmu030_size[] = {1, 2, 4};
 uae_u32 last_address;
+int hardware_bus_error, fault_calls, fault_flags;
+uae_u32 fault_address, fault_fc;
+bool fault_read;
+void mmu030_page_fault(uaecptr addr, bool read, int flags, uae_u32 fc) {
+    ++fault_calls; fault_address = addr; fault_read = read; fault_flags = flags; fault_fc = fc;
+    hardware_bus_error = 0;
+}
 int mmu030_match_ttr_access(uaecptr, uae_u32, bool) { return 1; }
 int mmu030_match_lrmw_ttr_access(uaecptr, uae_u32) { return 0; }
 int mmu030_logical_is_in_atc(uaecptr, uae_u32, bool write) {
@@ -2937,6 +2944,31 @@ int main() {
     }
     islrmw030 = false;
     assert(uae_mmu030_check_fc(0x10010, false, sz_byte) == 3);
+    // A bus error on the translated address reports the logical one.
+    tt_enabled = false;
+    atc_present = true;
+    for (int size = 0; size < 3; ++size) {
+        hardware_bus_error = 1;
+        fault_calls = 0;
+        if (size == 0) mmu030_get_byte(0x10010, 5);
+        if (size == 1) mmu030_get_word(0x10010, 5);
+        if (size == 2) mmu030_get_long(0x10010, 5);
+        assert(last_address == 0x20010);
+        assert(fault_calls == 1 && fault_address == 0x10010 && fault_read && fault_fc == 5);
+        assert(fault_flags == (1 << size) && !hardware_bus_error);
+        hardware_bus_error = 1;
+        fault_calls = 0;
+        if (size == 0) mmu030_put_byte(0x10010, 1, 5);
+        if (size == 1) mmu030_put_word(0x10010, 1, 5);
+        if (size == 2) mmu030_put_long(0x10010, 1, 5);
+        assert(last_address == 0x20010);
+        assert(fault_calls == 1 && fault_address == 0x10010 && !fault_read && fault_fc == 5);
+        assert(fault_flags == (1 << size) && !hardware_bus_error);
+    }
+    fault_calls = 0;
+    mmu030_get_long(0x10010, 5);
+    mmu030_put_long(0x10010, 1, 5);
+    assert(!fault_calls);
 }
 """)
 

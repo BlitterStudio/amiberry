@@ -10370,12 +10370,7 @@ void hardware_exception2(uaecptr addr, uae_u32 v, bool read, bool ins, int size)
 	if (currprefs.cpu_model <= 68010 && currprefs.cpu_compatible && HARDWARE_BUS_ERROR_EMULATION) {
 		hardware_bus_error = 1;
 	} else if (currprefs.mmu_model) {
-		if (currprefs.mmu_model == 68030) {
-			 mmu030_hardware_bus_error(addr, v, read, ins, size);
-		} else {
-			mmu_hardware_bus_error(addr, v, read, ins, size);
-		}
-		return;
+		hardware_bus_error = 1;
 	} else {
 		int fc = (regs.s ? 4 : 0) | (ins ? 2 : 1);
 		if (ismoves_nommu) {
