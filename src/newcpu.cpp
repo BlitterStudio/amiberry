@@ -1763,6 +1763,10 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 							if (c->valid[j]) {
 								if (push) {
 									dcache040_push_line(i, j, false, pushinv);
+									if (hardware_bus_error) {
+										// the caller raises the bus error for this push
+										return;
+									}
 								} else {
 									c->valid[j] = false;
 								}
@@ -1808,6 +1812,10 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 							// on the instruction cache invalidates the line
 							if (push && !k) {
 								dcache040_push_line(index, i, false, pushinv);
+								if (hardware_bus_error) {
+									// the caller raises the bus error for this push
+									return;
+								}
 							} else {
 								c->valid[i] = false;
 							}
