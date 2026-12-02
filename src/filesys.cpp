@@ -2681,6 +2681,10 @@ static void delete_aino (Unit *unit, a_inode *aino)
 		return;
 	}
 
+	if (!aino->parent) {
+		write_log(_T("FILESYS: attempting to delete inode '%s' without parent?\n"), aino->nname);
+		return;
+	}
 
 	/* If any ExKeys are currently pointing at us, advance them.  */
 	if (aino->parent->exnext_count > 0) {
@@ -3692,15 +3696,15 @@ static Key *new_key (Unit *unit)
 	return k;
 }
 
-static bool filedir_exists(Unit *unit, a_inode *aino)
+static bool filedir_exists_host_directory(Unit *unit, a_inode *aino)
 {
-	struct mystat statbuf;
-	bool ok = true;
-	if (unit->volflags & MYVOLUMEINFO_ARCHIVE)
-		ok = zfile_stat_archive(aino->nname, &statbuf) != 0;
-	else if (unit->volflags & MYVOLUMEINFO_CDFS)
-		ok = isofs_stat(unit->ui.cdfs_superblock, aino->uniq_external, &statbuf);
-	else {
+	bool ok;
+	// check directory filesystem because it can be modified host side.
+	if (unit->volflags & MYVOLUMEINFO_ARCHIVE) {
+		ok = true;
+	} else if (unit->volflags & MYVOLUMEINFO_CDFS) {
+		ok = true;
+	} else {
 		ok = my_existsfiledir(aino->nname);
 	}
 	return ok;
@@ -4000,7 +4004,7 @@ static void action_lock(TrapContext *ctx, Unit *unit, dpacket *packet)
 		err = ERROR_OBJECT_IN_USE;
 	}
 	if (err == 0) {
-		if (!filedir_exists(unit, a)) {
+		if (!filedir_exists_host_directory(unit, a)) {
 			delete_aino(unit, a);
 			err = ERROR_OBJECT_NOT_AROUND;
 		}

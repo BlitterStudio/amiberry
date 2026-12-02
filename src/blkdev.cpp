@@ -770,11 +770,17 @@ void blkdev_vsync (void)
 
 static int do_scsi (int unitnum, uae_u8 *cmd, int cmdlen)
 {
+	if (state[unitnum].device_func->exec_out == NULL) {
+		return 0;
+	}
 	uae_u8 *p = state[unitnum].device_func->exec_out (unitnum, cmd, cmdlen);
 	return p != NULL;
 }
 static int do_scsi (int unitnum, uae_u8 *cmd, int cmdlen, uae_u8 *out, int outsize)
 {
+	if (state[unitnum].device_func->exec_in == NULL) {
+		return 0;
+	}
 	uae_u8 *p = state[unitnum].device_func->exec_in (unitnum, cmd, cmdlen, &outsize);
 	if (p)
 		memcpy (out, p, outsize);
@@ -792,6 +798,9 @@ static int failunit (int unitnum)
 
 static int audiostatus (int unitnum)
 {
+	if (state[unitnum].device_func->exec_in == NULL) {
+		return 0;
+	}
 	if (!getsem (unitnum))
 		return 0;
 	uae_u8 cmd[10] = {0x42,2,0x40,1,0,0,0,(uae_u8)(DEVICE_SCSI_BUFSIZE>>8),(uae_u8)(DEVICE_SCSI_BUFSIZE&0xff),0};
