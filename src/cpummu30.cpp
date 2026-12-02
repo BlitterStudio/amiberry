@@ -1059,9 +1059,8 @@ static uae_u32 desc_get_long(uaecptr addr)
 }
 static void desc_get_quad(uaecptr addr, uae_u32 *descr)
 {
-	descr[0] = x_phys_get_long(addr);
-	descr[1] = x_phys_get_long(addr + 4);
-	desc_bus_error_check(true);
+	descr[0] = desc_get_long(addr);
+	descr[1] = desc_get_long(addr + 4);
 }
 
 
