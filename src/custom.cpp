@@ -10795,8 +10795,8 @@ static bool draw_line_fast(int ldv, uaecptr bplptp[8], bool addbpl)
 	}
 	int planes = GET_PLANES(l->bplcon0);
 	int bc1mask = aga_mode ? 0xffff : 0x00ff;
-	// no odd/even scroll if not DPF
-	if (!(l->bplcon0 & 0x400) && ((l->bplcon1 & bc1mask) & 0x0f0f) != (((l->bplcon1 & bc1mask) >> 4) & 0x0f0f)) {
+	// no odd/even scroll if not DPF or ECS Denise superhires.
+	if ((!(l->bplcon0 & 0x400) || (ecs_denise_only && (l->bplcon0 & 0x40))) && ((l->bplcon1 & bc1mask) & 0x0f0f) != (((l->bplcon1 & bc1mask) >> 4) & 0x0f0f)) {
 		return false;
 	}
 	int colors = getcolorcount(planes);

@@ -1832,93 +1832,96 @@ int main (int argc, char *argv[])
 				if (filtered && outres != 1) {
 					continue;
 				}
-				char funcname[200];
-				sprintf(funcname, "lts_ecs_shres_d%s%s", 
-					outres == 0 ? "lores" : (outres == 1 ? "hires" : "shres"),
-					genlock ? "_genlock" : "");
-				strcpy(funcnamep, funcname);
-				funcnamep += strlen(funcnamep) + 1;
-				*funcnamep = 0;
-				if (filtered) {
-					strcat(funcname, "_filtered");
-				}
-				outf("static void %s(void)", funcname);
-				outf("{");
-				gen_start();
-				gen_init();
-				gen_prepix(0);
-				gen_prepix(1);
-				gen_prepix(2);
-				gen_prepix(3);
-				outf("bool shifted = false;");
-				outf("checkhorizontal1_ecs(denise_hcounter, denise_hcounter_next, h);");
-				outf("if (!denise_blank_active) {");
-				outf("	dpix_val0 = bordercolor_ecs_shres;");
-				outf("	dpix_val1 = bordercolor_ecs_shres;");
-				outf("	dpix_val2 = bordercolor_ecs_shres;");
-				outf("	dpix_val3 = bordercolor_ecs_shres;");
-				outf("	if (denise_hdiw && bpl1dat_trigger && !diw_disable) {");
-				outf("  shifted = true;");
-				outf("pix0 = getbpl2();");
-				outf("shiftbpl2();");
-				outf("pix1 = getbpl2();");
-				outf("shiftbpl2();");
-				outf("pix2 = getbpl2();");
-				outf("shiftbpl2();");
-				outf("pix3 = getbpl2();");
-				outf("shiftbpl2();");
-#if 0
-				if (genlock) {
-					outf("get_shres_pix_genlock(pix0, pix2, &dpix_val0, &dpix_val2, &gpix0, &gpix2);");
-					outf("get_shres_pix_genlock(pix1, pix3, &dpix_val1, &dpix_val3, &gpix1, &gpix3);");
-				} else {
-					outf("get_shres_pix(pix0, pix2, &dpix_val0, &dpix_val2);");
-					outf("get_shres_pix(pix1, pix3, &dpix_val1, &dpix_val3);");
-				}
-#endif
-				outf("}");
-				outf("}");
-				if (outres == 1) {
-					gen_sprpix(0);
-					gen_matchspr(0);
-					gen_sprpix(1);
-					gen_matchspr(2);
-					gen_ecsshresspr(filtered);
-					outf("if (denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_2x) {");
+				for (oddeven = 0; oddeven < 2; oddeven++) {
+					char funcname[200];
+					sprintf(funcname, "lts_ecs_shres_n%d_d%s%s", 
+						oddeven,
+						outres == 0 ? "lores" : (outres == 1 ? "hires" : "shres"),
+						genlock ? "_genlock" : "");
+					strcpy(funcnamep, funcname);
+					funcnamep += strlen(funcnamep) + 1;
+					*funcnamep = 0;
 					if (filtered) {
-						outf("dpix_val0 = filter_pixel(dpix_val0, dpix_val1);");
-						outf("dpix_val2 = filter_pixel(dpix_val2, dpix_val3);");
-						if (genlock) {
-							outf("gpix0 = filter_pixel_genlock(gpix0, gpix1);");
-							outf("gpix2 = filter_pixel_genlock(gpix2, gpix3);");
-						}
+						strcat(funcname, "_filtered");
 					}
-					gen_storepix(0, 0);
-					gen_storepix(2, 2);
+					outf("static void %s(void)", funcname);
+					outf("{");
+					gen_start();
+					gen_init();
+					gen_prepix(0);
+					gen_prepix(1);
+					gen_prepix(2);
+					gen_prepix(3);
+					outf("bool shifted = false;");
+					outf("checkhorizontal1_ecs(denise_hcounter, denise_hcounter_next, h);");
+					outf("if (!denise_blank_active) {");
+					outf("	dpix_val0 = bordercolor_ecs_shres;");
+					outf("	dpix_val1 = bordercolor_ecs_shres;");
+					outf("	dpix_val2 = bordercolor_ecs_shres;");
+					outf("	dpix_val3 = bordercolor_ecs_shres;");
+					outf("	if (denise_hdiw && bpl1dat_trigger && !diw_disable) {");
+					outf("  shifted = true;");
+					outf("pix0 = getbpl2();");
+					outf("shiftbpl2();");
+					outf("pix1 = getbpl2();");
+					outf("shiftbpl2();");
+					outf("pix2 = getbpl2();");
+					outf("shiftbpl2();");
+					outf("pix3 = getbpl2();");
+					outf("shiftbpl2();");
+	#if 0
+					if (genlock) {
+						outf("get_shres_pix_genlock(pix0, pix2, &dpix_val0, &dpix_val2, &gpix0, &gpix2);");
+						outf("get_shres_pix_genlock(pix1, pix3, &dpix_val1, &dpix_val3, &gpix1, &gpix3);");
+					} else {
+						outf("get_shres_pix(pix0, pix2, &dpix_val0, &dpix_val2);");
+						outf("get_shres_pix(pix1, pix3, &dpix_val1, &dpix_val3);");
+					}
+	#endif
 					outf("}");
-				} else if (outres == 2) {
-					gen_sprpix(0);
-					gen_matchspr(0);
-					gen_sprpix(1);
-					gen_matchspr(2);
-					gen_ecsshresspr(true);
-					outf("if (denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_4x) {");
-					gen_storepix(0, 0);
-					gen_storepix(1, 1);
-					gen_storepix(2, 2);
-					gen_storepix(3, 3);
 					outf("}");
+					if (outres == 1) {
+						gen_sprpix(0);
+						gen_matchspr(0);
+						gen_sprpix(1);
+						gen_matchspr(2);
+						gen_ecsshresspr(filtered);
+						outf("if (denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_2x) {");
+						if (filtered) {
+							outf("dpix_val0 = filter_pixel(dpix_val0, dpix_val1);");
+							outf("dpix_val2 = filter_pixel(dpix_val2, dpix_val3);");
+							if (genlock) {
+								outf("gpix0 = filter_pixel_genlock(gpix0, gpix1);");
+								outf("gpix2 = filter_pixel_genlock(gpix2, gpix3);");
+							}
+						}
+						gen_storepix(0, 0);
+						gen_storepix(2, 2);
+						outf("}");
+					} else if (outres == 2) {
+						gen_sprpix(0);
+						gen_matchspr(0);
+						gen_sprpix(1);
+						gen_matchspr(2);
+						gen_ecsshresspr(true);
+						outf("if (denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_4x) {");
+						gen_storepix(0, 0);
+						gen_storepix(1, 1);
+						gen_storepix(2, 2);
+						gen_storepix(3, 3);
+						outf("}");
+					}
+					outf("if (!shifted) {");
+					outf("shiftbpl2();");
+					outf("shiftbpl2();");
+					outf("shiftbpl2();");
+					outf("shiftbpl2();");
+					outf("}");
+					gen_copybpl();
+					outf("internal_pixel_cnt += 4;");
+					gen_end();
+					gen_tail();
 				}
-				outf("if (!shifted) {");
-				outf("shiftbpl2();");
-				outf("shiftbpl2();");
-				outf("shiftbpl2();");
-				outf("shiftbpl2();");
-				outf("}");
-				gen_copybpl();
-				outf("internal_pixel_cnt += 4;");
-				gen_end();
-				gen_tail();
 			}
 		}
 
