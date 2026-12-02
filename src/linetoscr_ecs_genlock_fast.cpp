@@ -1141,21 +1141,27 @@ static void lts_ecs_n_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1176,23 +1182,31 @@ static void lts_ecs_n_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end, i
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1213,21 +1227,27 @@ static void lts_ecs_dpf_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1248,23 +1268,31 @@ static void lts_ecs_dpf_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1285,21 +1313,27 @@ static void lts_ecs_ehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1320,23 +1354,31 @@ static void lts_ecs_ehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1357,21 +1399,27 @@ static void lts_ecs_ham_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1392,23 +1440,31 @@ static void lts_ecs_ham_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1429,21 +1485,27 @@ static void lts_ecs_kehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1464,23 +1526,31 @@ static void lts_ecs_kehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2089,24 +2159,35 @@ static void lts_ecs_n_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2131,24 +2212,35 @@ static void lts_ecs_dpf_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2173,24 +2265,35 @@ static void lts_ecs_ehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2215,24 +2318,35 @@ static void lts_ecs_ham_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2257,24 +2371,35 @@ static void lts_ecs_kehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3510,24 +3635,32 @@ static void lts_ecs_n_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3548,26 +3681,36 @@ static void lts_ecs_n_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end, i
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3588,24 +3731,32 @@ static void lts_ecs_dpf_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3626,26 +3777,36 @@ static void lts_ecs_dpf_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3666,24 +3827,32 @@ static void lts_ecs_ehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3704,26 +3873,36 @@ static void lts_ecs_ehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3744,24 +3923,32 @@ static void lts_ecs_ham_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3782,26 +3969,36 @@ static void lts_ecs_ham_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3822,24 +4019,32 @@ static void lts_ecs_kehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3860,26 +4065,36 @@ static void lts_ecs_kehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			dpix_val0 = filter_pixel(dpix_val0, dpix_val1);
 			gpix0 = filter_pixel_genlock(gpix0, gpix1);
+			dpix_val2 = filter_pixel(dpix_val2, dpix_val3);
+			gpix2 = filter_pixel_genlock(gpix2, gpix3);
 			*buf1++ = dpix_val0;
+			*buf1++ = dpix_val2;
 			*buf2++ = dpix_val0;
+			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4558,28 +4773,44 @@ static void lts_ecs_n_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val1;
+			*buf2++ = dpix_val2;
+			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4604,28 +4835,44 @@ static void lts_ecs_dpf_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val1;
+			*buf2++ = dpix_val2;
+			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4650,28 +4897,44 @@ static void lts_ecs_ehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val1;
+			*buf2++ = dpix_val2;
+			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4696,28 +4959,44 @@ static void lts_ecs_ham_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val1;
+			*buf2++ = dpix_val2;
+			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4742,28 +5021,44 @@ static void lts_ecs_kehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
 			bpl = true;
 			uae_u8 c0 = *cp++;
 			uae_u8 c1 = *cp++;
-			uae_u32 dpix_val0, dpix_val1;
-			uae_u8 gpix0, gpix1;
-			get_shres_pix_genlock(c0, c1, &dpix_val0, &dpix_val1, &gpix0, &gpix1);
+			uae_u8 c2 = *cp++;
+			uae_u8 c3 = *cp++;
+			uae_u32 dpix_val0, dpix_val1, dpix_val2, dpix_val3;
+			uae_u8 gpix0, gpix1, gpix2, gpix3;
+			do_shres_pix_fast_genlock(c0, c1, c2, c3, &dpix_val0, &dpix_val1, &dpix_val2, &dpix_val3, &gpix0, &gpix1, &gpix2, &gpix3);
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val1;
+			*buf1++ = dpix_val2;
+			*buf1++ = dpix_val3;
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val1;
+			*buf2++ = dpix_val2;
+			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
-			cnt += bufaddv;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
