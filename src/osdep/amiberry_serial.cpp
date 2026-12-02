@@ -258,6 +258,7 @@ static bool gotlogwrite;
 static evt_t lastbitcycle;
 static int serial_recv_previous, serial_send_previous;
 static int serdatr_last_got;
+static uae_u8 ninebitdata;
 int serdev;
 int seriallog = 0, log_sercon = 0;
 int serial_enet;
@@ -511,7 +512,7 @@ static TCHAR dochar(int v)
 	return '.';
 }
 
-int readser(int* buffer)
+int readser(uae_u8* buffer)
 {
 	if (tcpserial) {
 		if (tcp_is_connected()) {
@@ -583,7 +584,7 @@ void flushser()
 	}
 #endif
 	while (readseravail(nullptr)) {
-		int data;
+		uae_u8 data;
 		if (readser(&data) <= 0)
 			break;
 	}
@@ -695,8 +696,7 @@ static void checkreceive_enet()
 static void checkreceive_serial ()
 {
 #ifdef SERIAL_PORT
-	static int ninebitdata;
-	int recdata;
+	uae_u8 recdata;
 
 	if (!canreceive()) {
 		return;
@@ -1440,7 +1440,7 @@ static void flushqueue(void)
 		if (!readseravail(&breakcond)) {
 			break;
 		}
-		int data;
+		uae_u8 data;
 		if (readser(&data) <= 0) {
 			break;
 		}
@@ -1897,6 +1897,7 @@ void serial_open()
 	}
 	serdev = 1;
 	ser_accurate = currprefs.cpu_memory_cycle_exact || (currprefs.cpu_model <= 68020 && currprefs.cpu_compatible && currprefs.m68k_speed == 0);
+	ninebitdata = 0;
 #endif
 }
 
