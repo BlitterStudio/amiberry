@@ -5170,7 +5170,8 @@ static uae_u8 denise_sprite_colour_ecsshres(uae_u8 apixel, uae_u32 vs, bool *att
 
 // sprite data to ecs shres "scrambled" palette
 static void denise_ecsshres_pixel_sprite(uae_u8 p0, uae_u8 p1, uae_u8 p2, uae_u8 p3, bool attached,
-	uae_u32 *dpix0, uae_u32 *dpix1, uae_u32 *dpix2, uae_u32 *dpix3)
+	uae_u32 *dpix0, uae_u32 *dpix1, uae_u32 *dpix2, uae_u32 *dpix3,
+	uae_u8 *gpix0, uae_u8 *gpix1, uae_u8 *gpix2, uae_u8 *gpix3)
 {
 	int p0x = p0 ? p0 : p1;
 	int p1x = p2 ? p2 : p3;
@@ -5193,18 +5194,30 @@ static void denise_ecsshres_pixel_sprite(uae_u8 p0, uae_u8 p1, uae_u8 p2, uae_u8
 		v |= v >> 2;
 		if (p0) {
 			*dpix0 = xcolors[v];
+			if (gpix0) {
+				*gpix0 = (uae_u8)v;
+			}
 		}
 		if (p1 && dpix1) {
 			*dpix1 = xcolors[v];
+			if (gpix1) {
+				*gpix1 = (uae_u8)v;
+			}
 		}
 
 		v = (rgb & 0x333) << 2;
 		v |= v >> 2;
 		if (p2) {
 			*dpix2 = xcolors[v];
+			if (gpix2) {
+				*gpix2 = (uae_u8)v;
+			}
 		}
 		if (p3 && dpix3) {
 			*dpix3 = xcolors[v];
+			if (gpix3) {
+				*gpix3 = (uae_u8)v;
+			}
 		}
 	}
 }
@@ -5252,7 +5265,7 @@ static void denise_ecsshres_pixel(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3
 		clxdat |= bplcoltable[pf0raw];
 	}
 
-	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3);
+	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3, NULL, NULL, NULL, NULL);
 }
 // bitplane and sprite data to ecs shres "scrambled" palette
 static void denise_ecsshres_pixel_genlock(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3, bool bpldone,
@@ -5298,7 +5311,7 @@ static void denise_ecsshres_pixel_genlock(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, ua
 		clxdat |= bplcoltable[pf0raw];
 	}
 
-	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3);
+	denise_ecsshres_pixel_sprite(p0, p1, p2, p3, attached0 || attached1, dpix0, dpix1, dpix2, dpix3, gpix0, gpix1, gpix2, gpix3);
 }
 // sv0 covers the superhires pixels pf0 and pf1, sv1 covers pf2 and pf3
 static void do_shres_pix(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3, bool bpldone,
