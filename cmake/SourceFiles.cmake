@@ -212,7 +212,9 @@ set(SOURCE_FILES
         src/mame/a2410.cpp
         src/mame/tm34010/tms34010.cpp
         src/osdep/ahi_v1.cpp
+        src/osdep/bsdsocket_common.cpp
         src/osdep/bsdsocket_host.cpp
+        src/osdep/bsdsocket_wait.cpp
         src/osdep/cda_play.cpp
         src/osdep/charset.cpp
         src/osdep/dpi_handler.cpp

@@ -4,14 +4,14 @@
  * Waiting helpers for the POSIX bsdsocket emulation's blocking calls.
  *
  * bsdthr_blockingstuff() runs every blocking Amiga call on a non-blocking
- * host socket and waits in select(), so the kernel never applies the
+ * host socket and waits in poll(), so the kernel never applies the
  * SO_RCVTIMEO/SO_SNDTIMEO the guest stored on the host socket. These helpers
  * apply those timeouts the way BSD stacks (and Roadshow) do: recv() obeys
  * SO_RCVTIMEO, send() obeys SO_SNDTIMEO, and connect()/accept() wait without
  * a limit. A zero timeout means wait forever.
  */
 
-#include <sys/select.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 
@@ -46,33 +46,28 @@ inline bool socket_deadline(int fd, direction dir, wait_clock::time_point start,
  * Waits until fd is readable (want_read) or writable, abort_fd is readable,
  * or the deadline passes. Without a deadline the wait is unbounded. Signal
  * interruptions are retried with the time that is left. On error, errno holds
- * select()'s error.
+ * poll()'s error. poll() has no FD_SETSIZE limit, unlike select().
  */
 inline wait_result wait_for_socket(int fd, int abort_fd, bool want_read, const wait_clock::time_point* deadline)
 {
-	const int maxfd = fd > abort_fd ? fd : abort_fd;
 	for (;;) {
-		fd_set readset, writeset;
-		FD_ZERO(&readset);
-		FD_ZERO(&writeset);
-		if (want_read)
-			FD_SET(fd, &readset);
-		else
-			FD_SET(fd, &writeset);
-		FD_SET(abort_fd, &readset);
+		pollfd fds[2] = {};
+		fds[0].fd = fd;
+		fds[0].events = want_read ? POLLIN : POLLOUT;
+		fds[1].fd = abort_fd;
+		fds[1].events = POLLIN;
 
-		timeval tv{};
-		timeval* timeout = nullptr;
+		int timeout = -1;
 		if (deadline) {
 			auto left = std::chrono::duration_cast<std::chrono::microseconds>(*deadline - wait_clock::now());
 			if (left.count() < 0)
 				left = std::chrono::microseconds(0);
-			tv.tv_sec = static_cast<decltype(tv.tv_sec)>(left.count() / 1000000);
-			tv.tv_usec = static_cast<decltype(tv.tv_usec)>(left.count() % 1000000);
-			timeout = &tv;
+			/* round up so the wait never ends before the deadline */
+			const long long ms = (left.count() + 999) / 1000;
+			timeout = ms > 0x7fffffff ? 0x7fffffff : static_cast<int>(ms);
 		}
 
-		const int num = select(maxfd + 1, &readset, &writeset, nullptr, timeout);
+		const int num = poll(fds, 2, timeout);
 		if (num < 0) {
 			if (errno == EINTR)
 				continue;
@@ -80,8 +75,13 @@ inline wait_result wait_for_socket(int fd, int abort_fd, bool want_read, const w
 		}
 		if (num == 0)
 			return wait_result::timed_out;
-		if (FD_ISSET(abort_fd, &readset))
+		if (fds[1].revents)
 			return wait_result::aborted;
+		if (fds[0].revents & POLLNVAL) {
+			errno = EBADF;
+			return wait_result::error;
+		}
+		/* A hangup or socket error is reported as ready: the retry sees it. */
 		return wait_result::ready;
 	}
 }
