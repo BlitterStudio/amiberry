@@ -933,7 +933,7 @@ voodoo_generate(uint8_t *code_block, voodoo_t *voodoo, voodoo_params_t *params, 
             addbyte(0x07);
 
             addbyte(0x09); /* OR EAX, EBX */
-            addbyte(0xc3);
+            addbyte(0xd8);
 
             addbyte(0x88); /* MOV CL, AL */
             addbyte(0xc1);
