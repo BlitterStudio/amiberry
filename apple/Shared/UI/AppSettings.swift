@@ -713,11 +713,18 @@ private final class WHDBootFilesModel {
 
 private struct WHDBootFilesRow: View {
 	@State private var model = WHDBootFilesModel()
+	/// Polls the emulator while the row is shown: the window stays open
+	/// while machines start and stop, and the status call below is not
+	/// observable by itself.
+	@State private var monitor = StatusMonitor()
 
 	/// A machine that runs unpaused holds the archive state the download
 	/// uses (a paused machine, held by this settings window, is fine).
+	/// Reading the monitor's status re-evaluates this when the emulator's
+	/// run state changes.
 	private var machineRunning: Bool {
-		WHDBootTools.status().emulationRunning
+		_ = monitor.status
+		return WHDBootTools.status().emulationRunning
 	}
 
 	var body: some View {
@@ -759,5 +766,7 @@ private struct WHDBootFilesRow: View {
 			.font(.footnote)
 			.foregroundStyle(.secondary)
 		}
+		.onAppear { monitor.start(interval: 0.5) }
+		.onDisappear { monitor.stop() }
 	}
 }

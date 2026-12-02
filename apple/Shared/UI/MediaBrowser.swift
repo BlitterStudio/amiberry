@@ -67,7 +67,7 @@ enum MediaShelf: String, CaseIterable, Hashable, Sendable {
 	var extensions: Set<String> {
 		switch self {
 		case .recent: return []
-		case .floppies: return ["adf", "adz", "dms", "ipf", "zip", "7z"]
+		case .floppies: return QuickPlay.extensions.intersection(["adf", "adz", "dms", "ipf", "zip", "7z"])
 		case .cds: return ["cue", "iso", "chd"]
 		case .whdload: return ["lha"]
 		}
