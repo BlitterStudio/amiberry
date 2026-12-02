@@ -1191,6 +1191,10 @@ static void gen_fastdraw_mode(int off, int total)
 			if (doubling == 0) {
 				outf("*gbuf++ = gpix1;");
 			}
+			outf("*gbuf++ = gpix2;");
+			if (doubling == 0) {
+				outf("*gbuf++ = gpix3;");
+			}
 		}
 		return;
 	} else {
@@ -1998,6 +2002,7 @@ int main (int argc, char *argv[])
 	for (isbuf2 = 0; isbuf2 < 2; isbuf2++) {
 		for (outres = 0; outres < 3; outres++) {
 			for (res = 0; res < 3; res++) {
+				ecsshres = res == 2;
 				for (modes = 0; modes < 5; modes++) {
 					if (gen_fasthead()) {
 						gen_fastdraw();
@@ -2017,6 +2022,7 @@ int main (int argc, char *argv[])
 			}
 		}
 	}
+	ecsshres = 0;
 	write_funcs_fast("linetoscr_ecs_genlock_fast_funcs");
 
 	set_outfile("../../linetoscr_aga_genlock_fast.cpp");

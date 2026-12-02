@@ -1141,10 +1141,12 @@ static void lts_ecs_n_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1159,6 +1161,7 @@ static void lts_ecs_n_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbstrt
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1179,10 +1182,12 @@ static void lts_ecs_n_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end, i
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1201,6 +1206,7 @@ static void lts_ecs_n_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end, i
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1221,10 +1227,12 @@ static void lts_ecs_dpf_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1239,6 +1247,7 @@ static void lts_ecs_dpf_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1259,10 +1268,12 @@ static void lts_ecs_dpf_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1281,6 +1292,7 @@ static void lts_ecs_dpf_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1301,10 +1313,12 @@ static void lts_ecs_ehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1319,6 +1333,7 @@ static void lts_ecs_ehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1339,10 +1354,12 @@ static void lts_ecs_ehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1361,6 +1378,7 @@ static void lts_ecs_ehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1381,10 +1399,12 @@ static void lts_ecs_ham_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1399,6 +1419,7 @@ static void lts_ecs_ham_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1419,10 +1440,12 @@ static void lts_ecs_ham_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1441,6 +1464,7 @@ static void lts_ecs_ham_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1461,10 +1485,12 @@ static void lts_ecs_kehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1479,6 +1505,7 @@ static void lts_ecs_kehb_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbs
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -1499,10 +1526,12 @@ static void lts_ecs_kehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -1521,6 +1550,7 @@ static void lts_ecs_kehb_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end
 			*buf1++ = dpix_val0;
 			*buf1++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2129,10 +2159,16 @@ static void lts_ecs_n_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -2150,6 +2186,8 @@ static void lts_ecs_n_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbstrt
 			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2174,10 +2212,16 @@ static void lts_ecs_dpf_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -2195,6 +2239,8 @@ static void lts_ecs_dpf_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2219,10 +2265,16 @@ static void lts_ecs_ehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -2240,6 +2292,8 @@ static void lts_ecs_ehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2264,10 +2318,16 @@ static void lts_ecs_ham_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -2285,6 +2345,8 @@ static void lts_ecs_ham_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -2309,10 +2371,16 @@ static void lts_ecs_kehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				gbuf++;
+				buf1 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -2330,6 +2398,8 @@ static void lts_ecs_kehb_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbs
 			*buf1++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3565,12 +3635,15 @@ static void lts_ecs_n_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3587,6 +3660,7 @@ static void lts_ecs_n_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbstrt
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3607,12 +3681,15 @@ static void lts_ecs_n_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end, i
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3633,6 +3710,7 @@ static void lts_ecs_n_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end, i
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3653,12 +3731,15 @@ static void lts_ecs_dpf_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3675,6 +3756,7 @@ static void lts_ecs_dpf_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3695,12 +3777,15 @@ static void lts_ecs_dpf_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3721,6 +3806,7 @@ static void lts_ecs_dpf_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3741,12 +3827,15 @@ static void lts_ecs_ehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3763,6 +3852,7 @@ static void lts_ecs_ehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3783,12 +3873,15 @@ static void lts_ecs_ehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3809,6 +3902,7 @@ static void lts_ecs_ehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3829,12 +3923,15 @@ static void lts_ecs_ham_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3851,6 +3948,7 @@ static void lts_ecs_ham_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3871,12 +3969,15 @@ static void lts_ecs_ham_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3897,6 +3998,7 @@ static void lts_ecs_ham_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3917,12 +4019,15 @@ static void lts_ecs_kehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3939,6 +4044,7 @@ static void lts_ecs_kehb_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbs
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -3959,12 +4065,15 @@ static void lts_ecs_kehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 2;
+				buf2 += 2;
+				gbuf += 2;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -3985,6 +4094,7 @@ static void lts_ecs_kehb_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end
 			*buf2++ = dpix_val0;
 			*buf2++ = dpix_val2;
 			*gbuf++ = gpix0;
+			*gbuf++ = gpix2;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4663,12 +4773,21 @@ static void lts_ecs_n_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbstrt
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -4690,6 +4809,8 @@ static void lts_ecs_n_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbstrt
 			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4714,12 +4835,21 @@ static void lts_ecs_dpf_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -4741,6 +4871,8 @@ static void lts_ecs_dpf_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4765,12 +4897,21 @@ static void lts_ecs_ehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -4792,6 +4933,8 @@ static void lts_ecs_ehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4816,12 +4959,21 @@ static void lts_ecs_ham_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -4843,6 +4995,8 @@ static void lts_ecs_ham_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;
@@ -4867,12 +5021,21 @@ static void lts_ecs_kehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbs
 		bool bpl = false;
 		if (cnt < bpl1dat_trigger_offset || cnt < hbstop_offset || cnt < hstrt_offset || cnt >= hstop_offset) {
 			if (cnt < hbstop_offset) {
-				buf1++;
-				buf2++;
-				gbuf++;
+				buf1 += 4;
+				buf2 += 4;
+				gbuf += 4;
 			} else {
 				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
+				*buf1++ = bgcolor;
 				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*buf2++ = bgcolor;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
+				*gbuf++ = gpix;
 				*gbuf++ = gpix;
 			}
 		} else {
@@ -4894,6 +5057,8 @@ static void lts_ecs_kehb_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbs
 			*buf2++ = dpix_val3;
 			*gbuf++ = gpix0;
 			*gbuf++ = gpix1;
+			*gbuf++ = gpix2;
+			*gbuf++ = gpix3;
 		}
 		if (cnt >= bpl1dat_trigger_offset && !bpl) {
 			cp += cpaddv;

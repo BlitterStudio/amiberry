@@ -3401,16 +3401,16 @@ static void get_shres_pix(uae_u8 p0, uae_u8 p1, uae_u32 *dpix0, uae_u32 *dpix1)
 }
 static void get_shres_pix_genlock(uae_u8 p0, uae_u8 p1, uae_u32 *dpix0, uae_u32 *dpix1, uae_u8 *gpix0, uae_u8 *gpix1)
 {
-	uae_u8 v;
+	uae_u16 v;
 	uae_u8 off = ((p1 & 3) * 4) + (p0 & 3);
 	uae_u16 rgb = denise_colors.color_regs_ecs[off];
 	v = (rgb & 0xccc) << 0;
 	v |= v >> 2;
 	*dpix0 = xcolors[v];
-	*gpix0 = v;
+	*gpix0 = (uae_u8)v;
 	v = (rgb & 0x333) << 2;
 	v |= v >> 2;
-	*gpix1 = v;
+	*gpix1 = (uae_u8)v;
 	*dpix1 = xcolors[v];
 }
 
@@ -5213,6 +5213,12 @@ static void denise_ecsshres_pixel_sprite(uae_u8 p0, uae_u8 p1, uae_u8 p2, uae_u8
 static void denise_ecsshres_pixel(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, uae_u8 pf3, bool bpldone,
 	uae_u32 sv0, uae_u32 sv1, uae_u32 *dpix0, uae_u32 *dpix1, uae_u32 *dpix2, uae_u32 *dpix3)
 {
+#ifdef AMIBERRY
+	// Host Only removes chipset sprite 0 from the rendered output (colour and
+	// playfield hiding); do_shres_pix() already ran collisions on the full data.
+	sv0 &= magic_sprite_mask;
+	sv1 &= magic_sprite_mask;
+#endif
 	bool attached0 = false;
 	bool attached1 = false;
 	uae_u8 p0 = denise_sprite_colour_ecsshres(pf0, sv0, &attached0);
@@ -5251,6 +5257,12 @@ static void denise_ecsshres_pixel_genlock(uae_u8 pf0, uae_u8 pf1, uae_u8 pf2, ua
 	uae_u32 sv0, uae_u32 sv1, uae_u32 *dpix0, uae_u32 *dpix1, uae_u32 *dpix2, uae_u32 *dpix3,
 	uae_u8 *gpix0, uae_u8 *gpix1, uae_u8 *gpix2, uae_u8 *gpix3)
 {
+#ifdef AMIBERRY
+	// Host Only removes chipset sprite 0 from the rendered output (colour and
+	// playfield hiding); do_shres_pix() already ran collisions on the full data.
+	sv0 &= magic_sprite_mask;
+	sv1 &= magic_sprite_mask;
+#endif
 	bool attached0 = false;
 	bool attached1 = false;
 	uae_u8 p0 = denise_sprite_colour_ecsshres(pf0, sv0, &attached0);
