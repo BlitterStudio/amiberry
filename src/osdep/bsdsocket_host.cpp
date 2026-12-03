@@ -2324,7 +2324,7 @@ void host_getservbynameport(TrapContext *ctx, SB, uae_u32 nameport, uae_u32 prot
 #include <vector>
 #include "bsdsocket_blocking.h"
 #include "bsdsocket_ifinfo.h"
-#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL.h>
 #if defined(_WIN32)
 #include <mutex>
 static std::mutex bsdsock_mutex;
