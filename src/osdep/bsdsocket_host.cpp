@@ -31,6 +31,7 @@
 #include <process.h>
 #include <iphlpapi.h>
 #endif
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <map>
@@ -1732,35 +1733,52 @@ int host_wait_poll(bsdsock_wait *wait, bsdsock_pollfd *fds,
 	unsigned int count, int milliseconds, int *error)
 {
 	native_socket_set reads(count + 1), writes(count), exceptions(count);
-	reads.add(wait->reader);
-	for (unsigned int i = 0; i < count; i++) {
-		fds[i].ready = 0;
-		if (fds[i].events & BSDPOLL_READ) reads.add(fds[i].socket);
-		if (fds[i].events & BSDPOLL_WRITE) writes.add(fds[i].socket);
-		/* Failed nonblocking connects are exceptional on Winsock. */
-		if (fds[i].events & (BSDPOLL_EXCEPT | BSDPOLL_WRITE)) exceptions.add(fds[i].socket);
-	}
-	timeval timeout = { milliseconds / 1000, (milliseconds % 1000) * 1000 };
-	int result = select(0, reads.get(), writes.optional(), exceptions.optional(),
-		milliseconds < 0 ? NULL : &timeout);
-	if (result == SOCKET_ERROR) {
-		*error = WSAGetLastError() - WSABASEERR;
-		return *error == 4 ? -3 : -1;
-	}
-	if (reads.contains(wait->reader))
-		return -2;
-	for (unsigned int i = 0; i < count; i++) {
-		if (reads.contains(fds[i].socket)) fds[i].ready |= BSDPOLL_READ;
-		if (writes.contains(fds[i].socket)) fds[i].ready |= BSDPOLL_WRITE;
-		if (exceptions.contains(fds[i].socket)) {
-			int pending = bsdsock_poll_socket_error(fds[i].socket);
-			if (pending && (fds[i].events & BSDPOLL_WRITE))
-				fds[i].ready |= BSDPOLL_WRITE;
-			else if (!pending && (fds[i].events & BSDPOLL_EXCEPT))
-				fds[i].ready |= BSDPOLL_EXCEPT;
+	std::vector<SOCKET> ignored_exceptions;
+	bsdsock_deadline deadline(milliseconds < 0 ? -1 : (uae_s64)milliseconds * 1000);
+	for (;;) {
+		reads.get()->fd_count = writes.get()->fd_count = exceptions.get()->fd_count = 0;
+		reads.add(wait->reader);
+		for (unsigned int i = 0; i < count; i++) {
+			fds[i].ready = 0;
+			if (fds[i].events & BSDPOLL_READ) reads.add(fds[i].socket);
+			if (fds[i].events & BSDPOLL_WRITE) writes.add(fds[i].socket);
+			/* Failed nonblocking connects are exceptional on Winsock. */
+			if ((fds[i].events & (BSDPOLL_EXCEPT | BSDPOLL_WRITE)) &&
+				std::find(ignored_exceptions.begin(), ignored_exceptions.end(), fds[i].socket) == ignored_exceptions.end())
+				exceptions.add(fds[i].socket);
 		}
+		int remaining = deadline.remaining_ms();
+		timeval timeout = { remaining / 1000, (remaining % 1000) * 1000 };
+		int result = select(0, reads.get(), writes.optional(), exceptions.optional(),
+			remaining < 0 ? NULL : &timeout);
+		if (result == SOCKET_ERROR) {
+			*error = WSAGetLastError() - WSABASEERR;
+			return *error == 4 ? -3 : -1;
+		}
+		if (reads.contains(wait->reader))
+			return -2;
+		int ready = 0;
+		for (unsigned int i = 0; i < count; i++) {
+			SOCKET socket = fds[i].socket;
+			if (reads.contains(socket)) fds[i].ready |= BSDPOLL_READ;
+			if (writes.contains(socket)) fds[i].ready |= BSDPOLL_WRITE;
+			if (exceptions.contains(socket)) {
+				int pending = bsdsock_poll_socket_error(socket);
+				if (pending && (fds[i].events & BSDPOLL_WRITE))
+					fds[i].ready |= BSDPOLL_WRITE;
+				else if (!pending && (fds[i].events & BSDPOLL_EXCEPT))
+					fds[i].ready |= BSDPOLL_EXCEPT;
+				else
+					/* This native exception is not in the guest's requested sets.
+					 * Don't repeatedly wake on it while waiting for other sockets. */
+					ignored_exceptions.push_back(socket);
+			}
+			if (fds[i].ready)
+				ready++;
+		}
+		if (ready || result == 0)
+			return ready;
 	}
-	return result;
 }
 
 
@@ -2318,7 +2336,6 @@ void host_getservbynameport(TrapContext *ctx, SB, uae_u32 nameport, uae_u32 prot
 #endif
 #endif /* __HAIKU__ */
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <vector>
