@@ -46,6 +46,10 @@ bool bsdsock_read_address(TrapContext *ctx, SB, uaecptr address,
 	uae_u32 length, bsdsock_address *value);
 bool bsdsock_write_address(TrapContext *ctx, SB, uaecptr address,
 	uae_u32 capacity, const bsdsock_address *value);
+/* Checks the buffer that accept() or recvfrom() return an address in, before
+ * the call takes a connection or a datagram. */
+bool bsdsock_address_buffer(TrapContext *ctx, SB, uaecptr address,
+	uaecptr length_address, uae_u32 *capacity);
 int host_socket_address(TrapContext *ctx, SB, SOCKET_TYPE socket,
 	bsdsock_address *value, bsdsock_address_operation operation);
 int host_socket_error(SOCKET_TYPE socket);

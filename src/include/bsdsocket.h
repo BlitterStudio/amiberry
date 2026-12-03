@@ -98,20 +98,21 @@ struct socketbase {
 	uae_sem_t completion;	/* posted by the socket thread when a request is finished */
 	uae_thread_id thread;	/* socket thread */
 	int  sockabort[2];		/* pipe used to tell the thread to abort a select */
+	volatile uae_atomic finished;	/* set by the thread before it signals */
 	int action;
-	int s;			/* for accept */
-	uae_u32 name;		/* For gethostbyname */
-	uae_u32 a_addr;		/* gethostbyaddr, accept */
-	uae_u32 a_addrlen;		/* for gethostbyaddr, accept */
+	int s;			/* native socket of the call */
+	int error;		/* Amiga errno of the finished call, -1 to keep it */
+	int herror;		/* Amiga h_errno of the finished lookup */
+	const char *lookup_arg;	/* host buffer owned by the waiting trap */
+	uae_u32 a_addrlen;		/* for gethostbyaddr */
 	uae_u32 flags;
 	void *buf;
 	uae_u32 len;
-	uae_u32 to, tolen, from, fromlen;
+	bool want_peer;		/* recvfrom: remember the sender */
+	bool has_peer;		/* sendto: peer is the target; else: the call reported one */
 	uae_u32 peer_address;	/* guest address for connect/sendto, received address for accept/recvfrom */
 	uae_u16 peer_port;
 	uae_u8 peer_family;
-	uae_u8 peer_valid;
-	TrapContext *context;
 #endif
 };
 
