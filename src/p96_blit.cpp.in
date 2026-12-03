@@ -163,28 +163,30 @@ static void NOINLINE BLT_NAME(unsigned int w, unsigned int h, uae_u8 *src, uae_u
 			for (y = 0; y < h; y++) {
 				dst2 -= dstpitch;
 				src2 -= srcpitch;
+				// The row's tail goes through its own pointers: moving
+				// src2/dst2 would start every following row further left.
+				uae_u8 *srow = src2;
+				uae_u8 *drow = dst2;
 #if BLT_SIZE == 2
 				if (w & 1) {
-					dst2 -= 2;
-					src2 -= 2;
-					uae_u16 *src_16 = (uae_u16*)src2;
-					uae_u16 *dst_16 = (uae_u16*)dst2;
+					drow -= 2;
+					srow -= 2;
+					uae_u16 *src_16 = (uae_u16*)srow;
+					uae_u16 *dst_16 = (uae_u16*)drow;
 					BLT_FUNC(src_16, dst_16);
 				}
 #elif BLT_SIZE == 1
 				{
 					int wb = w & 3;
 					while (wb--) {
-						src2--;
-						dst2--;
-						uae_u8 *src_8 = (uae_u8*)src2;
-						uae_u8 *dst_8 = (uae_u8*)dst2;
-						BLT_FUNC(src_8, dst_8);
+						srow--;
+						drow--;
+						BLT_FUNC(srow, drow);
 					}
 				}
 #endif
-				uae_u32 *src_32 = (uae_u32*)src2;
-				uae_u32 *dst_32 = (uae_u32*)dst2;
+				uae_u32 *src_32 = (uae_u32*)srow;
+				uae_u32 *dst_32 = (uae_u32*)drow;
 				for (x = 0; x < ww; x++) {
 					src_32--; dst_32--;
 					BLT_FUNC(src_32, dst_32);
@@ -231,28 +233,29 @@ static void NOINLINE BLT_NAME(unsigned int w, unsigned int h, uae_u8 *src, uae_u
 		for (y = 0; y < h; y++) {
 			dst2 -= dstpitch;
 			src2 -= srcpitch;
+			// As above: the tail must not move src2/dst2.
+			uae_u8 *srow = src2;
+			uae_u8 *drow = dst2;
 #if BLT_SIZE == 2
 			if (w & 1) {
-				src2 -= 2;
-				dst2 -= 2;
-				uae_u16 *src_16 = (uae_u16*)src2;
-				uae_u16 *dst_16 = (uae_u16*)dst2;
+				srow -= 2;
+				drow -= 2;
+				uae_u16 *src_16 = (uae_u16*)srow;
+				uae_u16 *dst_16 = (uae_u16*)drow;
 				BLT_FUNC(src_16, dst_16);
 			}
 #elif BLT_SIZE == 1
 			{
 				int wb = w & 3;
 				while (wb--) {
-					src2--;
-					dst2--;
-					uae_u8 *src_8 = (uae_u8*)src2;
-					uae_u8 *dst_8 = (uae_u8*)dst2;
-					BLT_FUNC(src_8, dst_8);
+					srow--;
+					drow--;
+					BLT_FUNC(srow, drow);
 				}
 			}
 #endif
-			uae_u32 *src_32 = (uae_u32*)src2;
-			uae_u32 *dst_32 = (uae_u32*)dst2;
+			uae_u32 *src_32 = (uae_u32*)srow;
+			uae_u32 *dst_32 = (uae_u32*)drow;
 			for (x = 0; x < xxd; x++) {
 				src_32--; dst_32--;
 				BLT_FUNC(src_32, dst_32);
