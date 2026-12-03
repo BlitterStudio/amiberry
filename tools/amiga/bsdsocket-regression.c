@@ -9,6 +9,7 @@
  * redirected to a file; the exit code is 0 when no check failed. The
  * getnetbyname()/getnetbyaddr() checks need a loopback entry ("loopback 127")
  * in the host's networks file and are skipped without one.
+ * The reverse host lookup also needs a host mapping for 127.0.0.1.
  */
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -24,10 +25,16 @@
 struct Library *SocketBase;
 static LONG socket_errno;
 static int failures;
-#define CHECK(test) do { \
+#define REPORT(test, text) do { \
     int ok = !!(test); \
-    printf("%s: %s (errno %ld)\n", ok ? "ok" : "FAIL", #test, socket_errno); \
+    printf("%s: %s (errno %ld)\n", ok ? "ok" : "FAIL", text, socket_errno); \
     if (!ok) failures++; \
+} while (0)
+#define CHECK(test) REPORT(test, #test)
+/* Clear errno first, so that a call which leaves it alone cannot pass. */
+#define CHECK_EBADF(call) do { \
+    socket_errno = 0; \
+    REPORT((call) == -1 && socket_errno == 9, #call " fails with EBADF"); \
 } while (0)
 
 static ULONG timer_ticks(void)
@@ -53,6 +60,22 @@ int main(void)
     SocketBase = OpenLibrary("bsdsocket.library", 4);
     if (!SocketBase) return 20;
     SocketBaseTags(SBTM_SETVAL(SBTC_ERRNOLONGPTR), (ULONG)&socket_errno, TAG_DONE);
+    for (i = 0; i < 130; i++) sockets[i] = -1;
+    {
+        ULONG loopback = htonl(0x7f000001UL);
+        struct hostent *host = gethostbyname((STRPTR)"127.0.0.1");
+        CHECK(host && host->h_addrtype == AF_INET && host->h_length == sizeof(loopback) &&
+            host->h_addr_list && host->h_addr_list[0] &&
+            memcmp(host->h_addr_list[0], &loopback, sizeof(loopback)) == 0);
+        host = gethostbyaddr((char *)&loopback, sizeof(loopback), AF_INET);
+        if (host) {
+            CHECK(host->h_addrtype == AF_INET && host->h_length == sizeof(loopback) &&
+                host->h_addr_list && host->h_addr_list[0] &&
+                memcmp(host->h_addr_list[0], &loopback, sizeof(loopback)) == 0);
+        } else {
+            printf("SKIP: host did not resolve 127.0.0.1 in reverse\n");
+        }
+    }
     {
         struct netent *entry = getnetbyname((STRPTR)"loopback");
         if (entry) {
@@ -130,18 +153,29 @@ int main(void)
         if (accepted >= 0) CloseSocket(accepted);
         CloseSocket(client);
         CloseSocket(listener);
-        /* Calls on a closed descriptor fail with EBADF. */
-        CHECK(send(listener, (UBYTE *)"x", 1, 0) == -1 && socket_errno == 9);
-        CHECK(recv(listener, (UBYTE *)&byte, 1, 0) == -1 && socket_errno == 9);
-        CHECK(shutdown(listener, 2) == -1 && socket_errno == 9);
-        length = 4; value = 0;
-        CHECK(getsockopt(listener, SOL_SOCKET, SO_TYPE, &value, &length) == -1 && socket_errno == 9);
-        CHECK(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &value, 4) == -1 && socket_errno == 9);
-        length = 16;
-        CHECK(getsockname(listener, (struct sockaddr *)&peer, &length) == -1 && socket_errno == 9);
-        CHECK(connect(listener, (struct sockaddr *)&server, 16) == -1 && socket_errno == 9);
-        CHECK(accept(listener, NULL, NULL) == -1 && socket_errno == 9);
-        CHECK(CloseSocket(listener) == -1 && socket_errno == 9);
+        /* Every call on a closed descriptor fails with EBADF. */
+        {
+            struct msghdr message;
+            memset(&message, 0, sizeof(message));
+            CHECK_EBADF(send(listener, (UBYTE *)"x", 1, 0));
+            CHECK_EBADF(recv(listener, (UBYTE *)&byte, 1, 0));
+            CHECK_EBADF(sendmsg(listener, &message, 0));
+            CHECK_EBADF(recvmsg(listener, &message, 0));
+            CHECK_EBADF(connect(listener, (struct sockaddr *)&server, 16));
+            CHECK_EBADF(bind(listener, (struct sockaddr *)&server, 16));
+            CHECK_EBADF(listen(listener, 1));
+            CHECK_EBADF(accept(listener, NULL, NULL));
+            CHECK_EBADF(shutdown(listener, 2));
+            length = 16;
+            CHECK_EBADF(getsockname(listener, (struct sockaddr *)&peer, &length));
+            length = 16;
+            CHECK_EBADF(getpeername(listener, (struct sockaddr *)&peer, &length));
+            length = 4; value = 0;
+            CHECK_EBADF(getsockopt(listener, SOL_SOCKET, SO_TYPE, &value, &length));
+            CHECK_EBADF(setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &value, 4));
+            CHECK_EBADF(IoctlSocket(listener, FIONBIO, (char *)&value));
+            CHECK_EBADF(CloseSocket(listener));
+        }
         udp1 = socket(AF_INET, SOCK_DGRAM, 0);
         udp2 = socket(AF_INET, SOCK_DGRAM, 0);
         server.sin_port = 0;
@@ -160,11 +194,90 @@ int main(void)
         CloseSocket(udp1);
         CloseSocket(udp2);
     }
+    {
+        /* accept() and recvfrom() refuse a missing length pointer before they
+         * take the connection or the datagram, and recvfrom() truncates the
+         * address to a short buffer. A socket accepted from a nonblocking
+         * listener does not block. The timeouts only keep a failure from
+         * blocking the test. */
+        struct sockaddr_in server, local, peer;
+        struct timeval second = { 1, 0 };
+        LONG listener = socket(AF_INET, SOCK_STREAM, 0);
+        LONG client = socket(AF_INET, SOCK_STREAM, 0);
+        LONG accepted, udp1 = socket(AF_INET, SOCK_DGRAM, 0), udp2 = socket(AF_INET, SOCK_DGRAM, 0);
+        CHECK(listener >= 0 && client >= 0 && udp1 >= 0 && udp2 >= 0);
+        memset(&server, 0, sizeof(server));
+        server.sin_family = AF_INET;
+        server.sin_addr.s_addr = htonl(0x7f000001UL);
+        CHECK(bind(listener, (struct sockaddr *)&server, 16) == 0);
+        CHECK(listen(listener, 1) == 0);
+        value = 1;
+        result = IoctlSocket(listener, FIONBIO, (char *)&value);
+        REPORT(result == 0, "make listener nonblocking");
+        if (result != 0) {
+            CloseSocket(client); CloseSocket(listener);
+            CloseSocket(udp1); CloseSocket(udp2);
+            goto out;
+        }
+        length = 16;
+        CHECK(getsockname(listener, (struct sockaddr *)&server, &length) == 0);
+        CHECK(connect(client, (struct sockaddr *)&server, 16) == 0);
+        length = 16;
+        CHECK(getsockname(client, (struct sockaddr *)&local, &length) == 0);
+        memset(reads, 0, sizeof(reads));
+        reads[listener / 32] |= 1UL << (listener % 32);
+        CHECK(WaitSelect(listener + 1, (fd_set *)reads, NULL, NULL, &second, NULL) == 1);
+        CHECK(accept(listener, (struct sockaddr *)&peer, NULL) == -1 && socket_errno == 14);
+        memset(&peer, 0, sizeof(peer));
+        length = 16;
+        accepted = accept(listener, (struct sockaddr *)&peer, &length);
+        CHECK(accepted >= 0 && length == 16);
+        CHECK(peer.sin_family == AF_INET && peer.sin_port == local.sin_port &&
+            peer.sin_addr.s_addr == local.sin_addr.s_addr);
+        if (accepted >= 0) {
+            CHECK(setsockopt(accepted, SOL_SOCKET, SO_RCVTIMEO, &second, sizeof(second)) == 0);
+            started = timer_ticks();
+            CHECK(recv(accepted, (UBYTE *)&byte, 1, 0) == -1 && socket_errno == 35);
+            elapsed = timer_ticks() - started;
+            CHECK(elapsed < TICKS_PER_SECOND / 2);
+            CloseSocket(accepted);
+        }
+        CloseSocket(client); CloseSocket(listener);
+
+        server.sin_port = 0;
+        CHECK(bind(udp1, (struct sockaddr *)&server, 16) == 0);
+        CHECK(bind(udp2, (struct sockaddr *)&server, 16) == 0);
+        CHECK(setsockopt(udp1, SOL_SOCKET, SO_RCVTIMEO, &second, sizeof(second)) == 0);
+        length = 16;
+        CHECK(getsockname(udp1, (struct sockaddr *)&server, &length) == 0);
+        length = 16;
+        CHECK(getsockname(udp2, (struct sockaddr *)&local, &length) == 0);
+        CHECK(sendto(udp2, (UBYTE *)"r", 1, 0, (struct sockaddr *)&server, 16) == 1);
+        CHECK(sendto(udp2, (UBYTE *)"s", 1, 0, (struct sockaddr *)&server, 16) == 1);
+        CHECK(sendto(udp2, (UBYTE *)"t", 1, 0, (struct sockaddr *)&server, 16) == 1);
+        CHECK(recvfrom(udp1, (UBYTE *)&byte, 1, 0, (struct sockaddr *)&peer, NULL) == -1 && socket_errno == 14);
+        length = -1;
+        CHECK(recvfrom(udp1, (UBYTE *)&byte, 1, 0, (struct sockaddr *)&peer, &length) == -1 && socket_errno == 22);
+        memset(buffer, 0xa5, sizeof(buffer));
+        length = 2;
+        CHECK(recvfrom(udp1, (UBYTE *)&byte, 1, 0, (struct sockaddr *)buffer, &length) == 1 && byte == 'r');
+        CHECK(length == 16 && buffer[0] == 16 && buffer[1] == AF_INET && buffer[2] == 0xa5);
+        memset(&peer, 0, sizeof(peer));
+        length = 16;
+        CHECK(recvfrom(udp1, (UBYTE *)&byte, 1, 0, (struct sockaddr *)&peer, &length) == 1 && byte == 's');
+        CHECK(length == 16 && peer.sin_family == AF_INET &&
+            peer.sin_port == local.sin_port && peer.sin_addr.s_addr == local.sin_addr.s_addr);
+        memset(buffer, 0xa5, sizeof(buffer));
+        length = 0;
+        CHECK(recvfrom(udp1, (UBYTE *)&byte, 1, 0, (struct sockaddr *)buffer, &length) == 1 && byte == 't');
+        CHECK(length == 16 && buffer[0] == 0xa5);
+        CloseSocket(udp1);
+        CloseSocket(udp2);
+    }
     CHECK(SocketBaseTags(SBTM_SETREF(SBTC_DTABLESIZE), (ULONG)&size, TAG_DONE) == 0);
     size = 0;
     CHECK(SocketBaseTags(SBTM_GETREF(SBTC_DTABLESIZE), (ULONG)&size, TAG_DONE) == 0);
     CHECK(size >= 130);
-    for (i = 0; i < 130; i++) sockets[i] = -1;
     for (i = 0; i < 130; i++) {
         sockets[i] = socket(AF_INET, SOCK_DGRAM, 0);
         if (sockets[i] < 0) break;
@@ -332,6 +445,41 @@ int main(void)
         CHECK(recvmsg(duplicate, &message, 0) == 2);
         CHECK(output[0] == 'a' && output[1] == 'b');
         CHECK(message.msg_namelen == 16 && buffer[1] == 0xa5);
+    }
+    {
+        /* A pending break interrupts a receive that has nothing to read.
+         * Nothing is printed while the break is set, as the C library may
+         * act on it. */
+        LONG received, error;
+        ULONG pending;
+        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
+        received = recv(duplicate, (UBYTE *)&byte, 1, 0);
+        error = socket_errno;
+        pending = SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C;
+        CHECK(received == -1 && error == 4);
+        CHECK(pending);
+        /* It must not discard data that has already arrived, nor interrupt
+         * the call after that one. */
+        CHECK(sendto(sockets[0], (UBYTE *)"q", 1, 0, (struct sockaddr *)&address, 16) == 1);
+        memset(reads, 0, sizeof(reads));
+        reads[duplicate / 32] |= 1UL << (duplicate % 32);
+        timeout.tv_secs = 1; timeout.tv_micro = 0;
+        CHECK(WaitSelect(duplicate + 1, (fd_set *)reads, NULL, NULL, &timeout, NULL) == 1);
+        byte = 0;
+        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
+        received = recv(duplicate, (UBYTE *)&byte, 1, 0);
+        pending = SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C;
+        CHECK(received == 1 && byte == 'q');
+        CHECK(pending);
+        /* With descriptors but none selected WaitSelect() waits like
+         * select() does, so only the break ends it. */
+        memset(reads, 0, sizeof(reads));
+        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
+        received = WaitSelect(1, (fd_set *)reads, NULL, NULL, NULL, NULL);
+        error = socket_errno;
+        pending = SetSignal(0, SIGBREAKF_CTRL_C) & SIGBREAKF_CTRL_C;
+        CHECK(received == -1 && error == 4);
+        CHECK(pending);
     }
     printf("Entering empty receive with a 200ms timeout\n");
     started = timer_ticks();

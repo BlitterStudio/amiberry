@@ -696,17 +696,8 @@ void host_accept(TrapContext *ctx, SB, uae_u32 sd, uae_u32 name, uae_u32 namelen
 	if (s == INVALID_SOCKET)
 		return;
 	uae_u32 capacity = 0;
-	if (name) {
-		if (!namelen || !trap_valid_address(ctx, namelen, 4)) {
-			bsdsocklib_seterrno(ctx, sb, 14);
-			return;
-		}
-		capacity = trap_get_long(ctx, namelen);
-		if ((uae_s32)capacity < 0 || !trap_valid_address(ctx, name, capacity < 16 ? capacity : 16)) {
-			bsdsocklib_seterrno(ctx, sb, 14);
-			return;
-		}
-	}
+	if (!bsdsock_address_buffer(ctx, sb, name, namelen, &capacity))
+		return;
 	bsdsock_deadline deadline(socket_timeout(s, true));
 	sockaddr_in address = {};
 	int length = sizeof(address);
@@ -1138,7 +1129,7 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 	wscnt = ++wscounter;
 
 	if (addr)
-		BSDTRACE((_T("recvfrom(%d,0x%x,%p,%d,0x%x,0x%x,%d):%d -> "),sd,msg,hmsg,len,flags,addr,get_long (addrlen),wscnt));
+		BSDTRACE((_T("recvfrom(%d,0x%x,%p,%d,0x%x,0x%x,0x%x):%d -> "),sd,msg,hmsg,len,flags,addr,addrlen,wscnt));
 	else
 		BSDTRACE((_T("recv(%d,0x%x,%p,%d,0x%x):%d -> "),sd,msg,hmsg,len,flags,wscnt));
 
@@ -1155,11 +1146,10 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 		}
 
 		if (addr) {
-			if (!addr_valid (_T("host_recvfrom1"), addrlen, 4))
+			if (!bsdsock_address_buffer(ctx, sb, addr, addrlen, &capacity)) {
+				sb->resultval = -1;
 				return;
-			capacity = trap_get_long(ctx, addrlen);
-			if (!addr_valid (_T("host_recvfrom2"), addr, capacity < 16 ? capacity : 16))
-				return;
+			}
 			rp_addr = (struct sockaddr *)&native_address;
 		}
 
@@ -2513,14 +2503,25 @@ void clearsockabort (SB);
 
 static void unix_wait_signal(TrapContext *ctx, SB)
 {
-	waitsig(ctx, sb);
+	/* The signal says little by itself. When a break ends this wait, the
+	 * worker's signal can still be on its way and then arrives during a later
+	 * call. Wait again unless the worker says that it has finished: blocking
+	 * on the semaphore instead would stop the emulation until it has. */
+	do {
+		waitsig(ctx, sb);
+	} while (!sb->eintr && !atomic_read(&sb->finished));
 	/* A guest signal may arrive before the worker has finished writing its
 	 * result. Do not let the guest reuse its buffers until completion. */
 	uae_sem_wait(&sb->completion);
+	atomic_set(&sb->finished, 0);
 	/* An interrupt that found no blocked call leaves its abort byte behind. */
 	if (sb->eintr)
 		clearsockabort(sb);
 	cancelsig(ctx, sb);
+	/* The worker leaves guest memory alone, so report its error here. This
+	 * also replaces the EINTR that waitsig() set for a call that finished. */
+	if (sb->error >= 0)
+		bsdsocklib_seterrno(ctx, sb, sb->error);
 }
 
 #define WAITSIGNAL unix_wait_signal(ctx, sb)
@@ -3139,25 +3140,27 @@ static bool read_guest_address(TrapContext *ctx, SB, uae_u32 address, uae_u32 le
 /* Remembers the native peer address a worker received, in Amiga byte order. */
 static void save_native_address(SB, const struct sockaddr_in *addr, socklen_t length)
 {
-	sb->peer_valid = length != 0;
+	sb->has_peer = length != 0;
 	sb->peer_family = addr->sin_family == AF_INET ? 2 : addr->sin_family;
 	sb->peer_port = ntohs(addr->sin_port);
 	sb->peer_address = ntohl(addr->sin_addr.s_addr);
 }
 
-/* Writes the saved peer address to the guest and reports its Amiga length. */
-static bool write_guest_address(TrapContext *ctx, SB, uae_u32 address, uae_u32 length_address)
+/*
+ * Writes the saved peer address to the guest and reports its Amiga length.
+ * The capacity is the one that accept() or recvfrom() checked before the call.
+ */
+static void write_guest_address(TrapContext *ctx, SB, uae_u32 address, uae_u32 length_address,
+	uae_u32 capacity)
 {
-	uae_u32 capacity = trap_get_long(ctx, length_address);
-	if (!sb->peer_valid) {
+	if (!sb->has_peer) {
+		/* The host reported none, as for a connected stream socket. */
 		trap_put_long(ctx, length_address, 0);
-		return true;
+		return;
 	}
 	bsdsock_address value = { sb->peer_address, sb->peer_port, sb->peer_family };
-	if (!bsdsock_write_address(ctx, sb, address, capacity, &value))
-		return false;
-	trap_put_long(ctx, length_address, 16);
-	return true;
+	if (bsdsock_write_address(ctx, sb, address, capacity, &value))
+		trap_put_long(ctx, length_address, 16);
 }
 
 /*
@@ -3342,7 +3345,7 @@ uae_u32 bsdthr_Recv_2 (SB)
 	socklen_t optlen = sizeof(socktype);
 	getsockopt(sb->s, SOL_SOCKET, SO_TYPE, (char*)&socktype, &optlen);
 	int retries = (socktype == SOCK_RAW) ? 5 : 1;
-	if (sb->from == 0) {
+	if (!sb->want_peer) {
 		ssize_t n;
 		do {
 			if (sb->s != -1 && socktype == SOCK_RAW) {
@@ -3375,7 +3378,7 @@ uae_u32 bsdthr_Recv_2 (SB)
 
 uae_u32 bsdthr_Send_2 (SB)
 {
-    if (sb->to == 0) {
+    if (!sb->has_peer) {
         ssize_t n;
         if (sb->s != -1) {
             int socktype = 0;
@@ -3555,7 +3558,9 @@ static int bsdlib_threadfunc(void* arg)
 
 		BSDLOG("Socket thread got action %d\n", sb->action);
 
-		TrapContext* ctx = sb->context;  // FIXME: Correct?
+		/* The trap handler that waits for this reports the errors. */
+		sb->error = -1;
+		sb->herror = 0;
 
 		switch (sb->action) {
 		case 0:       /* kill thread (CloseLibrary) */
@@ -3566,92 +3571,57 @@ static int bsdlib_threadfunc(void* arg)
 
 		case 1:       /* Connect */
 			sb->resultval = bsdthr_SendRecvAcceptConnect(bsdthr_Connect_2, sb);
-			if ((int)sb->resultval < 0) {
-				SETERRNO;
-			} else {
-				bsdsocklib_seterrno(ctx, sb, 0);
-			}
+			sb->error = (int)sb->resultval < 0 ? mapErrno(errno) : 0;
 			break;
 
 		case 2:       /* Send[to] */
 			sb->resultval = bsdthr_SendRecvAcceptConnect(bsdthr_Send_2, sb);
-			if ((int)sb->resultval < 0) {
-				SETERRNO;
-			} else {
-				bsdsocklib_seterrno(ctx, sb, 0);
-			}
+			sb->error = (int)sb->resultval < 0 ? mapErrno(errno) : 0;
 			break;
 
 		case 3:       /* Recv[from] */
 			sb->resultval = bsdthr_SendRecvAcceptConnect(bsdthr_Recv_2, sb);
-			if ((int)sb->resultval < 0) {
-				SETERRNO;
-			} else {
-				bsdsocklib_seterrno(ctx, sb, 0);
-			}
+			sb->error = (int)sb->resultval < 0 ? mapErrno(errno) : 0;
 			break;
-
-		case 4: {     /* Gethostbyname */
-#if defined(__linux__)
-			struct hostent hent, *tmphostent = nullptr;
-			char buf[1024];
-			int herr, ret;
-			ret = gethostbyname_r((char*)get_real_address(sb->name), &hent, buf, sizeof(buf), &tmphostent, &herr);
-			if (ret == 0 && tmphostent) {
-				save_hostent(sb, tmphostent);
-				bsdsocklib_setherrno(ctx, sb, 0);
-			} else {
-				bsdsocklib_setherrno(ctx, sb, herr);
-				SETERRNO;
-			}
-#else
-			std::lock_guard<std::mutex> lock(bsdsock_mutex);
-			struct hostent* tmphostent = gethostbyname((char*)get_real_address(sb->name));
-			if (tmphostent) {
-				save_hostent(sb, tmphostent);
-				bsdsocklib_setherrno(ctx, sb, 0);
-			} else {
-				SETHERRNO;
-				SETERRNO;
-			}
-#endif
-			break;
-		}
 
 		case 6:       /* Accept */
 			sb->resultval = bsdthr_SendRecvAcceptConnect(bsdthr_Accept_2, sb);
-			if ((int)sb->resultval < 0) {
-				SETERRNO;
-			}
+			sb->error = (int)sb->resultval < 0 ? mapErrno(errno) : 0;
 			break;
 
-		case 7: {
+		case 4:      /* Gethostbyname */
+		case 7: {    /* Gethostbyaddr */
 #if defined(__linux__)
-			struct hostent hent, *tmphostent = nullptr;
+			struct hostent hent, *result = nullptr;
 			char buf[1024];
-			int herr, ret;
-			ret = gethostbyaddr_r((char*)get_real_address(sb->name), sb->a_addrlen, sb->flags, &hent, buf, sizeof(buf), &tmphostent, &herr);
-			if (ret == 0 && tmphostent) {
-				save_hostent(sb, tmphostent);
-				bsdsocklib_setherrno(ctx, sb, 0);
+			int herr = 0;
+			const int error = sb->action == 4
+				? gethostbyname_r(sb->lookup_arg, &hent, buf, sizeof(buf), &result, &herr)
+				: gethostbyaddr_r(sb->lookup_arg, sb->a_addrlen, sb->flags,
+					&hent, buf, sizeof(buf), &result, &herr);
+			if (!error && result) {
+				save_hostent(sb, result);
 			} else {
-				bsdsocklib_setherrno(ctx, sb, herr);
-				SETERRNO;
+				sb->herror = herr > 0 ? herr : NO_RECOVERY;
+				sb->error = mapErrno(error);
 			}
 #else
 			std::lock_guard<std::mutex> lock(bsdsock_mutex);
-			struct hostent* tmphostent = gethostbyaddr((const char*)get_real_address(sb->name), sb->a_addrlen, sb->flags);
-			if (tmphostent) {
-				save_hostent(sb, tmphostent);
-				bsdsocklib_setherrno(ctx, sb, 0);
+			errno = 0;
+			struct hostent* result = sb->action == 4
+				? gethostbyname(sb->lookup_arg)
+				: gethostbyaddr(sb->lookup_arg, sb->a_addrlen, sb->flags);
+			if (result) {
+				save_hostent(sb, result);
 			} else {
-				SETHERRNO;
-				SETERRNO;
+				sb->herror = h_errno > 0 ? h_errno : NO_RECOVERY;
+				sb->error = mapErrno(errno);
 			}
 #endif
 			break;
 		}
 		}
+		atomic_set(&sb->finished, 1);
 		SETSIGNAL;
 		uae_sem_post(&sb->completion);
 	}
@@ -3962,33 +3932,20 @@ uae_u32 host_listen(TrapContext *ctx, SB, uae_u32 sd, uae_u32 backlog)
 
 void host_accept(TrapContext *ctx, SB, uae_u32 sd, uae_u32 name, uae_u32 namelen)
 {
+	uae_u32 capacity = 0;
+
 	sb->resultval = -1;
 	sb->s = getsock(ctx, sb, sd + 1);
 	if (sb->s == -1) {
 		bsdsocklib_seterrno (ctx, sb, 9); /* EBADF */
 		return;
 	}
-	if (name) {
-		/* Check the guest's address buffer before a connection is taken. */
-		if (!namelen || !trap_valid_address(ctx, namelen, 4)) {
-			bsdsocklib_seterrno (ctx, sb, 14); /* EFAULT */
-			return;
-		}
-		uae_u32 capacity = trap_get_long(ctx, namelen);
-		if ((uae_s32)capacity < 0) {
-			bsdsocklib_seterrno (ctx, sb, 22); /* EINVAL */
-			return;
-		}
-		if (!trap_valid_address(ctx, name, (std::min)(capacity, 16U))) {
-			bsdsocklib_seterrno (ctx, sb, 14);
-			return;
-		}
+	if (!bsdsock_address_buffer(ctx, sb, name, namelen, &capacity)) {
+		return;
 	}
 
 	BSDLOG("accept(%d, %x, %x)\n", sb->s, name, namelen);
 	sb->action    = 6;
-	// used by the worker thread
-	sb->context = ctx;
 
 	uae_sem_post (&sb->sem);
 
@@ -4011,7 +3968,7 @@ void host_accept(TrapContext *ctx, SB, uae_u32 sd, uae_u32 name, uae_u32 namelen
 		if (flags != -1)
 			fcntl (native, F_SETFL, (sb->ftable[sd] & SF_BLOCKING) ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
 		if (name)
-			write_guest_address (ctx, sb, name, namelen);
+			write_guest_address (ctx, sb, name, namelen, capacity);
 		sb->resultval = sdnew - 1;
 		// Implicitly re-enable REP_ACCEPT
 		socket_reenable_events(sb, sd, REP_ACCEPT);
@@ -4041,7 +3998,6 @@ void host_connect(TrapContext *ctx, SB, uae_u32 sd, uae_u32 name, uae_u32 namele
 	set_socket_connecting(sb, sd, false);
 	socket_reenable_events(sb, sd, REP_CONNECT | REP_WRITE | REP_ERROR);
 
-	sb->context = ctx;
 	uae_sem_post (&sb->sem);
 
 	WAITSIGNAL;
@@ -4083,13 +4039,11 @@ void host_sendto (TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, u
 	sb->buf    = realpt;
 	sb->len    = len;
 	sb->flags  = flags;
-	sb->to     = to;
-	sb->tolen  = tolen;
+	sb->has_peer = to != 0;
 	sb->action = 2;
 
 	BSDLOG("BSDSOCK: host_sendto %d called\n", sd);
 
-	sb->context = ctx;
 	uae_sem_post (&sb->sem);
 
 	WAITSIGNAL;
@@ -4103,6 +4057,7 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 	static char empty;
 	int s;
 	uae_char *realpt;
+	uae_u32 capacity = 0;
 
 	sb->resultval = -1;
 	s = getsock(ctx, sb, sd + 1);
@@ -4120,41 +4075,25 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 	} else {
 		realpt = (char*)hmsg;
 	}
-	if (addr) {
-		/* Check the guest's address buffer before data is consumed. */
-		if (!addrlen || !trap_valid_address(ctx, addrlen, 4)) {
-			bsdsocklib_seterrno (ctx, sb, 14);
-			return;
-		}
-		uae_u32 capacity = trap_get_long(ctx, addrlen);
-		if ((uae_s32)capacity < 0) {
-			bsdsocklib_seterrno (ctx, sb, 22); /* EINVAL */
-			return;
-		}
-		if (!trap_valid_address(ctx, addr, (std::min)(capacity, 16U))) {
-			bsdsocklib_seterrno (ctx, sb, 14);
-			return;
-		}
-	}
+	if (!bsdsock_address_buffer(ctx, sb, addr, addrlen, &capacity))
+		return;
 
 	sb->s      = s;
 	sb->buf    = realpt;
 	sb->len    = len;
 	sb->flags  = flags;
-	sb->from   = addr;
-	sb->fromlen= addrlen;
+	sb->want_peer = addr != 0;
+	sb->has_peer = false;
 	sb->action = 3;
-	sb->peer_valid = 0;
 
 	BSDLOG("BSDSOCK: host_recvfrom %d called\n", sd);
 
-	sb->context = ctx;
 	uae_sem_post (&sb->sem);
 
 	WAITSIGNAL;
 
 	if (addr && (int)sb->resultval >= 0)
-		write_guest_address(ctx, sb, addr, addrlen);
+		write_guest_address(ctx, sb, addr, addrlen, capacity);
 
 	// Implicitly re-enable REP_READ and REP_OOB
 	socket_reenable_events(sb, sd, REP_READ | REP_OOB);
@@ -4590,13 +4529,38 @@ void host_getservbynameport(TrapContext *ctx, SB, uae_u32 nameport, uae_u32 prot
 
 void host_gethostbynameaddr (TrapContext *ctx, SB, uae_u32 name, uae_u32 namelen, long addrtype)
 {
-	sb->name      = name;
+	char input[256];
+	int error = 0;
+	if (addrtype == -1) {
+		unsigned int i = 0;
+		for (; i < sizeof input; i++) {
+			if (!name || name > 0xffffffffU - i || !trap_valid_address(ctx, name + i, 1)) {
+				error = 14; /* EFAULT */
+				break;
+			}
+			input[i] = trap_get_byte(ctx, name + i);
+			if (!input[i])
+				break;
+		}
+		if (i == sizeof input)
+			error = 63; /* ENAMETOOLONG */
+	} else if (namelen > sizeof input) {
+		error = 22; /* EINVAL */
+	} else if (namelen && (!name || !trap_valid_address(ctx, name, namelen))) {
+		error = 14; /* EFAULT */
+	} else if (namelen) {
+		trap_get_bytes(ctx, reinterpret_cast<uae_u8*>(input), name, namelen);
+	}
+	if (error) {
+		bsdsocklib_seterrno(ctx, sb, error);
+		bsdsocklib_setherrno(ctx, sb, 3); /* NO_RECOVERY */
+		return;
+	}
+
+	sb->lookup_arg = input;
 	sb->a_addrlen = namelen;
-	sb->flags     = addrtype;
-	if (addrtype == -1)
-		sb->action  = 4;
-	else
-		sb->action = 7;
+	sb->flags = addrtype;
+	sb->action = addrtype == -1 ? 4 : 7;
 
 	drop_hostent(sb);
 	uae_sem_post (&sb->sem);
@@ -4606,9 +4570,12 @@ void host_gethostbynameaddr (TrapContext *ctx, SB, uae_u32 name, uae_u32 namelen
 	unix_hostent_copy hostent;
 	if (sb->eintr) {
 		take_hostent(sb, &hostent);
+		bsdsocklib_seterrno(ctx, sb, 4); /* EINTR */
 		bsdsocklib_setherrno(ctx, sb, 2); /* TRY_AGAIN */
-	} else if (take_hostent(sb, &hostent)) {
-		copyHostent(ctx, &hostent, sb);
+	} else {
+		bsdsocklib_setherrno(ctx, sb, sb->herror);
+		if (take_hostent(sb, &hostent))
+			copyHostent(ctx, &hostent, sb);
 	}
 }
 
