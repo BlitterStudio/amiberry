@@ -155,6 +155,39 @@ CD32 serial reads over IPC:
 AMIBERRY_BIN="$PWD/build/amiberry" sh tests/test_ipc_joystick.sh
 ```
 
+## Guest clipboard
+
+```text
+SET_CLIPBOARD <base64 of UTF-8 text>
+GET_CLIPBOARD_STATE
+```
+
+`SET_CLIPBOARD` puts text on the guest's clipboard, as Amiberry does when the
+host clipboard changes, and leaves the host clipboard alone. The argument is
+the text as UTF-8 in base64 (standard alphabet, with padding). A request is
+limited to 64 KiB, which is about 48 KB of text. The reply is `OK` or `ERROR`
+with one of these reasons:
+
+- `Invalid base64`.
+- `Text too large for the clipboard`.
+- `Clipboard sharing is disabled`: the clipboard sharing setting is off, or
+  sharing was switched off for the session with the Sys Req key.
+- `Guest clipboard not ready`: the guest has no clipboard task yet. It runs
+  only with clipboard sharing on and the UAE boot ROM (a directory or
+  hardfile drive), and it starts a few seconds into the boot.
+
+`GET_CLIPBOARD_STATE` answers `OK` with `ready=0|1` and `pending=0|1`.
+`ready` is 1 while the guest's clipboard task runs and sharing is on.
+`pending` is 1 while text is still on its way to the guest's
+`clipboard.device`, and for half a second after the guest has fetched it, which
+is the time its clipboard task needs to store it. Poll it after
+`SET_CLIPBOARD`; once `pending=0` the guest clipboard holds the text, and
+Right Amiga+V pastes it into programs that support that, such as the Shell
+(through ConClip). Send the `SEND_KEY` presses with a wait between press and
+release, as described above.
+
+An Amiberry without these commands answers `ERROR` with `Unknown command`.
+
 ## Screenshot-driven GUI automation
 
 The safe controller sequence is:

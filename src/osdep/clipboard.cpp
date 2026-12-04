@@ -12,6 +12,7 @@
 #include "sysconfig.h"
 #include "sysdeps.h"
 
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -23,7 +24,7 @@
 extern bool filesys_heartbeat(void);
 
 static clipboard_transfer transfer;
-static bool clip_disabled;
+static std::atomic<bool> clip_disabled;
 static std::mutex content_mutex;
 // What the host clipboard holds, kept for paste-to-keyboard.
 static clipboard_content host_content;
@@ -42,6 +43,13 @@ static clipboard_content guest_clipboard;
 static clipboard_content guest_content;
 static bool guest_content_pending;
 static bool host_snapshot_wanted;
+// The guest's clipboard task is running and can take content.
+static bool guest_task_ready;
+// Frames SET_CLIPBOARD keeps reporting the transfer as pending once the
+// guest has fetched the data: its clipboard task still has to write it to
+// clipboard.device.
+static constexpr int CLIP_SETTLE_FRAMES = 25;
+static int settle_frames;
 
 static bool same_content(const clipboard_content &a, const clipboard_content &b)
 {
@@ -132,6 +140,12 @@ static void from_iff(TrapContext *ctx, uaecptr data, uae_u32 len)
 	queue_for_host(std::move(content));
 }
 
+static void delivery_failed()
+{
+	std::lock_guard<std::mutex> lock(content_mutex);
+	settle_frames = 0;
+}
+
 static void offer_host_content()
 {
 	clipboard_content content;
@@ -141,17 +155,21 @@ static void offer_host_content()
 		if (!host_content_pending)
 			return;
 		host_content_pending = false;
+		settle_frames = CLIP_SETTLE_FRAMES;
 		content = host_content;
 		initial = host_content_initial;
 	}
 	const size_t limit = initial ? CLIP_SIZE_LIMIT_INIT : CLIP_SIZE_LIMIT;
 	if (content.type == clipboard_content::kind::text) {
-		if (content.text.size() > limit)
+		if (content.text.size() > limit) {
+			delivery_failed();
 			return;
+		}
 		transfer.pending = clipboard_encode_text(content.text);
 	} else if (!clipboard_encode_bitmap(content.bitmap, initial, &transfer.pending)) {
 		write_log(_T("clipboard: host image %dx%d is too large for the guest\n"),
 			content.bitmap.width, content.bitmap.height);
+		delivery_failed();
 		return;
 	}
 	{
@@ -170,6 +188,11 @@ void clipboard_vsync()
 	transfer.vsync(true);
 	if (transfer.initialized && !transfer.phase && !clip_disabled)
 		offer_host_content();
+	std::lock_guard<std::mutex> lock(content_mutex);
+	if (transfer.phase || !transfer.pending.empty())
+		settle_frames = CLIP_SETTLE_FRAMES;
+	else if (settle_frames > 0)
+		settle_frames--;
 }
 
 void clipboard_unsafeperiod()
@@ -188,6 +211,8 @@ void clipboard_reset()
 	transfer.reset();
 	clip_disabled = false;
 	std::lock_guard<std::mutex> lock(content_mutex);
+	guest_task_ready = false;
+	settle_frames = 0;
 	guest_content = clipboard_content();
 	guest_content_pending = false;
 	guest_clipboard = clipboard_content();
@@ -214,6 +239,10 @@ void amiga_clipboard_task_start(TrapContext *ctx, uaecptr data)
 void amiga_clipboard_die(TrapContext *ctx)
 {
 	transfer.signaling = false;
+	{
+		std::lock_guard<std::mutex> lock(content_mutex);
+		guest_task_ready = false;
+	}
 	write_log(_T("clipboard not initialized\n"));
 }
 
@@ -226,6 +255,7 @@ void amiga_clipboard_init(TrapContext *ctx)
 	// reads the host clipboard on its next pass and the next vsync offers
 	// it, even when it equals what an earlier task received.
 	std::lock_guard<std::mutex> lock(content_mutex);
+	guest_task_ready = true;
 	guest_clipboard = clipboard_content();
 	host_content_pending = false;
 	host_snapshot_wanted = true;
@@ -246,6 +276,62 @@ int amiga_clipboard_want_data(TrapContext *ctx)
 	return transfer.want_data(ctx);
 }
 
+// ISO-8859-1 for the guest's keyboard. Typographic punctuation becomes its
+// ASCII look-alike; other characters outside Latin-1 are left out.
+static std::string utf8_to_latin1(const std::string &utf8)
+{
+	std::string out;
+	out.reserve(utf8.size());
+	for (size_t i = 0; i < utf8.size();) {
+		const uae_u8 c = utf8[i];
+		uae_u32 cp = c;
+		size_t length = 1;
+		if (c >= 0xf8 || (c >= 0x80 && c < 0xc0)) {
+			i++;
+			continue;
+		} else if (c >= 0xf0) {
+			cp = c & 0x07; length = 4;
+		} else if (c >= 0xe0) {
+			cp = c & 0x0f; length = 3;
+		} else if (c >= 0xc0) {
+			cp = c & 0x1f; length = 2;
+		}
+		bool valid = i + length <= utf8.size();
+		for (size_t j = 1; valid && j < length; j++) {
+			const uae_u8 next = utf8[i + j];
+			valid = (next & 0xc0) == 0x80;
+			cp = (cp << 6) | (next & 0x3f);
+		}
+		if (!valid) {
+			i++;
+			continue;
+		}
+		i += length;
+		switch (cp) {
+		case 0x2018: case 0x2019: case 0x201a:
+			out.push_back('\'');
+			break;
+		case 0x201c: case 0x201d: case 0x201e:
+			out.push_back('"');
+			break;
+		case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014:
+			out.push_back('-');
+			break;
+		case 0x2026:
+			out += "...";
+			break;
+		case 0xa0:
+			out.push_back(' ');
+			break;
+		default:
+			if (cp > 0 && cp < 0x100)
+				out.push_back((char)cp);
+			break;
+		}
+	}
+	return out;
+}
+
 void target_paste_to_keyboard()
 {
 	std::string text;
@@ -263,6 +349,76 @@ void target_paste_to_keyboard()
 			}
 		}
 	}
+	text = utf8_to_latin1(text);
 	if (!text.empty())
 		keybuf_inject(text.c_str());
+}
+
+static bool base64_decode(const std::string &in, std::string *out)
+{
+	if (in.empty() || in.size() % 4)
+		return false;
+	const auto value = [](char c) {
+		if (c >= 'A' && c <= 'Z') return c - 'A';
+		if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+		if (c >= '0' && c <= '9') return c - '0' + 52;
+		return c == '+' ? 62 : c == '/' ? 63 : -1;
+	};
+	out->clear();
+	out->reserve(in.size() / 4 * 3);
+	for (size_t i = 0; i < in.size(); i += 4) {
+		int v[4];
+		int padding = 0;
+		for (int j = 0; j < 4; j++) {
+			const char c = in[i + j];
+			if (c == '=') {
+				// Padding only ends the last group.
+				if (i + 4 != in.size() || j < 2)
+					return false;
+				padding++;
+				v[j] = 0;
+			} else if (padding || (v[j] = value(c)) < 0) {
+				return false;
+			}
+		}
+		const uae_u32 n = ((uae_u32)v[0] << 18) | ((uae_u32)v[1] << 12) | ((uae_u32)v[2] << 6) | (uae_u32)v[3];
+		out->push_back((char)(n >> 16));
+		if (padding < 2)
+			out->push_back((char)(n >> 8));
+		if (!padding)
+			out->push_back((char)n);
+	}
+	return true;
+}
+
+clipboard_set_result clipboard_ipc_set_text(const std::string &base64, bool sharing_enabled)
+{
+	clipboard_content content;
+	content.type = clipboard_content::kind::text;
+	if (!base64_decode(base64, &content.text))
+		return clipboard_set_result::invalid_base64;
+	if (content.text.size() > CLIP_SIZE_LIMIT)
+		return clipboard_set_result::too_large;
+	std::lock_guard<std::mutex> lock(content_mutex);
+	if (!sharing_enabled || clip_disabled)
+		return clipboard_set_result::sharing_disabled;
+	if (!guest_task_ready)
+		return clipboard_set_result::not_ready;
+	// Same as the host clipboard reporting this text, with the main thread's
+	// answer to the startup snapshot no longer wanted: it would replace it.
+	host_content = std::move(content);
+	host_content_pending = !same_content(host_content, guest_clipboard);
+	host_content_initial = false;
+	host_snapshot_wanted = false;
+	snapshot_answer_due = false;
+	return clipboard_set_result::ok;
+}
+
+clipboard_guest_state clipboard_ipc_state(bool sharing_enabled)
+{
+	std::lock_guard<std::mutex> lock(content_mutex);
+	clipboard_guest_state state;
+	state.ready = sharing_enabled && guest_task_ready && !clip_disabled;
+	state.pending = state.ready && (host_content_pending || settle_frames > 0);
+	return state;
 }

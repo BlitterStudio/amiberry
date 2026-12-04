@@ -474,6 +474,99 @@ static void sharing_tests()
 	clipboard_reset();
 }
 
+static std::string base64(const std::string &in)
+{
+	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (size_t i = 0; i < in.size(); i += 3) {
+		const uae_u32 n = ((uae_u8)in[i] << 16) | (i + 1 < in.size() ? (uae_u8)in[i + 1] << 8 : 0)
+			| (i + 2 < in.size() ? (uae_u8)in[i + 2] : 0);
+		out += alphabet[n >> 18];
+		out += alphabet[(n >> 12) & 63];
+		out += i + 1 < in.size() ? alphabet[(n >> 6) & 63] : '=';
+		out += i + 2 < in.size() ? alphabet[n & 63] : '=';
+	}
+	return out;
+}
+
+static void paste_tests()
+{
+	// The keyboard gets ISO-8859-1.
+	const struct { const char *utf8; const char *latin1; const char *name; } cases[] = {
+		{ "caf\xc3\xa9 \xc3\xb1", "caf\xe9 \xf1", "accented letters become ISO-8859-1" },
+		{ "\xe2\x80\x9cq\xe2\x80\x9d \xe2\x80\x98r\xe2\x80\x99 a\xe2\x80\x93" "b\xe2\x80\xa6", "\"q\" 'r' a-b...", "typographic punctuation becomes ASCII" },
+		{ "a\xe2\x82\xac" "b\xf0\x9f\x98\x80" "c", "abc", "characters outside Latin-1 are left out" },
+		{ "a\xff" "b\xc3" "x\xc3", "abx", "invalid UTF-8 is left out" },
+		{ "a\xc2\xa0" "b", "a b", "no-break space is a space" },
+	};
+	for (const auto &c : cases) {
+		clipboard_content host_text;
+		host_text.type = clipboard_content::kind::text;
+		host_text.text = c.utf8;
+		clipboard_set_host_content(std::move(host_text));
+		injected.clear();
+		target_paste_to_keyboard();
+		check(injected == c.latin1, c.name);
+	}
+}
+
+static void ipc_tests()
+{
+	paste_tests();
+	clipboard_reset();
+	const std::string text = "CD DH1:A-meow-gadoku \"x/y\" caf\xc3\xa9\n";
+	check(clipboard_ipc_set_text(base64(text), true) == clipboard_set_result::not_ready, "set before the guest clipboard task starts");
+	check(!clipboard_ipc_state(true).ready && !clipboard_ipc_state(true).pending, "not ready before the guest clipboard task starts");
+
+	trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+	trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+	amiga_clipboard_task_start(NULL, CLIP_DATA);
+	amiga_clipboard_init(NULL);
+	check(clipboard_ipc_state(true).ready && !clipboard_ipc_state(true).pending, "ready once the guest clipboard task runs");
+	check(!clipboard_ipc_state(false).ready, "not ready with clipboard sharing off");
+	check(clipboard_ipc_set_text(base64(text), false) == clipboard_set_result::sharing_disabled, "set with clipboard sharing off");
+	clipboard_disable(true);
+	check(clipboard_ipc_set_text(base64(text), true) == clipboard_set_result::sharing_disabled && !clipboard_ipc_state(true).ready,
+		"set after the guest turned sharing off");
+	clipboard_disable(false);
+
+	for (const char *bad : { "", "abc", "ab=c", "a===", "====", "ab==cd==", "ab!d", "YWJj YQ==" })
+		check(clipboard_ipc_set_text(bad, true) == clipboard_set_result::invalid_base64, bad);
+	check(clipboard_ipc_set_text(base64(std::string(CLIP_SIZE_LIMIT + 1, 'x')), true) == clipboard_set_result::too_large, "text over the size limit");
+	check(!clipboard_ipc_state(true).pending, "refused text is not pending");
+
+	// The startup snapshot of the host clipboard no longer replaces it.
+	check(clipboard_ipc_set_text(base64(text), true) == clipboard_set_result::ok, "set text");
+	check(!clipboard_host_snapshot_wanted(), "set text answers the startup snapshot");
+	check(clipboard_ipc_state(true).pending, "text is pending until the guest has it");
+	std::vector<uae_u8> got = guest_receive();
+	std::string received;
+	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &received, false) && received == text, "text reaches the guest");
+	// The guest's clipboard task still has to write it to clipboard.device.
+	check(clipboard_ipc_state(true).pending, "pending just after the guest fetched the data");
+	for (int i = 0; i < 24; i++)
+		clipboard_vsync();
+	check(clipboard_ipc_state(true).pending, "pending for a few frames after the transfer");
+	clipboard_vsync();
+	check(clipboard_ipc_state(true).ready && !clipboard_ipc_state(true).pending, "delivered");
+	injected.clear();
+	target_paste_to_keyboard();
+	check(injected == "CD DH1:A-meow-gadoku \"x/y\" caf\xe9\n", "paste-to-keyboard types the text that was set");
+
+	// The same text again is not sent twice; a different one is.
+	check(clipboard_ipc_set_text(base64(text), true) == clipboard_set_result::ok && !clipboard_ipc_state(true).pending,
+		"text the guest already has is not pending");
+	check(guest_receive().empty(), "text the guest already has is not sent again");
+	check(clipboard_ipc_set_text(base64("other"), true) == clipboard_set_result::ok && clipboard_ipc_state(true).pending, "other text is pending");
+	got = guest_receive();
+	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &received, false) && received == "other", "other text reaches the guest");
+
+	// A reboot ends it: the guest clipboard task is gone.
+	clipboard_reset();
+	check(!clipboard_ipc_state(true).ready && !clipboard_ipc_state(true).pending, "not ready after a reset");
+	check(clipboard_ipc_set_text(base64(text), true) == clipboard_set_result::not_ready, "set after a reset");
+}
+
 int main()
 {
 	text_tests();
@@ -481,6 +574,7 @@ int main()
 	bmp_tests();
 	transfer_tests();
 	sharing_tests();
+	ipc_tests();
 	if (!failures)
 		puts("Clipboard codec and sharing tests passed");
 	return failures ? 1 : 0;
