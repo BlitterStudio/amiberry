@@ -276,6 +276,9 @@ def print_help():
   DEBUG_STEP_OVER           - Step over (skip subroutine calls)
   DEBUG_CONTINUE            - Continue execution until next breakpoint
   MONITOR <text>            - Run a GDB monitor command (see docs/gdb-debugging.md)
+  GDB_SERVER_STATUS         - GDB server state: enabled, port, listening, connected
+  GDB_SERVER_ENABLE [port]  - Turn the GDB server on, optionally on another port
+  GDB_SERVER_DISABLE        - Turn the GDB server off and drop its client
   GET_CPU_REGS              - Get all CPU register values
   GET_CUSTOM_REGS           - Get Amiga custom chip register values
   DISASSEMBLE <addr> [n]    - Disassemble n instructions at address

@@ -17,6 +17,7 @@ void gdb_server_restore_complete(bool);
 void gdb_server_monitor_complete(bool);
 bool gdb_server_connected();
 bool gdb_server_listening();
+bool gdb_server_listen_failed();
 bool gdb_server_halted();
 bool gdb_server_stop(const char* reason);
 // CPU debugger hooks, implemented by the remote target.
@@ -43,6 +44,7 @@ static inline void gdb_server_restore_complete(bool) {}
 static inline void gdb_server_monitor_complete(bool) {}
 static inline bool gdb_server_connected() { return false; }
 static inline bool gdb_server_listening() { return false; }
+static inline bool gdb_server_listen_failed() { return false; }
 static inline bool gdb_server_halted() { return false; }
 static inline bool gdb_server_stop(const char*) { return false; }
 static inline bool gdb_target_check_stop(uaecptr, char*, size_t) { return false; }

@@ -9505,6 +9505,9 @@ void default_prefs (struct uae_prefs *p, bool reset, int type)
 	p->start_gui = true;
 	p->start_debugger = false;
 	p->got_fs2_hdf2 = 0;
+#ifdef GDBSERVER
+	p->gdb_port = 2345;
+#endif
 
 	p->all_lines = nullptr;
 	/* Note to porters: please don't change any of these options! UAE is supposed

@@ -3064,6 +3064,66 @@ static std::string HandleMonitor(const std::vector<std::string>& args)
 		debugger_breakpoints_changed();
 	return make_response(true, monitor_result_fields(result));
 }
+
+static std::string HandleGdbServerStatus(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GDB_SERVER_STATUS" << std::endl;
+	}
+	const bool enabled = (currprefs.debugging_features & DEBUG_FEATURE_GDBSERVER) != 0;
+	std::vector<std::string> fields;
+	fields.push_back(std::string("enabled=") + (enabled ? "1" : "0"));
+	fields.push_back("port=" + std::to_string(currprefs.gdb_port));
+	fields.push_back(std::string("listening=") + (gdb_server_listening() ? "1" : "0"));
+	fields.push_back(std::string("connected=") + (gdb_server_connected() ? "1" : "0"));
+	if (enabled && gdb_server_listen_failed())
+		fields.push_back("error=cannot listen on 127.0.0.1:" + std::to_string(currprefs.gdb_port));
+	return make_response(true, fields);
+}
+
+// The same preference the Miscellaneous panel edits. gdb_server_poll() opens,
+// moves or closes the listener from currprefs on its next call. currprefs is
+// set as well because check_prefs_changed_gfx() copies it only once per
+// frame, and no frame runs while a GDB client holds the CPU stopped.
+static void set_gdb_server_prefs(bool enabled, int port)
+{
+	if (enabled)
+		changed_prefs.debugging_features |= DEBUG_FEATURE_GDBSERVER;
+	else
+		changed_prefs.debugging_features &= ~DEBUG_FEATURE_GDBSERVER;
+	changed_prefs.gdb_port = port;
+	currprefs.debugging_features = changed_prefs.debugging_features;
+	currprefs.gdb_port = changed_prefs.gdb_port;
+}
+
+static std::string HandleGdbServerEnable(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GDB_SERVER_ENABLE" << std::endl;
+	}
+	int port = changed_prefs.gdb_port;
+	if (args.size() > 1)
+		return make_response(false, {"Usage: GDB_SERVER_ENABLE [port] (port 1-65535)"});
+	if (!args.empty()) {
+		const std::string& text = args[0];
+		if (text.empty() || text.size() > 5 || text.find_first_not_of("0123456789") != std::string::npos)
+			return make_response(false, {"Usage: GDB_SERVER_ENABLE [port] (port 1-65535)"});
+		port = std::stoi(text);
+	}
+	if (port < 1 || port > 65535)
+		return make_response(false, {"Usage: GDB_SERVER_ENABLE [port] (port 1-65535)"});
+	set_gdb_server_prefs(true, port);
+	return make_response(true);
+}
+
+static std::string HandleGdbServerDisable(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GDB_SERVER_DISABLE" << std::endl;
+	}
+	set_gdb_server_prefs(false, changed_prefs.gdb_port);
+	return make_response(true);
+}
 #endif
 #endif
 
@@ -3563,6 +3623,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("DEBUG_STEP [count], DEBUG_STEP_OVER, DEBUG_CONTINUE");
 #ifdef GDBSERVER
 	commands.emplace_back("MONITOR <text> - GDB monitor command; lines returned as fields");
+	commands.emplace_back("GDB_SERVER_STATUS, GDB_SERVER_ENABLE [port], GDB_SERVER_DISABLE - GDB remote server control");
 #endif
 	commands.emplace_back("GET_CPU_REGS, GET_CUSTOM_REGS");
 	commands.emplace_back("DISASSEMBLE <addr> [count] - disassemble instructions");
@@ -4411,6 +4472,9 @@ static void InitHandlers()
 	command_handlers[CMD_DEBUG_CONTINUE] = HandleDebugContinue;
 #ifdef GDBSERVER
 	command_handlers[CMD_MONITOR] = HandleMonitor;
+	command_handlers[CMD_GDB_SERVER_STATUS] = HandleGdbServerStatus;
+	command_handlers[CMD_GDB_SERVER_ENABLE] = HandleGdbServerEnable;
+	command_handlers[CMD_GDB_SERVER_DISABLE] = HandleGdbServerDisable;
 #endif
 	command_handlers[CMD_GET_CPU_REGS] = HandleGetCPURegs;
 	command_handlers[CMD_GET_CUSTOM_REGS] = HandleGetCustomRegs;
