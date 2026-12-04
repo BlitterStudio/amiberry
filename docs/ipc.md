@@ -558,6 +558,47 @@ followed by `guest-output clear`, `watch clear-events`, and `input release`.
 The last captured exception (`exception`) does not block GDB; it is dropped
 when that GDB client detaches.
 
+## GDB server control
+
+The GDB remote server (`docs/gdb-debugging.md`) can be switched on and off
+without the settings window. The three commands exist only in builds that
+include the GDB server; other builds answer them with the unknown-command error.
+
+`GDB_SERVER_STATUS` replies `OK` with the fields `enabled=0|1`, `port=<n>`,
+`listening=0|1` and `connected=0|1`. `enabled` and `port` are the preference
+in use, `listening` says whether the listener socket is open, and `connected`
+whether a GDB client is attached. The last two follow the preference on the
+next poll of the server, so right after a change they can still show the old
+state. When the server is enabled but could not open its port, for example
+because another program holds it, the reply also has
+`error=cannot listen on 127.0.0.1:<port>`. The server does not retry a failed
+port: free it, then turn the server off, wait a frame, and send
+`GDB_SERVER_ENABLE` again, or change the port.
+
+`GDB_SERVER_ENABLE [port]` turns the server on. `port` is 1 to 65535 and
+defaults to the port already set (2345 unless a configuration changed it).
+Anything else is an `ERROR` with a usage message. `OK` means the preference was
+changed, not that the port is open: the listener opens on the next poll of the
+server, so poll `GDB_SERVER_STATUS` until `listening=1` (or `error=` appears).
+Sending it while the server runs on another port moves the listener and drops
+a connected client. While the server is on, the CPU runs on the main thread;
+turning it on at run time restarts the CPU loop that way before it listens.
+
+`GDB_SERVER_DISABLE` turns the server off. A connected client is
+disconnected and the emulation resumes, as when the **GDB server** checkbox is
+unticked.
+
+These commands set the same run-time preference as the checkbox and the
+**Port** field in the Miscellaneous panel (`debugging_features` and
+`gdb_port`). The change is kept only if the configuration is saved. Neither
+command opens a socket from the IPC handler: the server opens and closes its
+sockets itself, from its own poll in the emulation loop.
+
+Dropping a client with `GDB_SERVER_DISABLE` clears the shared monitor object,
+exactly like a detach, so `MONITOR` state changes work again afterwards and a
+later `GDB_SERVER_ENABLE` accepts a new client. While a client is connected,
+`MONITOR` keeps its ownership rules (see above).
+
 ## Validation status
 
 The geometry mapping and controller primitives have automated coverage in

@@ -159,6 +159,12 @@ def main():
         control = Connection(emu.endpoint, 30)
         check("emulation is running", control.request("GET_FPS").startswith("OK\t"))
 
+        # A fresh session starts with the GDB server off and its default port
+        # (default_prefs() once left gdb_port at 0).
+        gdb_status = control.request("GDB_SERVER_STATUS")
+        check("GDB server is off on the default port",
+              gdb_status == "OK\tenabled=0\tport=2345\tlistening=0\tconnected=0", gdb_status)
+
         # A posted action takes effect on the running emulator (executed on
         # the emulation thread between frames).
         check("PAUSE applies",
