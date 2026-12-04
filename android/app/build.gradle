@@ -54,25 +54,15 @@ def readCmakeVersionInfo = {
     ]
 }
 
-def computeAndroidVersionCode = { info, epochMinute ->
-    // Formula: major * 100,000,000 + minor * 1_000_000 + patch * 10_000 + (daysSinceEpoch * 1440) + minuteOfDay
-    // This ensures version code always increases even with multiple builds per day and across days,
-    // while keeping the major.minor.patch version visible in the leading digits.
-    // Max value check for 20.0.0 in 10 years: 2,000,000,000 + 5,256,000 = 2.005B (under 2.147B limit).
-    
-    def calendar = java.util.Calendar.getInstance()
-    calendar.setTimeInMillis(epochMinute * 60_000L)
-    def minuteOfDay = calendar.get(java.util.Calendar.HOUR_OF_DAY) * 60 + calendar.get(java.util.Calendar.MINUTE)
-    
-    // Epoch: 2024-01-01
-    def epochCalendar = java.util.Calendar.getInstance()
-    epochCalendar.set(2024, 0, 1, 0, 0, 0)
-    epochCalendar.set(java.util.Calendar.MILLISECOND, 0)
-    def diffMillis = calendar.timeInMillis - epochCalendar.timeInMillis
-    def daysSinceEpoch = (int) (diffMillis / (1000 * 60 * 60 * 24))
-    
-    return info.major * 100_000_000 + info.minor * 1_000_000 + info.patch * 10_000 + (daysSinceEpoch * 1440) + minuteOfDay
-}
+// Version code: a fixed base plus the minutes since 2024-01-01 UTC. Every build gets a higher
+// code than the one before, several a day included, and codes grow by about 525,600 a year,
+// which leaves room for more than 2,000 years below Google Play's limit. The base lies above
+// every code the earlier major/minor/patch formula produced (8.6.0 builds came out near
+// 807.6 million), because Play refuses a code lower than one already uploaded.
+// packaging/apple/store-package.sh uses the same numbers for App Store build numbers.
+def versionCodeBase = 810_000_000L
+def versionCodeEpochMinute = 28_401_120L // 2024-01-01T00:00:00Z
+def playMaxVersionCode = 2_100_000_000L
 
 def formatAndroidVersionName = { info ->
     def base = "${info.major}.${info.minor}.${info.patch}"
@@ -81,18 +71,20 @@ def formatAndroidVersionName = { info ->
 
 def cmakeVersionInfo = readCmakeVersionInfo()
 def androidVersionCodeEpochMinute = providers.of(AndroidVersionCodeEpochMinuteSource) {}.get()
-def computedVersionCode = computeAndroidVersionCode(cmakeVersionInfo, androidVersionCodeEpochMinute)
 def computedVersionName = formatAndroidVersionName(cmakeVersionInfo)
 def versionCodeOverride = providers.gradleProperty("ANDROID_VERSION_CODE").orNull
-def androidVersionCode = computedVersionCode
+def androidVersionCode = versionCodeBase + androidVersionCodeEpochMinute - versionCodeEpochMinute
 if (versionCodeOverride != null) {
-    if (!(versionCodeOverride ==~ /\d+/)) {
+    if (!(versionCodeOverride ==~ /\d{1,10}/)) {
         throw new GradleException("ANDROID_VERSION_CODE must be a positive integer, found '${versionCodeOverride}'")
     }
-    androidVersionCode = versionCodeOverride.toInteger()
+    androidVersionCode = versionCodeOverride.toLong()
     if (androidVersionCode <= 0) {
         throw new GradleException("ANDROID_VERSION_CODE must be > 0")
     }
+}
+if (androidVersionCode > playMaxVersionCode) {
+    throw new GradleException("Version code ${androidVersionCode} is above Google Play's limit of ${playMaxVersionCode}")
 }
 
 // Load keystore credentials from keystore.properties (git-ignored)
@@ -118,7 +110,7 @@ android {
         applicationId = "com.blitterstudio.amiberry"
         minSdk = 29
         targetSdk = 36
-        versionCode = androidVersionCode
+        versionCode = Math.toIntExact(androidVersionCode)
         versionName = computedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
