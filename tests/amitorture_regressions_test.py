@@ -139,10 +139,11 @@ bool denise_hdiw = true, bpl1dat_trigger = true;
 uae_u32 bordercolor, fullblack, last_bpl_pix, clxdat, bplcoltable[256];
 uae_u8 loaded_pix, loaded_pixs[4];
 struct { uae_u32 acolors[256]; } denise_colors;
-uae_u32 dtbuf[2][4], dtgbuf[2][4], output1[8], output2[8];
+uae_u32 dtbuf[2][4], output1[8], output2[8];
+uae_u8 dtgbuf[2][4];
 uae_u32 *buf1 = output1, *buf2 = output2, *denise_pixtotal_max_buf_1x = output1 + 8;
 uae_u8 *gbuf;
-int lol, samples, sprite_samples, shifts;
+int lol, samples, sprite_samples, collision_samples, shifts;
 void do_hbstrt(int) {} void do_hbstop(int) {}
 void do_aga_unaligned0() {} void do_aga_unaligned1(int) {}
 void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
@@ -157,9 +158,14 @@ uae_u32 decode_pixel_aga(uae_u8 p) { return p; }
 uae_u32 denise_render_sprites_aga(int add) {
     assert(add == 1); sprite_samples++; return 0x10001;
 }
-uae_u8 denise_render_sprites2(uae_u8 p, uae_u32) { return p; }
+void denise_collide_sprites(uae_u8 p, uae_u32 sv) {
+    assert(p == 1 + collision_samples++);
+    assert(sv == 0x10001);
+}
+uae_u8 denise_sprite_colour(uae_u8 p, uae_u32) { return p; }
 uae_u32 filter_pixel(uae_u32 p, uae_u32) { return p; }
 """ + function(text, "static bool aga_subpixel_collisions(") +
+                function(text, "static uae_u8 denise_render_sprites_aga(") +
                 function(text, "static void lts_unaligned_aga(int cnt,") + r"""
 int main() {
     for (hresolution = 0; hresolution <= 2; ++hresolution)
@@ -168,13 +174,20 @@ int main() {
             hresolution_add = 1 << hresolution;
             denise_res_size = 1 << denise_res;
             bplshiftcnt[0] = bplshiftcnt[1] = 0;
-            samples = sprite_samples = shifts = internal_pixel_cnt = 0;
+            samples = sprite_samples = collision_samples = shifts = internal_pixel_cnt = 0;
+            for (int i = 0; i < 4; ++i) {
+                loaded_pixs[i] = i + 1;
+                denise_colors.acolors[i + 1] = 0x101 + i;
+            }
             buf1 = output1; buf2 = output2;
             lts_unaligned_aga(20, 21, 0);
             assert(samples == 4 && sprite_samples == 4);
+            assert(collision_samples == 4);
             assert(shifts == (1 << denise_res));
             assert(internal_pixel_cnt == 4);
             assert(buf1 - output1 == (1 << hresolution));
+            for (int i = 0; i < hresolution_add; ++i)
+                assert(output1[i] == 0x101u + (i << hresolution_inv));
         }
     currprefs.collision_level = 0;
     hresolution = 0;
@@ -191,25 +204,42 @@ int main() {
 }
 """)
 
-    def test_ecs_shres_only_serializes_available_sprite_channels(self):
+    def test_ecs_shres_sprites_4_to_7_feed_collisions_but_not_colour(self):
+        text = source("src/drawing.cpp")
         run_cpp(r"""
-constexpr int MAX_SPRITES = 8;
-struct denise_spr { int num, pix, shift; uae_u32 dataas, databs; } dspr[MAX_SPRITES];
+constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2;
+struct denise_spr {
+    int num, pix, shift, armeds;
+    uae_u16 dataas, databs;
+    bool attached;
+} dspr[MAX_SPRITES];
+denise_spr *dprspts[MAX_SPRITES + 1];
+int denise_spr_nr_armed, denise_spr_nr_armeds, sprite_lts_selected;
 int denise_spr_shiftsize = 4;
-uae_u32 disarmed;
-void spr_disarms(uae_u32 mask) { disarmed |= mask; }
-""" + function(source("src/drawing.cpp"), "static uae_u32 denise_render_sprites_ecs_shres(") + r"""
+bool denise_ecsshres = true, bpldualpfpri;
+int dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256], sprite_offs[256];
+uae_u32 plf_sprite_mask, debug_sprite_mask = 0xffff;
+void select_lts() {}
+""" + function(text, "static void spr_arms(") +
+                function(text, "static void spr_disarms(") +
+                function(text, "static uae_u32 denise_render_sprites_ecs_shres(") +
+                function(text, "static uae_u8 denise_sprite_colour_ecsshres(") + r"""
 int main() {
+    for (int i = 0; i < 256; ++i)
+        sprite_offs[i] = (i & 15) ? 0 : 2;
     for (int channel = 0; channel < MAX_SPRITES; ++channel) {
-        for (int i = 0; i < MAX_SPRITES; ++i)
-            dspr[i] = {i, i == channel ? 1 : 0, 4, 0, 0};
-        disarmed = 0;
-        uae_u32 expected = channel < 4 ?
-            (1u << (channel * 2)) | (1u << (16 + channel)) : 0;
-        assert(denise_render_sprites_ecs_shres() == expected);
-        assert(disarmed == 0);
-        assert(denise_render_sprites_ecs_shres() == expected);
-        assert(disarmed == 0);
+        dspr[channel] = {channel, 0, 0, 0, 0x8000, 0, false};
+        spr_arms(&dspr[channel], 1);
+        assert(denise_render_sprites_ecs_shres() == 0); // Load the first pixel.
+        const uae_u32 expected = (1u << (channel * 2)) | (1u << (16 + channel));
+        const int samples = channel < 4 ? 2 : 4;
+        for (int i = 0; i < samples; ++i) {
+            const uae_u32 raw = denise_render_sprites_ecs_shres();
+            assert(raw == expected);
+            bool attached = false;
+            assert((denise_sprite_colour_ecsshres(0, raw, &attached) != 0) == (channel < 4));
+        }
+        assert(denise_spr_nr_armeds == 0);
         assert(denise_render_sprites_ecs_shres() == 0);
     }
 }

@@ -2125,8 +2125,9 @@ static int grex_get_index(uaecptr addr, bool w, uae_u32 *vp)
 	int slot = -1;
 	struct pci_bridge *pcib = get_pci_bridge(addr);
 
-	if ((addr & 0xfffc1000) == 0xfffc0000) {
-		int v = (addr & 0x3f000) >> 13;
+	if ((addr & 0xfffe0000) == 0xfffc0000) {
+		// External slot n (1-5) uses IDSEL A(11+n); ignore address parity in A11.
+		int v = (addr & 0x1f000) >> 12;
 		if (!v) {
 			// CyberVision/BlizzardVision
 			slot = ((addr >> 8) & 7) << 8;
