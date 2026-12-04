@@ -149,6 +149,15 @@ static std::string latin1_to_utf8(const std::string &latin1)
 	return out;
 }
 
+// A guest copy or SET_CLIPBOARD text arrived: the startup snapshot of the host
+// clipboard, if it is still requested or being read, is older than it.
+static void snapshot_obsolete()
+{
+	host_snapshot_wanted = false;
+	if (snapshot_answer_due)
+		snapshot_stale = true;
+}
+
 // What the host clipboard holds (host_content) and what is on its way to or
 // from the guest are ordered by arrival, the newest wins:
 // - a copy in the guest replaces host_content and cancels host content still
@@ -156,8 +165,13 @@ static std::string latin1_to_utf8(const std::string &latin1)
 // - the host clipboard changing, or the startup snapshot of it, replaces
 //   host_content and a guest copy that has not been written to the host
 //   clipboard yet: writing that older copy would overwrite the newer content
-//   (clipboard_set_host_content). A snapshot that was read while a guest copy
-//   or SET_CLIPBOARD text arrived is older than it and is dropped;
+//   (clipboard_set_host_content);
+// - the startup snapshot is a read of the host clipboard, requested when the
+//   guest's clipboard task starts. Any guest copy or SET_CLIPBOARD text that
+//   arrives before the answer makes it obsolete, whether the read has started
+//   or not: a request not taken yet is cancelled, one in progress is dropped
+//   when it answers (snapshot_obsolete). Only a new clipboard task requests
+//   one again (amiga_clipboard_init);
 // - text from SET_CLIPBOARD replaces host_content and is offered to the guest,
 //   but it never touches the host clipboard, so a guest copy still waiting is
 //   written there and does not cancel the text (clipboard_ipc_set_text).
@@ -210,8 +224,7 @@ static void queue_for_host(clipboard_content &&content)
 	// not the main thread has written it to the host clipboard yet.
 	guest_clipboard = content;
 	host_content = content;
-	if (snapshot_answer_due)
-		snapshot_stale = true;
+	snapshot_obsolete();
 	host_content_pending = false;
 	guest_content = std::move(content);
 	guest_content_pending = true;
@@ -462,15 +475,11 @@ clipboard_set_result clipboard_ipc_set_text(const std::string &base64, bool shar
 		return clipboard_set_result::sharing_disabled;
 	if (!guest_task_ready)
 		return clipboard_set_result::not_ready;
-	// Same as the host clipboard reporting this text. A startup snapshot of
-	// the host clipboard that is not read yet is no longer wanted, and one
-	// being read is older than this text.
+	// Same as the host clipboard reporting this text.
 	host_content = std::move(content);
 	host_content_pending = !same_content(host_content, guest_clipboard);
 	host_content_initial = false;
-	host_snapshot_wanted = false;
-	if (snapshot_answer_due)
-		snapshot_stale = true;
+	snapshot_obsolete();
 	return clipboard_set_result::ok;
 }
 

@@ -602,6 +602,34 @@ static void ordering_tests()
 	check(clipboard_ipc_set_text(base64("ipc text during the snapshot"), true) == clipboard_set_result::ok, "set during the snapshot");
 	clipboard_set_host_content(text_content("snapshot"));
 	check(guest_text(guest_receive()) == "ipc text during the snapshot", "a snapshot older than SET_CLIPBOARD text does not replace it");
+
+	// The same when the main thread has not started the snapshot read yet:
+	// the request is cancelled, and the host side, which answers a request
+	// with the host clipboard as it flushes, never reads the old content.
+	for (int source = 0; source < 2; source++) {
+		clipboard_reset();
+		trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+		trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+		amiga_clipboard_task_start(NULL, CLIP_DATA);
+		amiga_clipboard_init(NULL);
+		if (source == 0) {
+			guest_copy(clipboard_encode_text("guest copy before the snapshot read"));
+		} else {
+			check(clipboard_ipc_set_text(base64("ipc text before the snapshot read"), true) == clipboard_set_result::ok, "set before the snapshot read");
+		}
+		const std::string newer = source == 0 ? "guest copy before the snapshot read" : "ipc text before the snapshot read";
+		// clipboard_host_flush(): read the host clipboard if asked to.
+		if (clipboard_host_snapshot_wanted())
+			clipboard_set_host_content(text_content("old host clipboard"));
+		check(source == 0 ? clipboard_take_guest_content(&taken) && taken.text == newer : true, "the guest copy reaches the host");
+		injected.clear();
+		target_paste_to_keyboard();
+		check(injected == newer, "the old host clipboard does not replace newer content");
+		if (source == 1)
+			check(guest_text(guest_receive()) == newer, "SET_CLIPBOARD text is offered, not the old host clipboard");
+		else
+			check(guest_receive().empty(), "the old host clipboard is not offered after a guest copy");
+	}
 	clipboard_reset();
 }
 
