@@ -396,6 +396,7 @@ SOURCES_CORE := $(AMIBERRY_DIR)/src/a2065.cpp \
                $(AMIBERRY_DIR)/src/inputrecord.cpp \
                $(AMIBERRY_DIR)/src/isofs.cpp \
                $(AMIBERRY_DIR)/src/keybuf.cpp \
+               $(AMIBERRY_DIR)/src/keymap_typing.cpp \
                $(AMIBERRY_DIR)/src/luascript.cpp \
                $(AMIBERRY_DIR)/src/main.cpp \
                $(AMIBERRY_DIR)/src/memory.cpp \

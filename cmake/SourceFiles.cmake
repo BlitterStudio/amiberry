@@ -84,6 +84,7 @@ set(SOURCE_FILES
         src/inputrecord.cpp
         src/isofs.cpp
         src/keybuf.cpp
+        src/keymap_typing.cpp
         src/luascript.cpp
         src/main.cpp
         src/memory.cpp
