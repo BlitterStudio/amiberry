@@ -510,6 +510,101 @@ static void paste_tests()
 	}
 }
 
+static std::string guest_text(const std::vector<uae_u8> &iff)
+{
+	std::string text;
+	return clipboard_decode_text(iff.data(), (uae_u32)iff.size(), &text, false) ? text : "(none)";
+}
+
+static void ordering_setup()
+{
+	clipboard_reset();
+	trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+	trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+	amiga_clipboard_task_start(NULL, CLIP_DATA);
+	amiga_clipboard_init(NULL);
+	clipboard_host_snapshot_wanted();
+	clipboard_set_host_content(clipboard_content());
+}
+
+static clipboard_content text_content(const char *text)
+{
+	clipboard_content content;
+	content.type = clipboard_content::kind::text;
+	content.text = text;
+	return content;
+}
+
+// Whatever arrived last is what the host clipboard holds and what the guest is
+// offered; a guest copy that is flushed later must not replace or cancel it.
+static void ordering_tests()
+{
+	clipboard_content taken;
+
+	// SET_CLIPBOARD after a guest copy that has not been flushed yet: the
+	// text is still offered and typed, and the guest's copy still reaches
+	// the host clipboard, which SET_CLIPBOARD leaves alone.
+	ordering_setup();
+	guest_copy(clipboard_encode_text("older guest copy"));
+	check(clipboard_ipc_set_text(base64("newer ipc text"), true) == clipboard_set_result::ok, "set after a guest copy");
+	check(clipboard_take_guest_content(&taken) && taken.text == "older guest copy", "the guest copy still goes to the host clipboard");
+	check(clipboard_ipc_state(true).pending, "flushing the guest copy does not cancel the pending text");
+	injected.clear();
+	target_paste_to_keyboard();
+	check(injected == "newer ipc text", "paste-to-keyboard types the newer text");
+	check(guest_text(guest_receive()) == "newer ipc text", "the newer text is offered to the guest");
+
+	// A change of the host clipboard after a guest copy replaces it: writing
+	// the older copy would overwrite the newer host content.
+	ordering_setup();
+	guest_copy(clipboard_encode_text("older guest copy"));
+	clipboard_set_host_content(text_content("newer host text"));
+	check(!clipboard_take_guest_content(&taken), "an older guest copy is not written over newer host content");
+	check(guest_text(guest_receive()) == "newer host text", "the newer host text is offered to the guest");
+
+	// A guest copy after host content that was not offered yet cancels it,
+	// and is what paste-to-keyboard types before the host clipboard has it.
+	ordering_setup();
+	clipboard_set_host_content(text_content("older host text"));
+	guest_copy(clipboard_encode_text("newer guest copy"));
+	injected.clear();
+	target_paste_to_keyboard();
+	check(injected == "newer guest copy", "paste-to-keyboard types the guest copy before it is flushed");
+	check(guest_receive().empty(), "older host text is not offered after a newer guest copy");
+	check(clipboard_take_guest_content(&taken) && taken.text == "newer guest copy", "the newer guest copy reaches the host clipboard");
+
+	// SET_CLIPBOARD before a guest copy: the guest copy wins and cancels it.
+	ordering_setup();
+	check(clipboard_ipc_set_text(base64("older ipc text"), true) == clipboard_set_result::ok, "set text");
+	guest_copy(clipboard_encode_text("newer guest copy"));
+	check(!clipboard_ipc_state(true).pending, "a newer guest copy cancels the pending text");
+	check(guest_receive().empty(), "the cancelled text is not offered");
+
+	// The startup snapshot of the host clipboard is older than a guest copy
+	// or SET_CLIPBOARD text that arrives while it is being read.
+	clipboard_reset();
+	trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+	trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+	amiga_clipboard_task_start(NULL, CLIP_DATA);
+	amiga_clipboard_init(NULL);
+	check(clipboard_host_snapshot_wanted(), "snapshot wanted");
+	guest_copy(clipboard_encode_text("guest copy during the snapshot"));
+	clipboard_set_host_content(text_content("snapshot"));
+	check(guest_receive().empty(), "a snapshot older than a guest copy is not offered");
+	check(clipboard_take_guest_content(&taken) && taken.text == "guest copy during the snapshot", "the guest copy survives the snapshot");
+
+	clipboard_reset();
+	trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+	trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+	amiga_clipboard_task_start(NULL, CLIP_DATA);
+	amiga_clipboard_init(NULL);
+	check(clipboard_host_snapshot_wanted(), "snapshot wanted again");
+	check(clipboard_ipc_set_text(base64("ipc text during the snapshot"), true) == clipboard_set_result::ok, "set during the snapshot");
+	clipboard_set_host_content(text_content("snapshot"));
+	check(guest_text(guest_receive()) == "ipc text during the snapshot", "a snapshot older than SET_CLIPBOARD text does not replace it");
+	clipboard_reset();
+}
+
 // The host's text is UTF-8, the guest's ISO-8859-1.
 static void charset_tests()
 {
@@ -632,6 +727,7 @@ int main()
 	transfer_tests();
 	sharing_tests();
 	charset_tests();
+	ordering_tests();
 	ipc_tests();
 	if (!failures)
 		puts("Clipboard codec and sharing tests passed");
