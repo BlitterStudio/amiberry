@@ -63,6 +63,89 @@ static bool same_content(const clipboard_content &a, const clipboard_content &b)
 	return true;
 }
 
+// UTF-8 to ISO-8859-1, the Amiga's character set. Typographic punctuation
+// becomes its ASCII look-alike. Other characters outside Latin-1 and invalid
+// UTF-8 bytes become `unmappable`, or are left out when that is 0.
+static std::string utf8_to_latin1(const std::string &utf8, char unmappable)
+{
+	std::string out;
+	out.reserve(utf8.size());
+	const auto skipped = [&]() {
+		if (unmappable)
+			out.push_back(unmappable);
+	};
+	for (size_t i = 0; i < utf8.size();) {
+		const uae_u8 c = utf8[i];
+		uae_u32 cp = c;
+		size_t length = 1;
+		if (c >= 0xf8 || (c >= 0x80 && c < 0xc0)) {
+			skipped();
+			i++;
+			continue;
+		} else if (c >= 0xf0) {
+			cp = c & 0x07; length = 4;
+		} else if (c >= 0xe0) {
+			cp = c & 0x0f; length = 3;
+		} else if (c >= 0xc0) {
+			cp = c & 0x1f; length = 2;
+		}
+		bool valid = i + length <= utf8.size();
+		for (size_t j = 1; valid && j < length; j++) {
+			const uae_u8 next = utf8[i + j];
+			valid = (next & 0xc0) == 0x80;
+			cp = (cp << 6) | (next & 0x3f);
+		}
+		if (!valid) {
+			skipped();
+			i++;
+			continue;
+		}
+		i += length;
+		switch (cp) {
+		case 0x2018: case 0x2019: case 0x201a:
+			out.push_back('\'');
+			break;
+		case 0x201c: case 0x201d: case 0x201e:
+			out.push_back('"');
+			break;
+		case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014:
+			out.push_back('-');
+			break;
+		case 0x2026:
+			out += "...";
+			break;
+		case 0xa0:
+			out.push_back(' ');
+			break;
+		case 0:
+			break;
+		default:
+			if (cp < 0x100)
+				out.push_back((char)cp);
+			else
+				skipped();
+			break;
+		}
+	}
+	return out;
+}
+
+static std::string latin1_to_utf8(const std::string &latin1)
+{
+	std::string out;
+	out.reserve(latin1.size());
+	for (const char c : latin1) {
+		const uae_u8 b = c;
+		if (b < 0x80) {
+			out.push_back(c);
+		} else {
+			out.push_back((char)(0xc0 | (b >> 6)));
+			out.push_back((char)(0x80 | (b & 0x3f)));
+		}
+	}
+	return out;
+}
+
 void clipboard_set_host_content(clipboard_content &&content)
 {
 	std::lock_guard<std::mutex> lock(content_mutex);
@@ -125,6 +208,7 @@ static void from_iff(TrapContext *ctx, uaecptr data, uae_u32 len)
 		// SDL converts line endings for the host, so the text stays LF.
 		if (!clipboard_decode_text(buffer.data(), len, &content.text, false))
 			return;
+		content.text = latin1_to_utf8(content.text);
 		content.type = clipboard_content::kind::text;
 	} else if (!memcmp(buffer.data() + 8, "ILBM", 4)) {
 		// Keep HAM8's low colour bits and accept RGB images with fewer than
@@ -165,7 +249,10 @@ static void offer_host_content()
 			delivery_failed();
 			return;
 		}
-		transfer.pending = clipboard_encode_text(content.text);
+		// The host's text is UTF-8, the guest's ISO-8859-1. The host side
+		// (host_content, guest_clipboard) stays UTF-8, so what is compared
+		// to detect the guest's own copies is always host text.
+		transfer.pending = clipboard_encode_text(utf8_to_latin1(content.text, '?'));
 	} else if (!clipboard_encode_bitmap(content.bitmap, initial, &transfer.pending)) {
 		write_log(_T("clipboard: host image %dx%d is too large for the guest\n"),
 			content.bitmap.width, content.bitmap.height);
@@ -276,62 +363,6 @@ int amiga_clipboard_want_data(TrapContext *ctx)
 	return transfer.want_data(ctx);
 }
 
-// ISO-8859-1 for the guest's keyboard. Typographic punctuation becomes its
-// ASCII look-alike; other characters outside Latin-1 are left out.
-static std::string utf8_to_latin1(const std::string &utf8)
-{
-	std::string out;
-	out.reserve(utf8.size());
-	for (size_t i = 0; i < utf8.size();) {
-		const uae_u8 c = utf8[i];
-		uae_u32 cp = c;
-		size_t length = 1;
-		if (c >= 0xf8 || (c >= 0x80 && c < 0xc0)) {
-			i++;
-			continue;
-		} else if (c >= 0xf0) {
-			cp = c & 0x07; length = 4;
-		} else if (c >= 0xe0) {
-			cp = c & 0x0f; length = 3;
-		} else if (c >= 0xc0) {
-			cp = c & 0x1f; length = 2;
-		}
-		bool valid = i + length <= utf8.size();
-		for (size_t j = 1; valid && j < length; j++) {
-			const uae_u8 next = utf8[i + j];
-			valid = (next & 0xc0) == 0x80;
-			cp = (cp << 6) | (next & 0x3f);
-		}
-		if (!valid) {
-			i++;
-			continue;
-		}
-		i += length;
-		switch (cp) {
-		case 0x2018: case 0x2019: case 0x201a:
-			out.push_back('\'');
-			break;
-		case 0x201c: case 0x201d: case 0x201e:
-			out.push_back('"');
-			break;
-		case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014:
-			out.push_back('-');
-			break;
-		case 0x2026:
-			out += "...";
-			break;
-		case 0xa0:
-			out.push_back(' ');
-			break;
-		default:
-			if (cp > 0 && cp < 0x100)
-				out.push_back((char)cp);
-			break;
-		}
-	}
-	return out;
-}
-
 void target_paste_to_keyboard()
 {
 	std::string text;
@@ -349,7 +380,7 @@ void target_paste_to_keyboard()
 			}
 		}
 	}
-	text = utf8_to_latin1(text);
+	text = utf8_to_latin1(text, 0);
 	if (!text.empty())
 		keybuf_inject(text.c_str());
 }

@@ -164,9 +164,12 @@ GET_CLIPBOARD_STATE
 
 `SET_CLIPBOARD` puts text on the guest's clipboard, as Amiberry does when the
 host clipboard changes, and leaves the host clipboard alone. The argument is
-the text as UTF-8 in base64 (standard alphabet, with padding). A request is
-limited to 64 KiB, which is about 48 KB of text. The reply is `OK` or `ERROR`
-with one of these reasons:
+the text as UTF-8 in base64 (standard alphabet, with padding). The guest
+gets it as ISO-8859-1: typographic quotes and dashes become ASCII look-alikes
+and other characters outside Latin-1 become `?`. Text the guest copies reaches
+the host clipboard as UTF-8 the same way. A request is limited to 64 KiB,
+which is about 48 KB of text. The reply is `OK` or `ERROR` with one of these
+reasons:
 
 - `Invalid base64`.
 - `Text too large for the clipboard`.

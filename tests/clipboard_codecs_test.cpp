@@ -510,6 +510,62 @@ static void paste_tests()
 	}
 }
 
+// The host's text is UTF-8, the guest's ISO-8859-1.
+static void charset_tests()
+{
+	clipboard_reset();
+	trap_put_long(NULL, CLIP_DATA + 4, CLIP_BUFFER);
+	trap_put_long(NULL, CLIP_DATA + 8, 0x1234);
+	amiga_clipboard_task_start(NULL, CLIP_DATA);
+	amiga_clipboard_init(NULL);
+	clipboard_host_snapshot_wanted();
+	clipboard_set_host_content(clipboard_content());
+
+	// Host to guest: accents map, typographic punctuation gets its ASCII
+	// look-alike, other characters and invalid bytes become '?'.
+	clipboard_content host;
+	host.type = clipboard_content::kind::text;
+	host.text = "CD DH1:a\xc3\xb1o/\xc3\xbc" "ber \xe2\x80\x9c\xc3\xa9\xe2\x80\x9d \xe2\x82\xac \xff!";
+	clipboard_set_host_content(clipboard_content(host));
+	std::vector<uae_u8> got = guest_receive();
+	std::string text;
+	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &text, false) &&
+		text == "CD DH1:a\xf1o/\xfc" "ber \"\xe9\" ? ?!", "host text reaches the guest as ISO-8859-1");
+
+	// The same text reported by the host again is not sent a second time.
+	clipboard_set_host_content(clipboard_content(host));
+	check(guest_receive().empty(), "the host's text is not offered again");
+
+	// Every Latin-1 character survives both directions.
+	std::string utf8, latin1;
+	for (int c = 0xa1; c <= 0xff; c++) {
+		utf8 += (char)(0xc0 | (c >> 6));
+		utf8 += (char)(0x80 | (c & 0x3f));
+		latin1 += (char)c;
+	}
+	clipboard_content all;
+	all.type = clipboard_content::kind::text;
+	all.text = utf8;
+	clipboard_set_host_content(std::move(all));
+	got = guest_receive();
+	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &text, false) && text == latin1, "Latin-1 range reaches the guest");
+
+	// Guest to host: ISO-8859-1 becomes UTF-8, and when the host reports
+	// that text back, it is the guest's own copy and not sent again.
+	guest_copy(clipboard_encode_text(latin1));
+	clipboard_content copied;
+	check(clipboard_take_guest_content(&copied) && copied.type == clipboard_content::kind::text && copied.text == utf8,
+		"guest text reaches the host as UTF-8");
+	clipboard_content echo;
+	echo.type = clipboard_content::kind::text;
+	echo.text = utf8;
+	clipboard_set_host_content(std::move(echo));
+	check(guest_receive().empty(), "the guest's own copy is not sent back");
+	guest_copy(clipboard_encode_text("caf\xe9 \xf1"));
+	check(clipboard_take_guest_content(&copied) && copied.text == "caf\xc3\xa9 \xc3\xb1", "guest copy of a short Latin-1 string");
+	clipboard_reset();
+}
+
 static void ipc_tests()
 {
 	paste_tests();
@@ -541,7 +597,8 @@ static void ipc_tests()
 	check(clipboard_ipc_state(true).pending, "text is pending until the guest has it");
 	std::vector<uae_u8> got = guest_receive();
 	std::string received;
-	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &received, false) && received == text, "text reaches the guest");
+	check(clipboard_decode_text(got.data(), (uae_u32)got.size(), &received, false) &&
+		received == "CD DH1:A-meow-gadoku \"x/y\" caf\xe9\n", "text reaches the guest as ISO-8859-1");
 	// The guest's clipboard task still has to write it to clipboard.device.
 	check(clipboard_ipc_state(true).pending, "pending just after the guest fetched the data");
 	for (int i = 0; i < 24; i++)
@@ -574,6 +631,7 @@ int main()
 	bmp_tests();
 	transfer_tests();
 	sharing_tests();
+	charset_tests();
 	ipc_tests();
 	if (!failures)
 		puts("Clipboard codec and sharing tests passed");
