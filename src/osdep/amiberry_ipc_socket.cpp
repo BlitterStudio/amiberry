@@ -20,6 +20,7 @@
 #include "inputdevice.h"
 #include "memory.h"
 #include "disk.h"
+#include "clipboard.h"
 #include "xwin.h"
 #include "sounddep/sound.h"
 #include "filesys.h"
@@ -896,6 +897,39 @@ static std::string HandleSendKey(const std::vector<std::string>& args)
 	inputdevice_do_keyboard(keycode, state);
 
 	return make_response(true);
+}
+
+static std::string HandleSetClipboard(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received SET_CLIPBOARD" << std::endl;
+	}
+	if (args.size() != 1) {
+		return make_response(false, {"Usage: SET_CLIPBOARD <base64 of UTF-8 text>"});
+	}
+	switch (clipboard_ipc_set_text(args[0], currprefs.clipboard_sharing)) {
+	case clipboard_set_result::ok:
+		return make_response(true);
+	case clipboard_set_result::invalid_base64:
+		return make_response(false, {"Invalid base64"});
+	case clipboard_set_result::too_large:
+		return make_response(false, {"Text too large for the clipboard"});
+	case clipboard_set_result::sharing_disabled:
+		return make_response(false, {"Clipboard sharing is disabled"});
+	case clipboard_set_result::not_ready:
+		return make_response(false, {"Guest clipboard not ready (needs clipboard sharing, the uae boot ROM and a started guest)"});
+	}
+	return make_response(false, {"Clipboard error"});
+}
+
+static std::string HandleGetClipboardState(const std::vector<std::string>& args)
+{
+	if (!currprefs.ipc_disable_logging) {
+		std::cout << "IPC: Received GET_CLIPBOARD_STATE" << std::endl;
+	}
+	const clipboard_guest_state state = clipboard_ipc_state(currprefs.clipboard_sharing);
+	return make_response(true, {std::string("ready=") + (state.ready ? "1" : "0"),
+		std::string("pending=") + (state.pending ? "1" : "0")});
 }
 
 static std::string HandleReadMem(const std::vector<std::string>& args)
@@ -3511,6 +3545,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("FRAME_ADVANCE [n], SET_MOUSE_SPEED <10-200>, GET_MOUSE_SPEED");
 	commands.emplace_back("TOGGLE_MOUSE_GRAB");
 	commands.emplace_back("SEND_KEY <code> <state>, SEND_MOUSE <dx> <dy> <buttons>");
+	commands.emplace_back("SET_CLIPBOARD <base64 of UTF-8 text>, GET_CLIPBOARD_STATE (ready=0|1 pending=0|1)");
 	commands.emplace_back("SEND_JOYSTICK <port 0-3> <directions 0-15> <buttons 0-127>");
 	commands.emplace_back("SEND_MOUSE_ABS <x> <y> <buttons> (requires tablet_mode mousehack or real)");
 	commands.emplace_back("--- GUI automation controller commands (prefer MCP/HTTP) ---");
@@ -4258,6 +4293,8 @@ static void InitHandlers()
 	command_handlers[CMD_HOST_SETTINGS_SET] = HandleHostSettingsSet;
 	command_handlers[CMD_HOST_SETTINGS_SAVE] = HandleHostSettingsSave;
 	command_handlers[CMD_SEND_KEY] = HandleSendKey;
+	command_handlers[CMD_SET_CLIPBOARD] = HandleSetClipboard;
+	command_handlers[CMD_GET_CLIPBOARD_STATE] = HandleGetClipboardState;
 	command_handlers[CMD_READ_MEM] = HandleReadMem;
 	command_handlers[CMD_WRITE_MEM] = HandleWriteMem;
 

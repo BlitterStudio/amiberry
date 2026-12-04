@@ -238,6 +238,10 @@ def print_help():
   GET_MOUSE_SPEED           - Get current mouse speed
   TOGGLE_MOUSE_GRAB         - Toggle mouse capture
 
+=== Clipboard ===
+  SET_CLIPBOARD <base64>    - Put UTF-8 text (base64) on the guest clipboard
+  GET_CLIPBOARD_STATE       - ready=0|1 pending=0|1; see docs/ipc.md
+
 === Joystick/Gamepad ===
   GET_JOYPORT_MODE <port>   - Get port mode (port: 0-3)
   SET_JOYPORT_MODE <p> <m>  - Set port mode (modes: 0=default, 2=mouse, 3=joy, 7=cd32)

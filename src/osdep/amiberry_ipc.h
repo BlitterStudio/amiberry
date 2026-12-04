@@ -35,6 +35,8 @@ constexpr char const* CMD_HOST_SETTINGS_GET = "HOST_SETTINGS_GET";
 constexpr char const* CMD_HOST_SETTINGS_SET = "HOST_SETTINGS_SET";
 constexpr char const* CMD_HOST_SETTINGS_SAVE = "HOST_SETTINGS_SAVE";
 constexpr char const* CMD_SEND_KEY = "SEND_KEY";
+constexpr char const* CMD_SET_CLIPBOARD = "SET_CLIPBOARD";
+constexpr char const* CMD_GET_CLIPBOARD_STATE = "GET_CLIPBOARD_STATE";
 constexpr char const* CMD_READ_MEM = "READ_MEM";
 constexpr char const* CMD_WRITE_MEM = "WRITE_MEM";
 

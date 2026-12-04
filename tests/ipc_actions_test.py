@@ -637,6 +637,17 @@ def main():
         reply = control.request("LIST_CONFIGS")
         check("LIST_CONFIGS lists bare configuration names", reply == "OK\tgame.uae", reply)
 
+        # The guest clipboard: this instance runs with clipboard sharing off
+        # (the default) and no guest, so no clipboard task. The refusals say why.
+        check("GET_CLIPBOARD_STATE without a guest clipboard",
+              control.request("GET_CLIPBOARD_STATE") == "OK\tready=0\tpending=0")
+        check("SET_CLIPBOARD refuses invalid base64",
+              control.request("SET_CLIPBOARD\t!!!!") == "ERROR\tInvalid base64")
+        check("SET_CLIPBOARD refuses a missing argument",
+              control.request("SET_CLIPBOARD").startswith("ERROR\tUsage: SET_CLIPBOARD"))
+        check("SET_CLIPBOARD with clipboard sharing off",
+              control.request("SET_CLIPBOARD\taGk=") == "ERROR\tClipboard sharing is disabled")
+
         # SEND_KEY presses and releases Amiga keys through the key action:
         # a press needs a running emulation without the settings UI over it,
         # a release always goes through so no key stays down.
