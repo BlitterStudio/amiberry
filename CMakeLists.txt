@@ -4,6 +4,11 @@ if(POLICY CMP0177)
     cmake_policy(SET CMP0177 NEW) # Normalize install() DESTINATION paths
 endif()
 
+# Prevent in-tree builds before project() can create a cache in the source tree.
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
+    message(FATAL_ERROR "In-tree builds are not supported. Use a separate build directory.")
+endif()
+
 # Before project(), which otherwise creates it empty
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compile_commands.json")
 # Deployment target: must be set before project() so it is part of the
@@ -53,11 +58,6 @@ set(CMAKE_C_STANDARD_REQUIRED ON)
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON CACHE BOOL "Enable PIC for all targets")
 
-# Prevent in-tree builds
-if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
-    message(FATAL_ERROR "In-tree builds are not supported. Use a separate build directory.")
-endif()
-
 # Set CMake module path
 set(CMAKE_MODULE_PATH ${CMAKE_SOURCE_DIR}/cmake ${CMAKE_MODULE_PATH})
 include(CMakeDependentOption)
@@ -94,20 +94,6 @@ option(WITH_PGO_USE      "Use profile data for Profile-Guided Optimization" OFF)
 option(WITH_OPTIMIZE     "Enable native CPU optimizations" OFF)
 option(WITH_STRIP        "Strip symbols from the Release binary" ON)
 option(BUNDLE_SDL        "Bundle SDL3 shared libraries into the package (for distros without SDL3)" OFF)
-# A build without the built-in GUI has no ImGui, which the Vulkan
-# renderer's overlay needs.
-if(NOT AMIBERRY_IMGUI AND USE_VULKAN)
-    message(FATAL_ERROR "This build has no ImGui (AMIBERRY_NATIVE_APPLE_UI, AMIBERRY_NATIVE_WINDOWS_UI or AMIBERRY_NO_IMGUI), which the Vulkan renderer's overlay needs: build it with USE_VULKAN=OFF")
-endif()
-if(AMIBERRY_NO_IMGUI AND NOT ANDROID)
-    message(FATAL_ERROR "AMIBERRY_NO_IMGUI needs the Android app's UI; other platforms build the built-in GUI (the Apple apps use AMIBERRY_NATIVE_APPLE_UI)")
-endif()
-if(AMIBERRY_NATIVE_APPLE_UI AND NOT APPLE)
-    message(FATAL_ERROR "AMIBERRY_NATIVE_APPLE_UI requires an Apple platform (macOS or iOS)")
-endif()
-if(AMIBERRY_NATIVE_WINDOWS_UI AND NOT WIN32)
-    message(FATAL_ERROR "AMIBERRY_NATIVE_WINDOWS_UI requires Windows")
-endif()
 
 # Deployment target applied to the app target under the Xcode generator.
 set(AMIBERRY_IOS_DEPLOYMENT_TARGET "${CMAKE_OSX_DEPLOYMENT_TARGET}")
@@ -118,93 +104,14 @@ if(NOT QEMU_UAE_PLUGIN_DIR AND DEFINED ENV{QEMU_UAE_PLUGIN_DIR})
     set(QEMU_UAE_PLUGIN_DIR "$ENV{QEMU_UAE_PLUGIN_DIR}" CACHE PATH "Directory containing the QEMU-UAE plugin artifact and any sidecar runtime files" FORCE)
 endif()
 
-# Vulkan and OpenGL are mutually exclusive rendering backends.
-if(USE_VULKAN AND USE_OPENGL)
-    message(WARNING "USE_VULKAN and USE_OPENGL are mutually exclusive. Disabling USE_OPENGL.")
-    set(USE_OPENGL OFF CACHE BOOL "Use OpenGL for rendering" FORCE)
-endif()
-
 # PCem was replaced by 86Box: warn about the removed option instead of
 # silently aliasing it to the new one.
 if(DEFINED USE_PCEM)
     message(WARNING "USE_PCEM was removed: Amiberry uses 86Box for the x86 bridgeboards and RTG boards now. Set USE_86BOX instead; this USE_PCEM value is ignored.")
 endif()
 
-# 86Box's x86 recompiler for the bridgeboard PCs. It has one backend per
-# binary, so multi-architecture builds (macOS universal) and other
-# architectures (RISC-V, LoongArch) keep the interpreter.
-set(AMIBERRY_86BOX_TARGET_ARCHES "${CMAKE_SYSTEM_PROCESSOR}")
-if(APPLE AND CMAKE_OSX_ARCHITECTURES)
-    set(AMIBERRY_86BOX_TARGET_ARCHES "${CMAKE_OSX_ARCHITECTURES}")
-endif()
-set(AMIBERRY_86BOX_DYNAREC_BACKEND "")
-list(LENGTH AMIBERRY_86BOX_TARGET_ARCHES AMIBERRY_86BOX_TARGET_ARCH_COUNT)
-if(AMIBERRY_86BOX_TARGET_ARCH_COUNT EQUAL 1)
-    if(AMIBERRY_86BOX_TARGET_ARCHES MATCHES "^(aarch64|arm64)$")
-        set(AMIBERRY_86BOX_DYNAREC_BACKEND arm64)
-    elseif(AMIBERRY_86BOX_TARGET_ARCHES MATCHES "^(x86_64|amd64|AMD64)$")
-        set(AMIBERRY_86BOX_DYNAREC_BACKEND x86-64)
-    endif()
-endif()
-cmake_dependent_option(USE_86BOX_DYNAREC "Build the 86Box x86 recompiler for the bridgeboard PCs (single-arch x86-64/arm64 binaries)" ON "USE_86BOX" OFF)
-if(USE_86BOX_DYNAREC AND NOT AMIBERRY_86BOX_DYNAREC_BACKEND)
-    message(STATUS "The 86Box x86 recompiler has no backend for ${AMIBERRY_86BOX_TARGET_ARCHES}; the bridgeboards use the interpreter")
-    set(USE_86BOX_DYNAREC OFF CACHE BOOL "Build the 86Box x86 recompiler for the bridgeboard PCs" FORCE)
-endif()
-
-# Platform-specific feature gating
-if(ANDROID)
-    set(USE_VIDEOGRAB OFF CACHE BOOL "Genlock video input is not supported on Android yet" FORCE)
-    set(USE_FFMPEG OFF CACHE BOOL "FFmpeg media decoding is not supported on Android yet" FORCE)
-    set(USE_UAENET_PCAP OFF CACHE BOOL "Use libpcap for uaenet (Linux/macOS)" FORCE)
-    set(USE_UAENET_TAP OFF CACHE BOOL "TAP backend not supported on Android" FORCE)
-    set(USE_IPC_SOCKET OFF CACHE BOOL "Use Unix socket for IPC control" FORCE)
-    set(USE_GPIOD OFF CACHE BOOL "Use GPIOD to control GPIO LEDs" FORCE)
-    set(USE_PPC OFF CACHE BOOL "PPC accelerator support requires the QEMU-UAE plugin on Android" FORCE)
-    set(USE_QEMU_PPC OFF CACHE BOOL "QEMU-UAE PPC plugin loading is not supported on Android yet" FORCE)
-    # Android 15+ (API 35) requires 16KB page size alignment for Play Store
-    add_link_options("-Wl,-z,max-page-size=16384")
-elseif(IOS)
-    set(USE_VIDEOGRAB OFF CACHE BOOL "Genlock video input is not supported on iOS yet" FORCE)
-    set(USE_FFMPEG OFF CACHE BOOL "FFmpeg media decoding is not supported on iOS yet" FORCE)
-    set(USE_UAENET_PCAP OFF CACHE BOOL "pcap not available on iOS" FORCE)
-    set(USE_UAENET_TAP OFF CACHE BOOL "TAP backend not available on iOS" FORCE)
-    # A simulator app is a host process, so the host's IPC tools can drive
-    # it; test builds only, never for a device or a release.
-    option(AMIBERRY_IOS_SIMULATOR_IPC "Serve the IPC socket in an iOS simulator test build" OFF)
-    if(AMIBERRY_IOS_SIMULATOR_IPC AND NOT CMAKE_OSX_SYSROOT MATCHES "simulator")
-        message(FATAL_ERROR "AMIBERRY_IOS_SIMULATOR_IPC is for simulator builds (-DCMAKE_OSX_SYSROOT=iphonesimulator)")
-    endif()
-    if(AMIBERRY_IOS_SIMULATOR_IPC)
-        # Also over the OFF an earlier configure of this build forced.
-        set(USE_IPC_SOCKET ON CACHE BOOL "IPC socket for the iOS simulator test build" FORCE)
-    else()
-        set(USE_IPC_SOCKET OFF CACHE BOOL "IPC socket not available on iOS" FORCE)
-    endif()
-    set(USE_GPIOD OFF CACHE BOOL "GPIO not available on iOS" FORCE)
-    set(USE_LIBSERIALPORT OFF CACHE BOOL "Serial port not available on iOS" FORCE)
-    set(USE_86BOX OFF CACHE BOOL "86Box x86 emulation not available on iOS" FORCE)
-    set(USE_PPC OFF CACHE BOOL "PPC accelerator support is not available on iOS yet" FORCE)
-    set(USE_QEMU_PPC OFF CACHE BOOL "Dynamic QEMU-UAE PPC plugins are not available on iOS" FORCE)
-    set(USE_VULKAN OFF CACHE BOOL "Vulkan not available on iOS (use Metal via SDL)" FORCE)
-    set(USE_PORTMIDI OFF CACHE BOOL "PortMidi not available on iOS" FORCE)
-    set(USE_LIBENET OFF CACHE BOOL "LibENET not available on iOS" FORCE)
-    set(USE_OPENGL ON CACHE BOOL "Use OpenGL ES for rendering on iOS" FORCE)
-    set(USE_GLES ON CACHE BOOL "Force OpenGL ES on iOS" FORCE)
-    message(STATUS "iOS build enabled: sandbox features disabled")
-elseif(WIN32)
-    set(USE_GPIOD OFF CACHE BOOL "GPIO not available on Windows" FORCE)
-    set(USE_UAENET_PCAP OFF CACHE BOOL "Disable pcap on Windows initially" FORCE)
-    set(USE_LIBMPEG2 OFF CACHE BOOL "LibMPEG2 not available in vcpkg" FORCE)
-    set(USE_PORTMIDI OFF CACHE BOOL "PortMidi not available in vcpkg for MinGW" FORCE)
-
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
-        set(USE_MPG123 OFF CACHE BOOL "mpg123 vcpkg port broken on Windows ARM64 mingw" FORCE)
-        message(STATUS "Windows ARM64 detected: mpg123 disabled")
-    endif()
-elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    set(USE_UAENET_TAP OFF CACHE BOOL "TAP backend only available on Linux" FORCE)
-endif()
+# Resolve platform restrictions before dependent options and validation.
+include(cmake/PlatformFeatures.cmake)
 
 if(QEMU_UAE_PLUGIN)
     if(NOT USE_PPC OR NOT USE_QEMU_PPC)
@@ -226,7 +133,7 @@ if(QEMU_UAE_PLUGIN)
 endif()
 
 # macOS and iOS helpers use Objective-C++ (Cocoa windows, NSURLSession).
-if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+if(APPLE)
     enable_language(OBJCXX)
 endif()
 
@@ -309,14 +216,17 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Haiku")
     set(CMAKE_INSTALL_DATADIR "data" CACHE PATH "Object read-only architecture-independent data")
     set(CMAKE_INSTALL_DOCDIR "documentation/packages/${PROJECT_NAME}" CACHE PATH "Documentation root")
     set(CMAKE_INSTALL_MANDIR "documentation/man" CACHE PATH "Man documentation root")
+elseif(WIN32)
+    # Must be set before GNUInstallDirs computes the corresponding FULL paths.
+    # Existing build trees may still have GNUInstallDirs' old bin/lib defaults.
+    if(NOT DEFINED CMAKE_INSTALL_BINDIR OR CMAKE_INSTALL_BINDIR STREQUAL "bin")
+        set(CMAKE_INSTALL_BINDIR "." CACHE PATH "Executable installation directory" FORCE)
+    endif()
+    if(NOT DEFINED CMAKE_INSTALL_LIBDIR OR CMAKE_INSTALL_LIBDIR STREQUAL "lib")
+        set(CMAKE_INSTALL_LIBDIR "." CACHE PATH "Library installation directory" FORCE)
+    endif()
 endif ()
 include(GNUInstallDirs)
-if (WIN32)
-    # Windows apps conventionally live directly under their install folder,
-    # not in a Unix-style bin/ subdirectory.
-    set(CMAKE_INSTALL_BINDIR ".")
-    set(CMAKE_INSTALL_LIBDIR ".")
-endif()
 set(AMIBERRY_PACKAGE_METADATA_EXCLUDES
     PATTERN ".DS_Store" EXCLUDE
     PATTERN "._*" EXCLUDE
