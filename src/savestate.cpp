@@ -48,6 +48,7 @@
 
 #include "sysconfig.h"
 #include "sysdeps.h"
+#include "ios_external_hdf.h"
 
 #include "options.h"
 #include "memory.h"
@@ -232,6 +233,11 @@ void save_path_full_func(uae_u8 **dstp, const TCHAR *spath, int type)
 {
 	TCHAR path[MAX_DPATH];
 	save_u32_func(dstp, type);
+	if (spath && ios_external_hdf::is_path(spath)) {
+		save_string_func(dstp, spath);
+		save_string_func(dstp, spath);
+		return;
+	}
 	_tcscpy(path, spath ? spath : _T(""));
 	fullpath(path, MAX_DPATH, false);
 	save_string_func(dstp, path);
@@ -309,7 +315,7 @@ static TCHAR *state_resolve_path(TCHAR *s, int type, bool newmode)
 	TCHAR *newpath;
 	TCHAR tmp[MAX_DPATH], tmp2[MAX_DPATH];
 
-	if (s[0] == 0)
+	if (s[0] == 0 || ios_external_hdf::is_path(s))
 		return s;
 	if (!newmode && state_path_exists(s, type))
 		return s;
@@ -369,6 +375,14 @@ TCHAR *restore_path_full_func(uae_u8 **dstp)
 	int type = restore_u32_func(dstp);
 	TCHAR *a = restore_string_func(dstp);
 	TCHAR *r = restore_string_func(dstp);
+	if (ios_external_hdf::is_path(a)) {
+		xfree(r);
+		return a;
+	}
+	if (ios_external_hdf::is_path(r)) {
+		xfree(a);
+		return r;
+	}
 	if (target_isrelativemode()) {
 		xfree(a);
 		return state_resolve_path(r, type, true);

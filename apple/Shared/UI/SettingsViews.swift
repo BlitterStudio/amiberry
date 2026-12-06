@@ -958,11 +958,18 @@ struct MountSections: View {
 	/// The new hardfile's entry, edited once the create sheet has gone:
 	/// SwiftUI presents one sheet at a time.
 	@State private var createdEntry: String?
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	@State private var pickingExternalHardfile = false
+	#endif
 
 	var body: some View {
 		Section {
 			Button("Add Hardfile\u{2026}") { addHardfile() }
 			Menu("Other Drive Options") {
+				#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+				Button("Attach Original Hardfile (Trial)\u{2026}") { pickingExternalHardfile = true }
+					.disabled(pickingExternalHardfile)
+				#endif
 				Button("Add Folder\u{2026}") { addFolder() }
 				Button("Add Archive\u{2026}") { addArchive() }
 				Button("Add CD Drive") { add(kind: "cd") }
@@ -1000,6 +1007,15 @@ struct MountSections: View {
 				createdEntry = entry
 			}
 		}
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.task(id: pickingExternalHardfile) {
+			guard pickingExternalHardfile else { return }
+			defer { pickingExternalHardfile = false }
+			if let path = await FilePanels.chooseExternalHardfile() {
+				add(kind: "hdf", path: path)
+			}
+		}
+		#endif
 	}
 
 	private func addFolder() {
@@ -1094,6 +1110,9 @@ private struct MountPropertiesSheet: View {
 	@State private var values: [String: String] = [:]
 	@State private var message: String?
 	@State private var invalidFields: Set<String> = []
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	@State private var locatingExternalHardfile = false
+	#endif
 
 	init(model: SettingsWindowModel, edit: MountEdit) {
 		self.model = model
@@ -1151,21 +1170,44 @@ private struct MountPropertiesSheet: View {
 		.padding(20)
 		.frame(minWidth: 380)
 		.onAppear { loadFields() }
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.task(id: locatingExternalHardfile) {
+			guard locatingExternalHardfile else { return }
+			defer { locatingExternalHardfile = false }
+			_ = await FilePanels.chooseExternalHardfile(replacing: field("path"))
+		}
+		#endif
 	}
 
 	@ViewBuilder private var pathFields: some View {
 		if kind != "cd" {
-			HStack {
-				TextField("Path", text: fieldBinding("path"))
-				if kind == "dir" {
-					Button("Choose\u{2026}") { chooseFolder() }
-					Button("Archive\u{2026}") { choose(.archive) }
-				} else if kind == "hdf" {
-					Button("Choose\u{2026}") { choose(.hardfile) }
-				} else {
-					Button("Choose Folder\u{2026}") { chooseFolder() }
-					Button("Choose Image\u{2026}") { choose(.tapeImage) }
-				}
+			#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+			if kind == "hdf", ExternalHardfiles.isReference(field("path")) {
+				LabeledContent("External hardfile", value: ExternalHardfiles.displayName(field("path")))
+				Button("Locate Original\u{2026}") { locatingExternalHardfile = true }
+					.disabled(locatingExternalHardfile)
+				Button("Choose a Different Hardfile\u{2026}") { choose(.hardfile) }
+					.disabled(locatingExternalHardfile)
+			} else {
+				localPathFields
+			}
+			#else
+			localPathFields
+			#endif
+		}
+	}
+
+	private var localPathFields: some View {
+		HStack {
+			TextField("Path", text: fieldBinding("path"))
+			if kind == "dir" {
+				Button("Choose\u{2026}") { chooseFolder() }
+				Button("Archive\u{2026}") { choose(.archive) }
+			} else if kind == "hdf" {
+				Button("Choose\u{2026}") { choose(.hardfile) }
+			} else {
+				Button("Choose Folder\u{2026}") { chooseFolder() }
+				Button("Choose Image\u{2026}") { choose(.tapeImage) }
 			}
 		}
 	}

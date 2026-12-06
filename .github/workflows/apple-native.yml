@@ -234,6 +234,7 @@ jobs:
             -DCMAKE_OSX_SYSROOT=iphonesimulator \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DAMIBERRY_NATIVE_APPLE_UI=ON \
+            -DAMIBERRY_IOS_EXTERNAL_HDF_TRIAL=ON \
             -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO
           cmake --build build-ios-sim --config Release --parallel
 
