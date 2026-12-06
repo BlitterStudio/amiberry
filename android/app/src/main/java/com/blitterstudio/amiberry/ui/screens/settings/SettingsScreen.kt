@@ -25,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Check
@@ -66,7 +67,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -130,6 +133,7 @@ import kotlin.math.min
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+	onBackToLibrary: () -> Unit,
 	viewModel: SettingsViewModel = viewModel(LocalContext.current.findActivity() as androidx.activity.ComponentActivity),
 	configurationsViewModel: ConfigurationsViewModel = viewModel()
 ) {
@@ -145,6 +149,8 @@ fun SettingsScreen(
 	var selectedPage by rememberSaveable { mutableIntStateOf(0) }
 	// On a phone, whether a page is open over the list of pages; Back returns to the list.
 	var pageOpen by rememberSaveable { mutableStateOf(false) }
+	val searchState = rememberSaveableStateHolder()
+	var searchLink by remember { mutableStateOf<SettingsSearchLink?>(null) }
 	// The name the Save dialog opens with; null while it is closed.
 	var saveAsName by remember { mutableStateOf<String?>(null) }
 	var overwriteRequest by remember { mutableStateOf<OverwriteRequest?>(null) }
@@ -164,6 +170,11 @@ fun SettingsScreen(
 	val wide = windowWidthClass().showsSideList
 	val pages = SettingsPages.all
 	val page = SettingsPages.pageFor(selectedPage)
+	fun selectPage(index: Int) {
+		searchLink = null
+		selectedPage = index
+		if (!wide) pageOpen = true
+	}
 	// The sidebar's marks (the Apple app's): an existing machine's edits,
 	// page by page. All Settings lists them all, so it is not marked.
 	val editedPages = if (viewModel.currentConfigName != null) {
@@ -255,14 +266,31 @@ fun SettingsScreen(
 		}
 	}
 
-	// A page open on a phone: Back returns to the list of pages (the shell's
-	// unsaved-changes question takes Back from the list).
-	BackHandler(enabled = !wide && pageOpen) { pageOpen = false }
+	// Both Back controls close the page, not the editor or its unsaved draft.
+	fun closePage() {
+		searchLink = null
+		pageOpen = false
+		if (keyboardMode) {
+			scope.launch {
+				withFrameNanos { }
+				if (!pageOpen) categoryFocus.requestFocus()
+			}
+		}
+	}
+	BackHandler(enabled = !wide && pageOpen, onBack = ::closePage)
 
 	Scaffold(
 		snackbarHost = { SnackbarHost(snackbarHostState) },
 		topBar = {
 			TopAppBar(
+				navigationIcon = {
+					IconButton(
+						onClick = { if (!wide && pageOpen) closePage() else onBackToLibrary() },
+						modifier = Modifier.dpadFocusIndicator()
+					) {
+						Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+					}
+				},
 				title = {
 					Column {
 						// The machine being edited, the page under it (the Apple
@@ -414,28 +442,36 @@ fun SettingsScreen(
 				romPicker.pickFiles()
 			}
 		}
-		if (wide) {
-			// Wide windows and the TV list the pages down the left, the selected page beside them.
-			Row(
+		if (!wide && !pageOpen) {
+			PageList(
+				pages = pages,
+				editedPages = editedPages,
+				onOpen = ::selectPage,
 				modifier = Modifier
 					.fillMaxSize()
 					.padding(innerPadding)
-			) {
-				SidePaneList(
-					entries = pages.map { entry ->
-						SidePaneEntry(
-							label = stringResource(entry.titleRes),
-							badge = if (entry in editedPages && entry != SettingsPage.AllSettings) EDITED_DOT else null,
-							testTag = entry.testTag
-						)
-					},
-					selectedIndex = validSelectedPage,
-					onSelect = { selectedPage = it },
-					modifier = Modifier.focusRequester(categoryFocus).contentEntryFocus(),
-					contentFocus = pageContentFocus,
-					selectOnFocus = true
-				)
-				VerticalDivider()
+					.focusRequester(categoryFocus)
+					.contentEntryFocus()
+			)
+		} else {
+			Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+				if (wide) {
+					SidePaneList(
+						entries = pages.map { entry ->
+							SidePaneEntry(
+								label = stringResource(entry.titleRes),
+								badge = if (entry in editedPages && entry != SettingsPage.AllSettings) EDITED_DOT else null,
+								testTag = entry.testTag
+							)
+						},
+						selectedIndex = validSelectedPage,
+						onSelect = ::selectPage,
+						modifier = Modifier.focusRequester(categoryFocus).contentEntryFocus(),
+						contentFocus = pageContentFocus,
+						selectOnFocus = true
+					)
+					VerticalDivider()
+				}
 				Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
 					SettingsEditorPage(
 						viewModel = viewModel,
@@ -444,40 +480,16 @@ fun SettingsScreen(
 						importInProgress = importInProgress,
 						onImportRom = onImportRom,
 						onEditMachine = ::openSaveAs,
-						pageContentFocus = pageContentFocus
+						pageContentFocus = pageContentFocus,
+						searchState = searchState,
+						searchLink = searchLink,
+						onOpenSearchLink = { link ->
+							selectPage(pages.indexOf(link.page))
+							searchLink = link
+						},
+						onSearchLinkHandled = { searchLink = null }
 					)
 				}
-			}
-		} else if (!pageOpen) {
-			// A phone lists the pages; tapping one opens it, and Back returns here.
-			PageList(
-				pages = pages,
-				editedPages = editedPages,
-				onOpen = { index ->
-					selectedPage = index
-					pageOpen = true
-				},
-				modifier = Modifier
-					.fillMaxSize()
-					.padding(innerPadding)
-					.focusRequester(categoryFocus)
-					.contentEntryFocus()
-			)
-		} else {
-			Column(
-				modifier = Modifier
-					.fillMaxSize()
-					.padding(innerPadding)
-			) {
-				SettingsEditorPage(
-					viewModel = viewModel,
-					page = page,
-					canStart = canStart,
-					importInProgress = importInProgress,
-					onImportRom = onImportRom,
-					onEditMachine = ::openSaveAs,
-					pageContentFocus = pageContentFocus
-				)
 			}
 		}
 
@@ -693,7 +705,11 @@ private fun ColumnScope.SettingsEditorPage(
 	importInProgress: Boolean,
 	onImportRom: () -> Unit,
 	onEditMachine: () -> Unit,
-	pageContentFocus: FocusRequester
+	pageContentFocus: FocusRequester,
+	searchState: SaveableStateHolder,
+	searchLink: SettingsSearchLink?,
+	onOpenSearchLink: (SettingsSearchLink) -> Unit,
+	onSearchLinkHandled: () -> Unit
 ) {
 	SettingsAdjustmentBanner(
 		notices = viewModel.adjustmentNotices,
@@ -760,7 +776,9 @@ private fun ColumnScope.SettingsEditorPage(
 	if (page == SettingsPage.AllSettings) {
 		// The page's list carries the focus itself (a LazyColumn is its own focus group).
 		CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
-			AllSettingsPage(viewModel = viewModel, pageFocus = pageContentFocus)
+			searchState.SaveableStateProvider(SettingsPage.AllSettings.name) {
+				AllSettingsPage(viewModel = viewModel, pageFocus = pageContentFocus, onOpenLink = onOpenSearchLink)
+			}
 		}
 	} else {
 		Column(
@@ -778,8 +796,8 @@ private fun ColumnScope.SettingsEditorPage(
 					)
 					SettingsPage.Hardware -> HardwarePage(viewModel)
 					SettingsPage.DisplaySound -> DisplaySoundPage(viewModel)
-					SettingsPage.Input -> InputPage(viewModel)
-					SettingsPage.Storage -> StoragePage(viewModel)
+					SettingsPage.Input -> InputPage(viewModel, searchLink, onSearchLinkHandled)
+					SettingsPage.Storage -> StoragePage(viewModel, searchLink, onSearchLinkHandled)
 					SettingsPage.PortsMisc -> PortsMiscPage(viewModel)
 					SettingsPage.AllSettings -> Unit
 				}

@@ -118,7 +118,11 @@ internal fun cdImageFilePath(value: String): String {
 }
 
 @Composable
-fun StoragePage(viewModel: SettingsViewModel) {
+internal fun StoragePage(
+	viewModel: SettingsViewModel,
+	searchLink: SettingsSearchLink?,
+	onSearchLinkHandled: () -> Unit
+) {
 	val context = LocalContext.current
 	val mediaRepository = remember(context) { FileRepository.getInstance(context) }
 	val mountSchema = settingsSchema()
@@ -162,6 +166,19 @@ fun StoragePage(viewModel: SettingsViewModel) {
 	LaunchedEffect(settings.hardDrives.size) {
 		focusAfterMountChange?.requestFocus()
 		focusAfterMountChange = null
+	}
+
+	// Search opens the same chooser as the button. A mount is added only after a selection.
+	LaunchedEffect(searchLink) {
+		when (searchLink) {
+			SettingsSearchLink.AddHardfile -> mountSource = MountSource.Hardfile
+			SettingsSearchLink.CreateHardfile -> creatingHardfile = true
+			SettingsSearchLink.AddDirectory -> mountSource = MountSource.Directory
+			SettingsSearchLink.AddArchive -> mountSource = MountSource.Archive
+			SettingsSearchLink.AddTape -> mountSource = MountSource.Tape
+			else -> return@LaunchedEffect
+		}
+		onSearchLinkHandled()
 	}
 
 	mountSource?.let { source ->
@@ -314,7 +331,7 @@ fun StoragePage(viewModel: SettingsViewModel) {
 			}
 		}
 
-		DiskSwapperSection(viewModel)
+		DiskSwapperSection(viewModel, settingsSearchAnchor(searchLink == SettingsSearchLink.DiskSwapper, onSearchLinkHandled))
 
 		SettingsGroups.placementOf(SettingsPage.Storage, "filesystem")?.let { SchemaGroupSection(it, viewModel) }
 	}
@@ -389,7 +406,7 @@ private fun OtherDriveMenu(
 
 /** Show the filled slots and one empty slot for the next image. */
 @Composable
-private fun DiskSwapperSection(viewModel: SettingsViewModel) {
+private fun DiskSwapperSection(viewModel: SettingsViewModel, firstSlotModifier: Modifier) {
 	if (settingsSchema() == null) return
 	val settings = viewModel.settings
 	val floppies by viewModel.availableFloppies.collectAsState()
@@ -415,7 +432,8 @@ private fun DiskSwapperSection(viewModel: SettingsViewModel) {
 					onEject = {
 						shownOnEject = maxOf(shownOnEject, index + 1)
 						viewModel.updateSettings { it.withOption(id, "") }
-					}
+					},
+					modifier = if (index == 0) firstSlotModifier else Modifier
 				)
 				Spacer(modifier = Modifier.height(8.dp))
 			}

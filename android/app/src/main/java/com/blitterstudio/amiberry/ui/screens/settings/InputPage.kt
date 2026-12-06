@@ -50,7 +50,11 @@ internal fun portSupportsMouseMap(portIndex: Int, deviceId: String, port0Device:
  * the launcher's own control settings (the in-game menu's).
  */
 @Composable
-fun InputPage(viewModel: SettingsViewModel) {
+internal fun InputPage(
+	viewModel: SettingsViewModel,
+	searchLink: SettingsSearchLink?,
+	onSearchLinkHandled: () -> Unit
+) {
 	val touch = hasTouchScreen()
 	val touchFirst = touch && !isTvDevice()
 
@@ -84,7 +88,7 @@ fun InputPage(viewModel: SettingsViewModel) {
 		// Not "Input" on the Input page: the section holds autofire, port modes and mouse options.
 		SettingsGroups.placementOf(SettingsPage.Input, "input")?.let { SchemaGroupSection(it, viewModel) }
 
-		CustomControlsSection(viewModel)
+		CustomControlsSection(viewModel, searchLink == SettingsSearchLink.CustomControls, onSearchLinkHandled)
 
 		if (!touchFirst) OnScreenControlsSection(viewModel, touch)
 	}
