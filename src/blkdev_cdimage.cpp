@@ -30,6 +30,8 @@
 #include "memory.h"
 #include "audio.h"
 #include "uae.h"
+#include <memory>
+#include "android_shared_media.h"
 #ifdef RETROPLATFORM
 #include "rp.h"
 #endif
@@ -1573,24 +1575,19 @@ static int parsechd (struct cdunit *cdu, struct zfile *zcue, const TCHAR *img, c
 	if (curdir)
 		my_setcurrentdir(ocurdir, NULL);
 
-	struct cdrom_file *cdf;
-	struct zfile *f = zfile_dup (zcue);
-	if (!f)
-		return 0;
-	chd_file *cf = new chd_file();
-	auto err = cf->open(f->name, false, NULL);
-	if (err != std::error_condition()) {
-		write_log (_T("CHD '%s' err=%d\n"), zfile_getname (zcue), err);
-		zfile_fclose (f);
+	auto chd = std::make_unique<chd_file>();
+	chd_file* cf = chd.get();
+	const auto err = cf->open(zfile_getname(zcue), false, nullptr);
+	if (err) {
+		write_log(_T("CHD '%s' err=%d\n"), zfile_getname(zcue), err.value());
 		return 0;
 	}
-	if (!(cdf = cdrom_open (cf))) {
-		write_log (_T("Couldn't open CHD '%s' as CD\n"), zfile_getname (zcue));
-		cf->close ();
-		zfile_fclose (f);
+	struct cdrom_file* cdf = cdrom_open(cf);
+	if (!cdf) {
+		write_log(_T("Couldn't open CHD '%s' as CD\n"), zfile_getname(zcue));
 		return 0;
 	}
-	cdu->chd_f = cf;
+	cdu->chd_f = chd.release();
 	cdu->chd_cdf = cdf;
 	
 	const cdrom_toc *stoc = cdrom_get_toc (cdf);
@@ -1910,14 +1907,29 @@ static int parsecue (struct cdunit *cdu, struct zfile *zcue, const TCHAR *img, c
 				}
 
 				newfile = 0;
-				ztrack = zfile_fopen (fname, _T("rb"), ZFD_ARCHIVE | ZFD_DELAYEDOPEN);
+				const auto open_track = [&](const TCHAR* path) {
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+					// Prefer a device sibling over a file with the same
+					// name in the process working directory. zfile handles
+					// backslashes used in Windows-authored cue sheets.
+					const TCHAR* cue_path = zfile_getname(zcue);
+					const TCHAR* sep = _tcsrchr(cue_path, '/');
+					if (sep && path[0] != '/' && path[0] != '\\' && !_tcschr(path, ':')) {
+						const std::string relative = std::string(cue_path, sep + 1) + path;
+						if (auto* sibling = zfile_fopen(relative.c_str(), _T("rb"), ZFD_ARCHIVE | ZFD_DELAYEDOPEN))
+							return sibling;
+					}
+#endif
+					return zfile_fopen(path, _T("rb"), ZFD_ARCHIVE | ZFD_DELAYEDOPEN);
+				};
+				ztrack = open_track(fname);
 				if (!ztrack) {
 					TCHAR tmp[MAX_DPATH];
 					_tcscpy (tmp, fname);
 					p = tmp + _tcslen (tmp);
 					while (p > tmp) {
 						if (*p == '/' || *p == '\\') {
-							ztrack = zfile_fopen (p + 1, _T("rb"), ZFD_ARCHIVE | ZFD_DELAYEDOPEN);
+							ztrack = open_track(p + 1);
 							if (ztrack) {
 								xfree (fname);
 								fname = my_strdup (p + 1);
@@ -2255,6 +2267,14 @@ static int parse_image (struct cdunit *cdu, const TCHAR *img)
 	cdu->tracks = 0;
 	if (!img)
 		return 0;
+	if (android_shared_media::is_document(img)) {
+		const auto* descriptor_ext = zfile_get_ext(img);
+		if (descriptor_ext && (!_tcsicmp(descriptor_ext, _T(".cue")) ||
+			!_tcsicmp(descriptor_ext, _T(".ccd")) || !_tcsicmp(descriptor_ext, _T(".mds")))) {
+			write_log(_T("CD: '%s' requires a device folder with its companion files\n"), img);
+			return 0;
+		}
+	}
 	zcue = zfile_fopen (img, _T("rb"), ZFD_ARCHIVE | ZFD_CD | ZFD_DELAYEDOPEN);
 	if (!zcue)
 		return 0;
@@ -2275,7 +2295,13 @@ static int parse_image (struct cdunit *cdu, const TCHAR *img)
 			p--;
 		}
 		*p = 0;
-		if (p > curdir) {
+		// Android resolves CUE tracks relative to their descriptor directly.
+		// A document reference has no real parent directory to enter.
+		bool use_cwd = !android_shared_media::is_path(img);
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+		use_cwd = use_cwd && _tcsicmp(ext, _T("cue")) != 0;
+#endif
+		if (p > curdir && use_cwd) {
 			pcurdir = curdir;
 			my_setcurrentdir(pcurdir, oldcurdir);
 		}
@@ -2427,8 +2453,7 @@ static void unload_image (struct cdunit *cdu)
 #ifdef WITH_CHD
 	cdrom_close (cdu->chd_cdf);
 	cdu->chd_cdf = NULL;
-	if (cdu->chd_f)
-		cdu->chd_f->close();
+	delete cdu->chd_f;
 	cdu->chd_f = NULL;
 #endif
 	memset (cdu->toc, 0, sizeof cdu->toc);

@@ -108,6 +108,7 @@ static inline int utimes(const char* path, const struct timeval tv[2])
 }
 #endif /* _WIN32 */
 
+#include "android_shared_media.h"
 #include "crc32.h"
 #include "fsdb_host.h"
 #include "host_fs.h"
@@ -118,7 +119,94 @@ static inline int utimes(const char* path, const struct timeval tv[2])
 #endif
 
 #if defined(__ANDROID__) && !defined(LIBRETRO)
-#include <SDL3/SDL.h> // SDL_GetAndroidExternalStoragePath
+#include <jni.h>
+#include <utility>
+
+namespace {
+
+class shared_media_fd {
+public:
+	explicit shared_media_fd(int fd) : fd_(fd) {}
+	shared_media_fd(const shared_media_fd&) = delete;
+	shared_media_fd& operator=(const shared_media_fd&) = delete;
+	~shared_media_fd()
+	{
+		if (fd_ >= 0) {
+			const int error = errno;
+			close(fd_);
+			errno = error;
+		}
+	}
+	int get() const { return fd_; }
+	int release() { return std::exchange(fd_, -1); }
+
+private:
+	int fd_;
+};
+
+int shared_media_java_open(const char* path, const char* mode)
+{
+	auto* env = static_cast<JNIEnv*>(SDL_GetAndroidJNIEnv());
+	if (!env)
+		return -1;
+	if (env->PushLocalFrame(4) < 0) {
+		env->ExceptionClear();
+		return -1;
+	}
+	const auto activity = static_cast<jobject>(SDL_GetAndroidActivity());
+	const auto clazz = activity ? env->GetObjectClass(activity) : nullptr;
+	const auto method = clazz ? env->GetMethodID(clazz, "openSharedMedia",
+		"(Ljava/lang/String;Ljava/lang/String;)I") : nullptr;
+	const auto java_path = method ? env->NewStringUTF(path) : nullptr;
+	const auto java_mode = java_path ? env->NewStringUTF(mode) : nullptr;
+	int fd = -1;
+	if (java_mode) {
+		const auto result = env->CallIntMethod(activity, method, java_path, java_mode);
+		if (!env->ExceptionCheck())
+			fd = result;
+	}
+	if (env->ExceptionCheck())
+		env->ExceptionClear();
+	env->PopLocalFrame(nullptr);
+	return fd;
+}
+
+} // namespace
+
+int android_shared_media::open(const char* path, int flags)
+{
+	if (!is_document(path)) {
+		errno = ENOENT;
+		return -1;
+	}
+	if (flags != O_RDONLY && flags != O_RDWR) {
+		errno = EINVAL;
+		return -1;
+	}
+	// References use ASCII base64url and a sanitized ASCII filename. Do
+	// not pass malformed config bytes to JNI's modified UTF-8 decoder.
+	for (const unsigned char* p = reinterpret_cast<const unsigned char*>(path); *p; ++p) {
+		if (*p < ' ' || *p > '~') {
+			errno = EINVAL;
+			return -1;
+		}
+	}
+	shared_media_fd fd(shared_media_java_open(path, flags == O_RDWR ? "rw" : "r"));
+	if (fd.get() < 0) {
+		errno = EACCES;
+		return -1;
+	}
+	const int access = fcntl(fd.get(), F_GETFL);
+	if (access < 0)
+		return -1;
+	if ((access & (O_APPEND | O_ACCMODE)) != flags) {
+		errno = EACCES;
+		return -1;
+	}
+	if (lseek(fd.get(), 0, SEEK_SET) < 0)
+		return -1;
+	return fd.release();
+}
 #endif
 
 struct my_opendir_s {
@@ -517,31 +605,29 @@ std::string prefix_with_data_path(const std::string& filename)
 			return false;
 		}
 
-		// Use filesystem for better path handling
-		const auto output = nname_to_host(name);
-		const fs::path filepath = host_path(output);
-
-		// Get file status using std::filesystem
-		std::error_code ec;
-		auto file_status = fs::status(filepath, ec);
-		if (ec) {
-			write_log("my_stat: status check failed for %s: %s\n",
-				output.c_str(), ec.message().c_str());
-			return false;
+		STAT st{};
+		if (android_shared_media::is_path(name)) {
+			if (host_stat(name, &st) != 0)
+				return false;
+			// POSIX owner permissions do not describe the URI grant.
+			statbuf->mode = FILEFLAG_READ;
+		} else {
+			const auto output = nname_to_host(name);
+			std::error_code ec;
+			const auto file_status = fs::status(host_path(output), ec);
+			if (ec) {
+				write_log("my_stat: status check failed for %s: %s\n",
+					output.c_str(), ec.message().c_str());
+				return false;
+			}
+			if (host_stat(output.c_str(), &st) != 0) {
+				write_log("my_stat: stat failed for %s: %s\n", output.c_str(), strerror(errno));
+				return false;
+			}
+			statbuf->mode = ((file_status.permissions() & fs::perms::owner_read) != fs::perms::none ? FILEFLAG_READ : 0) |
+				((file_status.permissions() & fs::perms::owner_write) != fs::perms::none ? FILEFLAG_WRITE : 0);
 		}
-
-		// Get detailed file information
-		STAT st {};
-		if (host_stat(output.c_str(), &st) == -1) {
-			write_log("my_stat: stat failed for %s: %s\n",
-				output.c_str(), strerror(errno));
-			return false;
-		}
-
-		// Fill in the stat buffer
 		statbuf->size = st.st_size;
-		statbuf->mode = ((file_status.permissions() & fs::perms::owner_read) != fs::perms::none ? FILEFLAG_READ : 0) |
-			((file_status.permissions() & fs::perms::owner_write) != fs::perms::none ? FILEFLAG_WRITE : 0);
 		statbuf->mtime.tv_sec = st.st_mtime + get_local_time_offset(st.st_mtime);
 		statbuf->mtime.tv_usec = static_cast<uae_s32>(get_mtime_usec(st));
 
@@ -765,16 +851,46 @@ const char* host_dir::next()
 #else
 int host_stat(const char* path, STAT* st)
 {
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+	if (android_shared_media::is_path(path)) {
+		const shared_media_fd fd(android_shared_media::open(path, O_RDONLY));
+		return fd.get() < 0 ? -1 : fstat(fd.get(), st);
+	}
+#endif
 	return stat(path, st);
 }
 
 int host_open(const char* path, int flags, int mode)
 {
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+	if (android_shared_media::is_path(path))
+		return android_shared_media::open(path, flags);
+#endif
 	return open(path, flags, mode);
 }
 
 FILE* host_fopen(const char* path, const char* mode)
 {
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+	if (android_shared_media::is_path(path)) {
+		int flags;
+		if (!strcmp(mode, "r") || !strcmp(mode, "rb")) {
+			flags = O_RDONLY;
+		} else if (!strcmp(mode, "r+") || !strcmp(mode, "r+b") || !strcmp(mode, "rb+")) {
+			flags = O_RDWR;
+		} else {
+			errno = EINVAL;
+			return nullptr;
+		}
+		shared_media_fd fd(android_shared_media::open(path, flags));
+		if (fd.get() < 0)
+			return nullptr;
+		FILE* stream = fdopen(fd.get(), mode);
+		if (stream)
+			fd.release();
+		return stream;
+	}
+#endif
 	return fopen(path, mode);
 }
 
@@ -936,6 +1052,10 @@ bool my_existslink(const char* name)
 bool my_existsfile2(const char* name)
 {
 	if (!name) return false;
+	if (android_shared_media::is_path(name)) {
+		STAT st{};
+		return host_stat(name, &st) == 0 && S_ISREG(st.st_mode);
+	}
 	std::error_code ec;
 	const fs::path path = host_path(name);
 	return fs::exists(path, ec) && fs::is_regular_file(path, ec);
@@ -944,6 +1064,8 @@ bool my_existsfile2(const char* name)
 bool my_existsfiledir(const char *name)
 {
 	if (!name) return false;
+	if (android_shared_media::is_path(name))
+		return my_existsfile2(name);
 	const auto output = nname_to_host(name);
 	STAT st;
 	if (host_stat(output.c_str(), &st) == 0)
@@ -958,6 +1080,8 @@ bool my_existsfiledir(const char *name)
 bool my_existsfile(const char* name)
 {
 	if (!name) return false;
+	if (android_shared_media::is_path(name))
+		return my_existsfile2(name);
 	const auto output = nname_to_host(name);
 	const fs::path path = host_path(output);
 	return fs::exists(path) && fs::is_regular_file(path);
@@ -965,7 +1089,7 @@ bool my_existsfile(const char* name)
 
 bool my_existsdir(const char* name)
 {
-	if (!name) return false;
+	if (!name || android_shared_media::is_path(name)) return false;
 	const auto output = nname_to_host(name);
 	const fs::path path = host_path(output);
 	return fs::exists(path) && fs::is_directory(path);
@@ -2105,6 +2229,9 @@ void my_set_time_explicit(struct my_openfile_s* mos) noexcept
 		return nullptr;
 	}
 
+	if (android_shared_media::is_path(name))
+		return host_fopen(name, "rb");
+
 	try {
 		// zfile's text opener receives a UTF-8 host path, not a guest
 		// filesystem nname. Converting it as Latin-1 double-encodes it.
@@ -2331,7 +2458,7 @@ bool my_issamepath(const TCHAR* path1, const TCHAR* path2)
 		return false;
 	}
 
-	return _tcsicmp(path1, path2) == 0;
+	return samepath(path1, path2);
 }
 
 int my_issamevolume(const TCHAR* path1, const TCHAR* path2, TCHAR* path)

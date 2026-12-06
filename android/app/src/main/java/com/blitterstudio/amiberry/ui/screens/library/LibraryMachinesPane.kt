@@ -237,6 +237,7 @@ internal fun LibraryMachinesPane(
 	if (configs.isEmpty()) {
 		EmptyLibrary(
 			modifier = modifier,
+			launchInProgress = launchInProgress,
 			onNewMachine = onNewMachine,
 			onPlayFile = onPlayFile
 		)
@@ -324,6 +325,7 @@ internal fun LibraryMachinesPane(
 @Composable
 private fun EmptyLibrary(
 	modifier: Modifier,
+	launchInProgress: Boolean,
 	onNewMachine: (AmigaModel) -> Unit,
 	onPlayFile: () -> Unit
 ) {
@@ -357,7 +359,11 @@ private fun EmptyLibrary(
 				}
 			}
 			Spacer(modifier = Modifier.height(16.dp))
-			OutlinedButton(onClick = onPlayFile, modifier = Modifier.dpadFocusIndicator()) {
+			OutlinedButton(
+				onClick = onPlayFile,
+				enabled = !launchInProgress,
+				modifier = Modifier.dpadFocusIndicator()
+			) {
 				Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
 				Spacer(modifier = Modifier.width(8.dp))
 				Text(stringResource(R.string.library_play_file))

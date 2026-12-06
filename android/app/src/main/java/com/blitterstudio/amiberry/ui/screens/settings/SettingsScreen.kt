@@ -414,11 +414,6 @@ fun SettingsScreen(
 				romPicker.pickFiles()
 			}
 		}
-		val onImportResult: (FileManager.ImportResult) -> Unit = { result ->
-			scope.launch {
-				snackbarHostState.showSnackbar(importResultMessage(result))
-			}
-		}
 		if (wide) {
 			// Wide windows and the TV list the pages down the left, the selected page beside them.
 			Row(
@@ -448,7 +443,6 @@ fun SettingsScreen(
 						canStart = canStart,
 						importInProgress = importInProgress,
 						onImportRom = onImportRom,
-						onImportResult = onImportResult,
 						onEditMachine = ::openSaveAs,
 						pageContentFocus = pageContentFocus
 					)
@@ -481,7 +475,6 @@ fun SettingsScreen(
 					canStart = canStart,
 					importInProgress = importInProgress,
 					onImportRom = onImportRom,
-					onImportResult = onImportResult,
 					onEditMachine = ::openSaveAs,
 					pageContentFocus = pageContentFocus
 				)
@@ -699,7 +692,6 @@ private fun ColumnScope.SettingsEditorPage(
 	canStart: Boolean,
 	importInProgress: Boolean,
 	onImportRom: () -> Unit,
-	onImportResult: (FileManager.ImportResult) -> Unit,
 	onEditMachine: () -> Unit,
 	pageContentFocus: FocusRequester
 ) {
@@ -782,14 +774,12 @@ private fun ColumnScope.SettingsEditorPage(
 				when (page) {
 					SettingsPage.Overview -> OverviewPage(
 						viewModel = viewModel,
-						onEditMachine = onEditMachine,
-						importInProgress = importInProgress,
-						onImportResult = onImportResult
+						onEditMachine = onEditMachine
 					)
 					SettingsPage.Hardware -> HardwarePage(viewModel)
 					SettingsPage.DisplaySound -> DisplaySoundPage(viewModel)
 					SettingsPage.Input -> InputPage(viewModel)
-					SettingsPage.Storage -> StoragePage(viewModel = viewModel, onImportResult = onImportResult)
+					SettingsPage.Storage -> StoragePage(viewModel)
 					SettingsPage.PortsMisc -> PortsMiscPage(viewModel)
 					SettingsPage.AllSettings -> Unit
 				}

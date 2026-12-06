@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_editor_add_other_drive">Add other drive</string>
+    <string name="storage_editor_cd_disc">Disc</string>
+    <string name="storage_editor_expanded">Drive settings expanded</string>
+    <string name="storage_editor_collapsed">Drive settings collapsed</string>
+    <string name="storage_editor_source_read_only">This source does not allow writing.</string>
+    <string name="storage_editor_hardfile_name">File name</string>
+    <string name="storage_editor_creating_hardfile">Creating hardfile…</string>
+</resources>

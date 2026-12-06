@@ -32,16 +32,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.blitterstudio.amiberry.R
-import com.blitterstudio.amiberry.data.FileManager
 import com.blitterstudio.amiberry.data.model.AmigaModel
 import com.blitterstudio.amiberry.data.model.EmulatorSettings
-import com.blitterstudio.amiberry.data.model.ModelRomAvailability
 import com.blitterstudio.amiberry.data.model.installedMemory
-import com.blitterstudio.amiberry.ui.ImportInFlightGuard
 import com.blitterstudio.amiberry.ui.components.settings.CompatibilityLevelRow
 import com.blitterstudio.amiberry.ui.components.settings.SettingsSection
 import com.blitterstudio.amiberry.ui.components.settings.dpadMenuItemInitialFocus
@@ -52,7 +48,6 @@ import com.blitterstudio.amiberry.ui.components.settings.settingsSchema
 import com.blitterstudio.amiberry.ui.dpadArrowsMoveFocus
 import com.blitterstudio.amiberry.ui.dpadFieldFocusIndicator
 import com.blitterstudio.amiberry.ui.dpadFocusIndicator
-import com.blitterstudio.amiberry.ui.rememberImportInFlightGuard
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 import kotlin.math.roundToInt
 
@@ -87,15 +82,10 @@ internal fun memoryAmountDisplayValue(kb: Int): MemoryAmountDisplay {
 @Composable
 fun OverviewPage(
 	viewModel: SettingsViewModel,
-	onEditMachine: () -> Unit,
-	importInProgress: Boolean,
-	onImportResult: (FileManager.ImportResult) -> Unit
+	onEditMachine: () -> Unit
 ) {
-	val context = LocalContext.current
 	val settings = viewModel.settings
-	val roms by viewModel.availableRoms.collectAsState()
 	val floppies by viewModel.availableFloppies.collectAsState()
-	val importGuard = rememberImportInFlightGuard()
 
 	Column(
 		modifier = Modifier
@@ -221,11 +211,7 @@ fun OverviewPage(
 					driveType = settings.driveType(index),
 					onSelect = { path -> viewModel.updateSettings { s -> s.withDrivePath(index, path) } },
 					onClear = { viewModel.updateSettings { s -> s.withDrivePath(index, "") } },
-					onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } },
-					context = context,
-					importGuard = importGuard,
-					importInProgress = importInProgress,
-					onImportResult = onImportResult
+					onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } }
 				)
 				Spacer(modifier = Modifier.height(8.dp))
 			}

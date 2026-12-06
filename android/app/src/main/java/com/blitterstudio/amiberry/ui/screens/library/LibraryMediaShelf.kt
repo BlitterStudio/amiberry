@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -156,11 +157,12 @@ internal fun LibraryMediaShelfPage(
 		verticalArrangement = Arrangement.spacedBy(4.dp)
 	) {
 		item(key = "header") {
-			Row(
+			FlowRow(
 				modifier = Modifier
 					.fillMaxWidth()
 					.padding(bottom = 4.dp),
-				verticalAlignment = Alignment.CenterVertically
+				horizontalArrangement = if (shelf == MediaShelf.Recent) Arrangement.Start else Arrangement.End,
+				itemVerticalAlignment = Alignment.CenterVertically
 			) {
 				Text(
 					text = when (shelf) {
@@ -172,7 +174,7 @@ internal fun LibraryMediaShelfPage(
 					},
 					style = MaterialTheme.typography.bodySmall,
 					color = MaterialTheme.colorScheme.onSurfaceVariant,
-					modifier = Modifier.weight(1f)
+					modifier = if (shelf == MediaShelf.Recent) Modifier.weight(1f) else Modifier.fillMaxWidth()
 				)
 				if (shelf == MediaShelf.Recent) {
 					if (recentItems.isNotEmpty()) {
@@ -204,7 +206,7 @@ internal fun LibraryMediaShelfPage(
 								Icon(Icons.Default.Add, contentDescription = null)
 							}
 							Spacer(modifier = Modifier.width(8.dp))
-							Text(stringResource(if (importInProgress) R.string.action_importing else R.string.action_import))
+							Text(stringResource(if (importInProgress) R.string.library_copying else R.string.library_copy_to_library))
 						}
 						ImportMenu(
 							expanded = showImportMenu,
@@ -866,7 +868,7 @@ private fun ImportMenu(
 ) {
 	DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
 		DropdownMenuItem(
-			text = { Text(stringResource(R.string.action_import_files)) },
+			text = { Text(stringResource(R.string.library_copy_files)) },
 			modifier = Modifier.dpadFocusIndicator(),
 			leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
 			onClick = {
@@ -875,7 +877,7 @@ private fun ImportMenu(
 			}
 		)
 		DropdownMenuItem(
-			text = { Text(stringResource(R.string.action_import_folder)) },
+			text = { Text(stringResource(R.string.library_copy_folder)) },
 			modifier = Modifier.dpadFocusIndicator(),
 			leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
 			onClick = {
@@ -885,7 +887,7 @@ private fun ImportMenu(
 		)
 		if (hasDocumentPicker) {
 			DropdownMenuItem(
-				text = { Text(stringResource(R.string.file_manager_browse_device)) },
+				text = { Text(stringResource(R.string.library_copy_from_device)) },
 				modifier = Modifier.dpadFocusIndicator(),
 				leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null) },
 				onClick = {

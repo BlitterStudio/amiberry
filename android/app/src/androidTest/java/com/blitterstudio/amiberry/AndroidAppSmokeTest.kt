@@ -2,12 +2,14 @@ package com.blitterstudio.amiberry
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.blitterstudio.amiberry.ui.MainActivity
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,6 +44,31 @@ class AndroidAppSmokeTest {
 
 		composeRule.onNodeWithTag("input-port1-dropdown").performClick()
 		composeRule.onNodeWithTag("input-port1-option-onscreen_joy").assertIsDisplayed()
+	}
+
+	@Test
+	fun cancellingEitherAddHardfileFlowDoesNotLeaveAMount() {
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		composeRule.onNodeWithTag("settings-page-4").performScrollTo().performClick()
+
+		fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))
+		fun countMounts() = composeRule.onAllNodesWithContentDescription(
+			composeRule.activity.getString(R.string.settings_storage_remove_hard_drive)
+		).fetchSemanticsNodes().size
+
+		val before = countMounts()
+		val add = text(R.string.settings_storage_add_hard_drive)
+		add.assertIsDisplayed().performClick()
+		text(R.string.media_browse_files).assertIsDisplayed()
+		text(android.R.string.cancel).performClick()
+		assertEquals(before, countMounts())
+
+		add.performClick()
+		text(R.string.media_create_blank_hardfile).performClick()
+		text(R.string.settings_storage_create_hardfile).assertIsDisplayed()
+		text(R.string.action_cancel).performClick()
+		assertEquals(before, countMounts())
 	}
 
 	private fun waitForText(text: String) {

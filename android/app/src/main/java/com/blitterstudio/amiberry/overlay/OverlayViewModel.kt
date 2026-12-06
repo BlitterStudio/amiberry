@@ -133,7 +133,7 @@ class OverlayViewModel(application: Application) : AndroidViewModel(application)
 	/** gui_ask_disk's recovery dialog; null when none is open. */
 	var recovery by mutableStateOf<FloppyRecoveryRequest?>(null)
 		private set
-	/** The recovery dialog is listing replacement images (Locate pressed). */
+	/** The recovery dialog's replacement chooser is open (Locate pressed). */
 	var recoveryPicking by mutableStateOf(false)
 		private set
 	/** The on-screen keyboard's keys; its posts go through [OverlayNative.key]. */
@@ -148,7 +148,6 @@ class OverlayViewModel(application: Application) : AndroidViewModel(application)
 	private val files = FileRepository.getInstance(application)
 	val floppies: StateFlow<List<AmigaFile>> = files.floppies
 	val cdImages: StateFlow<List<AmigaFile>> = files.cdImages
-	val scanning: StateFlow<Boolean> = files.isScanning
 
 	/** Hides the overlay's view; set by [OverlayHost]. */
 	internal var hideView: () -> Unit = {}
@@ -233,14 +232,20 @@ class OverlayViewModel(application: Application) : AndroidViewModel(application)
 		notifyDialogsChanged()
 	}
 
-	/** Locate: list the replacement images for the recovery dialog. */
+	/** Locate: choose a replacement image for the recovery dialog. */
 	fun openRecoveryPicker() {
 		recoveryPicking = true
 	}
 
-	/** Back from the replacement list: the recovery dialog again. */
+	/** Cancel Locate: return to the recovery dialog without answering the native request. */
 	fun closeRecoveryPicker() {
 		recoveryPicking = false
+	}
+
+	internal fun locateRecovery(request: FloppyRecoveryRequest, path: String) {
+		if (recovery === request && recoveryPicking) {
+			answerRecovery(OverlayNative.RECOVERY_LOCATE, path)
+		}
 	}
 
 	/** The recovery dialog's answer: [OverlayNative.RECOVERY_*] with the chosen path. */
@@ -366,8 +371,9 @@ class OverlayViewModel(application: Application) : AndroidViewModel(application)
 
 	fun showKeyboard() = close(OverlayNative.CLOSE_KEYBOARD)
 
-	fun insert(target: MediaTarget, path: String) {
-		when (target) {
+	internal fun insert(picker: OverlayPage.Picker, path: String) {
+		if (!menuUp || menu.page !== picker) return
+		when (val target = picker.target) {
 			is MediaTarget.Floppy -> OverlayNative.insertFloppy(target.drive, path)
 			MediaTarget.Cd -> OverlayNative.insertCd(path)
 			is MediaTarget.Swapper -> setSwapperEntry(target.index, path)

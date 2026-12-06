@@ -56,7 +56,6 @@ class DirectImportGuardArchitectureTest {
 	@Test
 	fun `settings direct imports are guarded and controls show busy state`() {
 		val settings = source("screens/settings/SettingsScreen.kt")
-		val storage = source("screens/settings/StoragePage.kt")
 
 		assertTrue(
 			"SettingsScreen should remember a direct import guard for ROM imports.",
@@ -70,18 +69,6 @@ class DirectImportGuardArchitectureTest {
 			"SettingsScreen setup ROM import button should be disabled while a direct import is active.",
 			Regex("""Button\([\s\S]*enabled = !importInProgress""")
 				.containsMatchIn(settings)
-		)
-		assertTrue(
-			"StoragePage should remember a direct import guard for floppy imports.",
-			storage.contains("val importGuard = rememberImportInFlightGuard()")
-		)
-		assertTrue(
-			"StoragePage should guard direct floppy import callbacks.",
-			storage.contains("launchImportGuarded(importGuard)")
-		)
-		assertTrue(
-			"StoragePage should show an importing label while direct floppy import is active.",
-			storage.contains("R.string.action_importing")
 		)
 	}
 

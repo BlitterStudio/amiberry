@@ -94,6 +94,25 @@ public class AmiberryActivity extends SDLActivity {
 		enterImmersiveMode();
 	}
 
+	/** Reopen a persisted document from the emulation process, for native disk I/O. */
+	public int openSharedMedia(String path, String mode) {
+		return com.blitterstudio.amiberry.data.SharedMedia.openForNative(this, path, mode);
+	}
+
+	@Override
+	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+		if (overlay == null || !overlay.onActivityResult(requestCode, resultCode, data)) {
+			super.onActivityResult(requestCode, resultCode, data);
+		}
+	}
+
+	@Override
+	public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+		if (overlay == null || !overlay.onRequestPermissionsResult(requestCode, permissions, grantResults)) {
+			super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+		}
+	}
+
 	@Override
 	protected void onStart() {
 		super.onStart();

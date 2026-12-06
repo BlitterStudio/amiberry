@@ -52,9 +52,8 @@ object OverlaySettings {
 		(0 until 20).map { "diskimage$it" }
 
 	/**
-	 * The in-game overlay changes settings through the live native bridge; it
-	 * has no file browser or keyboard recorder, so paths, text and hotkeys
-	 * stay in the machine editor.
+	 * Generic live settings rows don't edit paths, text or hotkeys; those
+	 * fields stay in the machine editor.
 	 */
 	fun supportsInlineRow(option: SettingsSchema.Option): Boolean =
 		SettingsGroups.rowKind(option) in setOf(

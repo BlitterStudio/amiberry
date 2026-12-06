@@ -1,6 +1,7 @@
 package com.blitterstudio.amiberry.overlay
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -9,7 +10,15 @@ import android.view.ViewGroup
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.setViewTreeOnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.ComposeView
+import androidx.core.app.ActivityCompat
+import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -41,7 +50,28 @@ class OverlayHost(
 	private val layout: ViewGroup,
 	/** SDL's surface, which gets the focus back when the menu closes. */
 	private val sdlSurface: View
-) : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner, OnBackPressedDispatcherOwner {
+) : LifecycleOwner, SavedStateRegistryOwner, ViewModelStoreOwner, OnBackPressedDispatcherOwner, ActivityResultRegistryOwner {
+	override val activityResultRegistry = object : ActivityResultRegistry() {
+		override fun <I, O> onLaunch(
+			requestCode: Int,
+			contract: ActivityResultContract<I, O>,
+			input: I,
+			options: ActivityOptionsCompat?
+		) {
+			val intent = contract.createIntent(activity, input)
+			if (intent.action == RequestMultiplePermissions.ACTION_REQUEST_PERMISSIONS) {
+				val permissions = requireNotNull(intent.getStringArrayExtra(RequestMultiplePermissions.EXTRA_PERMISSIONS))
+				ActivityCompat.requestPermissions(activity, permissions, requestCode)
+			} else {
+				ActivityCompat.startActivityForResult(activity, intent, requestCode, options?.toBundle())
+			}
+		}
+	}
+
+	private companion object {
+		const val ACTIVITY_RESULT_STATE = "amiberry.overlay.activityResult"
+	}
+
 	private val lifecycleRegistry = LifecycleRegistry(this)
 	private val savedState = SavedStateRegistryController.create(this)
 	override val lifecycle: Lifecycle get() = lifecycleRegistry
@@ -74,6 +104,7 @@ class OverlayHost(
 
 	fun onCreate(savedInstanceState: Bundle?) {
 		savedState.performAttach()
+		activityResultRegistry.onRestoreInstanceState(savedInstanceState?.getBundle(ACTIVITY_RESULT_STATE))
 		savedState.performRestore(savedInstanceState)
 		lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 		// The menu leaves touch mode for its D-pad focus; SDL's surface gets the
@@ -94,7 +125,20 @@ class OverlayHost(
 
 	fun onStop() = lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
 
-	fun onSaveInstanceState(outState: Bundle) = savedState.performSave(outState)
+	fun onSaveInstanceState(outState: Bundle) {
+		savedState.performSave(outState)
+		outState.putBundle(ACTIVITY_RESULT_STATE, Bundle().also(activityResultRegistry::onSaveInstanceState))
+	}
+
+	fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean =
+		activityResultRegistry.dispatchResult(requestCode, resultCode, data)
+
+	fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray): Boolean =
+		activityResultRegistry.dispatchResult(
+			requestCode, Activity.RESULT_OK,
+			Intent().putExtra(RequestMultiplePermissions.EXTRA_PERMISSIONS, permissions)
+				.putExtra(RequestMultiplePermissions.EXTRA_PERMISSION_GRANT_RESULTS, results)
+		)
 
 	fun onDestroy() {
 		lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
@@ -286,11 +330,13 @@ class OverlayHost(
 		return ComposeView(activity).apply {
 			visibility = View.GONE
 			setContent {
-				AmiberryTheme {
-					// The menu while its loop runs; otherwise only the native
-					// dialogs (a message box or the recovery requester over a
-					// running emulation) compose.
-					if (viewModel.menuUp) OverlayScreen(viewModel) else OverlayDialogs(viewModel)
+				CompositionLocalProvider(LocalActivityResultRegistryOwner provides this@OverlayHost) {
+					AmiberryTheme {
+						// The menu while its loop runs; otherwise only the native
+						// dialogs (a message box or the recovery requester over a
+						// running emulation) compose.
+						if (viewModel.menuUp) OverlayScreen(viewModel) else OverlayDialogs(viewModel)
+					}
 				}
 			}
 			layout.addView(this, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
