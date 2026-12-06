@@ -958,47 +958,34 @@ struct MountSections: View {
 	/// The new hardfile's entry, edited once the create sheet has gone:
 	/// SwiftUI presents one sheet at a time.
 	@State private var createdEntry: String?
-	@State private var choosingTape = false
 
 	var body: some View {
-		Group {
-			Section("Hard Drives") {
-				if model.store.mounts.isEmpty {
-					Text("No drives are mounted.").foregroundStyle(.secondary)
+		Section {
+			Button("Add Hardfile\u{2026}") { addHardfile() }
+			Menu("Other Drive Options") {
+				Button("Add Folder\u{2026}") { addFolder() }
+				Button("Add Archive\u{2026}") { addArchive() }
+				Button("Add CD Drive") { add(kind: "cd") }
+				Menu("Add Tape Drive") {
+					Button("Folder\u{2026}") { addTape(folder: true) }
+					Button("Image File\u{2026}") { addTape(folder: false) }
 				}
-				ForEach(Array(model.store.mounts.enumerated()), id: \.offset) { index, entry in
-					MountRow(store: model.store, entry: entry) {
-						editing = MountEdit(index: index, entry: entry)
-					} remove: {
-						model.store.removeMount(at: index)
-					}
+				Button("Create Hardfile\u{2026}") { showingCreateHardfile = true }
+			}
+			if model.store.mounts.isEmpty {
+				Text("No drives are mounted.").foregroundStyle(.secondary)
+			}
+			ForEach(Array(model.store.mounts.enumerated()), id: \.offset) { index, entry in
+				MountRow(store: model.store, entry: entry) {
+					editing = MountEdit(index: index, entry: entry)
+				} remove: {
+					model.store.removeMount(at: index)
 				}
 			}
-			Section {
-				// Borderless: in an iOS form row a bordered button takes
-				// the whole row's tap, so every button in it would fire.
-				HStack {
-					Button("Add Folder\u{2026}") { addFolder() }
-					Button("Add Archive\u{2026}") { addArchive() }
-					Button("Add Hardfile\u{2026}") { addHardfile() }
-				}
-				.buttonStyle(.borderless)
-				HStack {
-					Button("Add CD Drive") { add(kind: "cd") }
-					Button("Add Tape Drive\u{2026}") { choosingTape = true }
-					Button("Create Hardfile\u{2026}") { showingCreateHardfile = true }
-				}
-				.buttonStyle(.borderless)
-			} footer: {
-				Text("Drives attach when the emulation starts or resets.")
-			}
-		}
-		// A tape drive needs its folder or image before the layer can start
-		// an entry for it.
-		.confirmationDialog("Add a tape drive from", isPresented: $choosingTape) {
-			Button("A Folder\u{2026}") { addTape(folder: true) }
-			Button("An Image File\u{2026}") { addTape(folder: false) }
-			Button("Cancel", role: .cancel) {}
+		} header: {
+			Text("Hard Drives")
+		} footer: {
+			Text("Drives attach when the emulation starts or resets.")
 		}
 		.sheet(item: $editing) { edit in
 			MountPropertiesSheet(model: model, edit: edit)
