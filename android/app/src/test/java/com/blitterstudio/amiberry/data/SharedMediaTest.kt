@@ -39,4 +39,14 @@ class SharedMediaTest {
 		assertEquals(!shared.canWrite(), picked.media.readOnly)
 		assertNull(picked.uri)
 	}
+
+	@Test
+	fun `adding a directory refuses archive files but archive and volume pickers accept them`() {
+		val archive = folder.newFile("Work.zip")
+		assertEquals(SharedMedia.Pick.Unsupported, SharedMedia.localPick(StorageMediaKind.Directory, archive))
+		for (kind in listOf(StorageMediaKind.Archive, StorageMediaKind.DirectoryOrArchive)) {
+			val picked = SharedMedia.localPick(kind, archive) as SharedMedia.Pick.Original
+			assertEquals(archive.path, picked.media.path)
+		}
+	}
 }

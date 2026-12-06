@@ -27,8 +27,12 @@ The launcher writes the whole machine a Quick Start model builds into its config
 
 Changing the model keeps the inserted disks and CD. A medium the new model has no drive for (floppies on a CD32, a CD on an A500) is ejected, and a message offers Undo. Quick Start opens in **Recent** once something was launched, in **WHDLoad** when games are installed, and in **Disk** otherwise.
 
+To return to an unfinished machine from the Library, choose **Continue editing draft**. If opening a different machine would replace the draft, choose **Continue editing** to return without saving or discarding it.
+
 ### Settings coverage
 The launcher's Settings tabs show every option of the shared settings layer that means something on Android: each tab's own controls first, then one section per settings group (CPU, MMU, FPU, CPU speed, JIT; Chipset, Advanced chipset and Genlock, which start collapsed; Memory and ROMs; Display and Filters; Sound; Autofire, controllers and mouse, and On-screen controls; Floppy, CD and Filesystem), and a **Misc** tab for the miscellaneous options, expansions and the protection dongle. An option that is unavailable in the current machine is dimmed, and its section says why once. The second to fourth memory boards of a kind appear once the board before is fitted. The classic settings window is gone: expansion and accelerator boards, custom controls and the disk swapper list have their own editors, and the settings the window kept to itself (its theme and scale, the Quickstart panel's options) no longer exist on Android.
+
+On phones and tablets, **On-screen controls** follows **Port assignments** on the Input page. **Parallel port adapter**, **Keyboard shortcuts**, and the controller and mouse options start collapsed.
 
 Options for host windows, devices, serial ports, MIDI and PowerPC do not apply on Android and are not shown.
 
@@ -57,7 +61,7 @@ Imports use the system document picker. Where none exists (Google TV resolves it
 
 Use **Insert**, **Change file**, or **Add hardfile** to choose an image from the Library or browse for one. Browsing uses the original without copying; writes to an attached writable image go back to that file. Android remembers access to documents selected in the system picker. If the file moves or access is revoked, use **Locate file** to reconnect it. Some providers only supply a stream or read-only access. Choose **Copy and attach** to store a separate usable copy when offered, or **Attach read-only** to keep using the original without writing to it.
 
-Folders and disc sets such as CUE/BIN use **Browse device storage** so Amiberry can access the whole set. Keep companion files together. This browser uses the same storage permission as the import browser and is also used on TVs without a system picker.
+**Add directory** lets you browse folders on the device; use **Add archive** for a file instead. Disc sets such as CUE/BIN use **Browse device storage** so Amiberry can access all of their files. Keep companion files together. This browser uses the same storage permission as the import browser and is also used on TVs without a system picker.
 
 **Hard drives** is at the top of Storage. It can add hardfiles, folders, archives, IDE or SCSI CD drives, and tape drives. **Create blank hardfile** creates a raw or dynamic VHD image in `HardDrives`. Android does not expose physical drives to the app. The Controller list shows controllers for the machine and its expansion boards; the machine's built-in controller is **IDE (Auto)** or **SCSI (Auto)**.
 

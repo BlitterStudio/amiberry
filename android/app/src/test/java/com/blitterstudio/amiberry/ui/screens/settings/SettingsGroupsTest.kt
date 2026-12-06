@@ -234,6 +234,9 @@ class SettingsGroupsTest {
 				"adv_chipset", "z3mapping,a3000mem_size,mbresmem_size,megachipmem_size",
 				"boot_rom_uae,uaeboard,rtc_file,maprom,kickshifter", "genlock",
 				"display",
+				"joyport2,joyport2autofire,joyport3,joyport3autofire",
+				"amiberry.open_gui,amiberry.quit_amiberry,amiberry.action_replay,amiberry.fullscreen_toggle,amiberry.minimize,amiberry.screenshot,amiberry.debugger_trigger,amiberry.left_amiga,amiberry.right_amiga",
+				"input",
 				"uae_hide_autoconfig,scsidevice_disable,native_code",
 				"log_illegal_mem,debug_mem,cpu_halt_auto_reset"
 			),

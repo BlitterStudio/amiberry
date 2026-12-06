@@ -74,18 +74,17 @@ private sealed interface BrowserListing {
 
 /**
  * A full-screen browser of the device's storage and USB drives. Folders open on OK/tap;
- * files with one of [extensions] are picked ([multiple]: ticked, then Import) and
- * [allowFolder] adds "Import this folder". Back goes up a folder, and closes at the top.
+ * [onPickFiles] enables file selection ([multiple]: ticked, then Import);
+ * [onPickFolder] enables choosing the current folder. Back goes up, and closes at the top.
  */
 @Composable
 internal fun DeviceFileBrowserDialog(
 	extensions: Set<String>,
 	acceptsFileName: ((String) -> Boolean)? = null,
 	multiple: Boolean,
-	allowFolder: Boolean,
 	onDismiss: () -> Unit,
-	onPickFiles: (List<File>) -> Unit,
-	onPickFolder: (File) -> Unit,
+	onPickFiles: ((List<File>) -> Unit)?,
+	onPickFolder: ((File) -> Unit)?,
 	folderLabelRes: Int? = null
 ) {
 	val context = LocalContext.current
@@ -96,16 +95,21 @@ internal fun DeviceFileBrowserDialog(
 	// The folder just left, so going up puts focus back on it.
 	var cameFrom by remember { mutableStateOf<File?>(null) }
 	var selected by remember { mutableStateOf<Set<File>>(emptySet()) }
+	val allowFiles = onPickFiles != null
+	val pickMultiple = multiple && allowFiles
 
-	val listing by produceState<BrowserListing>(BrowserListing.Loading, currentDir) {
+	val listing by produceState<BrowserListing>(BrowserListing.Loading, currentDir, allowFiles) {
 		val dir = currentDir
 		value = withContext(Dispatchers.IO) {
 			if (dir == null) {
 				BrowserListing.Roots(DeviceStorage.roots(context).also { roots = it })
 			} else {
-				BrowserListing.Folder(DeviceStorage.entries(dir, extensions, acceptsFileName ?: {
-					extensions.isEmpty() || it.substringAfterLast('.', "").lowercase() in extensions
-				}))
+				val accepts = when {
+					!allowFiles -> { _: String -> false }
+					acceptsFileName != null -> acceptsFileName
+					else -> { name: String -> extensions.isEmpty() || name.substringAfterLast('.', "").lowercase() in extensions }
+				}
+				BrowserListing.Folder(DeviceStorage.entries(dir, extensions, accepts))
 			}
 		}
 	}
@@ -156,7 +160,7 @@ internal fun DeviceFileBrowserDialog(
 								BrowserRow(root.dir, root.label, rootIcon(root.kind), isFolder = true)
 							},
 							focusFile = cameFrom,
-							multiple = multiple,
+							multiple = pickMultiple,
 							selected = selected,
 							emptyText = stringResource(R.string.device_browser_no_storage),
 							onOpen = ::open,
@@ -173,31 +177,35 @@ internal fun DeviceFileBrowserDialog(
 								)
 							}.orEmpty(),
 							focusFile = cameFrom,
-							multiple = multiple,
+							multiple = pickMultiple,
 							selected = selected,
 							emptyText = stringResource(
-								if (current.entries == null) R.string.device_browser_unreadable else R.string.device_browser_empty
+								when {
+									current.entries == null -> R.string.device_browser_unreadable
+									!allowFiles -> R.string.device_browser_no_folders
+									else -> R.string.device_browser_empty
+								}
 							),
 							onOpen = ::open,
 							onToggle = { file -> selected = if (file in selected) selected - file else selected + file },
-							onPick = { file -> onPickFiles(listOf(file)) }
+							onPick = { file -> onPickFiles?.invoke(listOf(file)) }
 						)
 					}
 				}
 				val dir = currentDir
-				if (dir != null && (allowFolder || multiple)) {
+				if (dir != null && (onPickFolder != null || pickMultiple)) {
 					HorizontalDivider()
 					Row(
 						modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
 						horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
 						verticalAlignment = Alignment.CenterVertically
 					) {
-						if (allowFolder) {
+						if (onPickFolder != null) {
 							OutlinedButton(onClick = { onPickFolder(dir) }, modifier = Modifier.dpadFocusIndicator()) {
 								Text(stringResource(folderLabelRes ?: R.string.device_browser_import_folder))
 							}
 						}
-						if (multiple) {
+						if (multiple && onPickFiles != null) {
 							Button(
 								onClick = { onPickFiles(selected.sortedBy { it.name.lowercase() }) },
 								enabled = selected.isNotEmpty(),

@@ -110,13 +110,16 @@ internal fun MediaChooser(
 	var busy by remember { mutableStateOf(false) }
 	var pending by remember { mutableStateOf<SharedMedia.Pick?>(null) }
 	val archives by produceState(emptyList<AmigaFile>(), kind) {
-		if (kind == StorageMediaKind.Directory || kind == StorageMediaKind.Archive || kind == StorageMediaKind.Tape) {
+		if (kind == StorageMediaKind.DirectoryOrArchive || kind == StorageMediaKind.Archive || kind == StorageMediaKind.Tape) {
 			value = withContext(Dispatchers.IO) {
 				FileManager.scanDirectory(FileManager.getCategoryDir(context, FileCategory.HARD_DRIVES), kind.extensions, FileCategory.HARD_DRIVES)
 			}
 		}
 	}
-	val choices = remember(files, archives, kind) { (files + archives).distinctBy { it.path }.filter { kind.acceptsFile(it.name) } }
+	val choices = remember(files, archives, kind) {
+		if (kind == StorageMediaKind.Directory) emptyList()
+		else (files + archives).distinctBy { it.path }.filter { kind.acceptsFile(it.name) }
+	}
 
 	suspend fun attach(original: SharedMedia.Pick.Original) {
 		val remembered = withContext(Dispatchers.IO) { SharedMedia.rememberAccess(context, original) }
@@ -179,8 +182,13 @@ internal fun MediaChooser(
 				SharedMedia.Pick.Unavailable -> Text(stringResource(R.string.media_unavailable))
 				null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
 					if (busy) CircularProgressIndicator()
-					MediaButton(R.string.media_browse_files, picker::pickFiles, enabled = !busy, initialFocus = true)
-					if (kind.allowsFolder) MediaButton(R.string.media_browse_folders, picker::browseFolders, enabled = !busy)
+					if (kind != StorageMediaKind.Directory) {
+						MediaButton(R.string.media_browse_files, picker::pickFiles, enabled = !busy, initialFocus = true)
+					}
+					if (kind.allowsFolder) {
+						MediaButton(R.string.media_browse_folders, picker::browseFolders, enabled = !busy,
+							initialFocus = kind == StorageMediaKind.Directory)
+					}
 					if (onCreate != null) MediaButton(R.string.media_create_blank_hardfile, onCreate, enabled = !busy)
 					if (choices.isNotEmpty()) {
 						Text(stringResource(R.string.media_from_library), style = MaterialTheme.typography.titleSmall)
@@ -209,7 +217,7 @@ internal fun MediaChooser(
 					process {
 						val name = FileManager.getDisplayName(context, prompt.uri).orEmpty()
 						val result = when (kind) {
-							StorageMediaKind.Directory, StorageMediaKind.Archive -> FileManager.importMountArchiveWithResult(context, prompt.uri)
+							StorageMediaKind.DirectoryOrArchive, StorageMediaKind.Archive -> FileManager.importMountArchiveWithResult(context, prompt.uri)
 							StorageMediaKind.Tape -> FileManager.importTapeImageWithResult(context, prompt.uri)
 							else -> kind.category(name)?.let { FileManager.importFileWithResult(context, prompt.uri, it) }
 						}
@@ -238,6 +246,7 @@ private val StorageMediaKind.titleRes: Int get() = when (this) {
 	StorageMediaKind.Cd -> R.string.media_choose_cd
 	StorageMediaKind.Hardfile -> R.string.media_choose_hardfile
 	StorageMediaKind.Directory -> R.string.media_choose_directory
+	StorageMediaKind.DirectoryOrArchive -> R.string.media_choose_directory_or_archive
 	StorageMediaKind.Archive -> R.string.media_choose_archive
 	StorageMediaKind.Tape -> R.string.media_choose_tape
 	StorageMediaKind.Playable -> R.string.media_choose_playable

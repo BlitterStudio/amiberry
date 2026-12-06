@@ -110,6 +110,21 @@ class SettingsOptionRowsTest {
 	}
 
 	@Test
+	fun `only drives set to FloppyBridge show a bridge mode`() {
+		val baseline = EmulatorSettings(floppy0Type = 0, floppy1Type = 1, floppy2Type = -1, floppy3Type = -1)
+		fun visibleModes(settings: EmulatorSettings) = (0..3).filter {
+			SettingsOptionRows.shows("floppy${it}subtype", settings, hasTouchScreen = true)
+		}
+
+		assertTrue(visibleModes(baseline).isEmpty())
+		for (index in 0..3) {
+			val bridge = baseline.withDriveType(index, 8)
+			assertEquals(listOf(index), visibleModes(bridge))
+			assertTrue(visibleModes(bridge.withDriveType(index, -1)).isEmpty())
+		}
+	}
+
+	@Test
 	fun `options without a rule of their own show wherever they are`() {
 		val settings = EmulatorSettings()
 		listOf("cpu_model", "mmu_model", "sound_output", "use_gui").forEach { id ->

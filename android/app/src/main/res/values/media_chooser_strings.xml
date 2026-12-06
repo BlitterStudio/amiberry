@@ -16,7 +16,8 @@
     <string name="media_choose_floppy">Choose a floppy image</string>
     <string name="media_choose_cd">Choose a CD image</string>
     <string name="media_choose_hardfile">Choose a hardfile</string>
-    <string name="media_choose_directory">Choose a folder or archive</string>
+    <string name="media_choose_directory">Choose a directory</string>
+    <string name="media_choose_directory_or_archive">Choose a folder or archive</string>
     <string name="media_choose_archive">Choose an archive</string>
     <string name="media_choose_tape">Choose a tape image or folder</string>
     <string name="media_choose_playable">Choose media to play</string>

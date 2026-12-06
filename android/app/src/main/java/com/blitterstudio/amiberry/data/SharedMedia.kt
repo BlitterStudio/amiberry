@@ -12,15 +12,16 @@ import java.io.File
 import java.util.Base64
 
 internal enum class StorageMediaKind {
-	Floppy, Cd, Hardfile, Directory, Archive, Tape, Playable;
+	Floppy, Cd, Hardfile, Directory, DirectoryOrArchive, Archive, Tape, Playable;
 
-	val allowsFolder get() = this == Directory || this == Tape
+	val allowsFolder get() = this == Directory || this == DirectoryOrArchive || this == Tape
 	val extensions: Set<String> by lazy {
 		when (this) {
 			Floppy -> FileCategory.FLOPPIES.extensions
 			Cd -> FileCategory.CD_IMAGES.extensions + "ccd"
 			Hardfile -> FileCategory.HARD_DRIVES.extensions
-			Directory, Archive -> archiveExtensions
+			Directory -> emptySet()
+			DirectoryOrArchive, Archive -> archiveExtensions
 			Tape -> archiveExtensions + setOf("tar", "tape")
 			Playable -> Floppy.extensions + Cd.extensions + FileCategory.WHDLOAD_GAMES.extensions
 		}
@@ -41,7 +42,7 @@ internal enum class StorageMediaKind {
 			in FileCategory.WHDLOAD_GAMES.extensions -> FileCategory.WHDLOAD_GAMES
 			else -> null
 		}
-		Directory, Archive, Tape -> null
+		Directory, DirectoryOrArchive, Archive, Tape -> null
 	}
 
 	companion object {

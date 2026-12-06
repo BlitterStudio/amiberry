@@ -46,6 +46,7 @@ import kotlin.math.roundToInt
  * names the rest.
  */
 object SettingsOptionRows {
+	private const val FLOPPY_BRIDGE_DRIVE_TYPE = 8
 
 	/**
 	 * The options whose row a page defines: a device list the schema cannot
@@ -71,12 +72,17 @@ object SettingsOptionRows {
 	 * Whether the option's row shows at all: the pages hide these until they
 	 * mean something (the launcher's constraints reset the touch controls on
 	 * a device without a touchscreen; the analog mouse map needs a port-1
-	 * controller with the system mouse kept on port 0).
+	 * controller with the system mouse kept on port 0; a FloppyBridge mode
+	 * belongs to a drive configured for FloppyBridge.
 	 */
 	fun shows(id: String, settings: EmulatorSettings, hasTouchScreen: Boolean): Boolean = when (id) {
 		"amiberry.onscreen_joystick", "amiberry.vkbd_touch_button" -> hasTouchScreen
 		"joyport1mousemap", "input.joymouse_speed_analog" ->
 			portSupportsMouseMap(1, settings.joyport1, settings.joyport0)
+		"floppy0subtype" -> settings.floppy0Type == FLOPPY_BRIDGE_DRIVE_TYPE
+		"floppy1subtype" -> settings.floppy1Type == FLOPPY_BRIDGE_DRIVE_TYPE
+		"floppy2subtype" -> settings.floppy2Type == FLOPPY_BRIDGE_DRIVE_TYPE
+		"floppy3subtype" -> settings.floppy3Type == FLOPPY_BRIDGE_DRIVE_TYPE
 		else -> true
 	}
 }
@@ -98,9 +104,9 @@ fun SettingsOptionRow(id: String, viewModel: SettingsViewModel, sectionTitle: St
 	val schema = settingsSchema() ?: return
 	val option = schema.option(id) ?: return
 	val settings = viewModel.settings
-	val state = remember(settings, schema) { settings.schemaState(schema) }
 	val touch = hasTouchScreen()
 	if (!SettingsOptionRows.shows(id, settings, touch)) return
+	val state = remember(settings, schema) { settings.schemaState(schema) }
 	fun available(candidate: String) = SettingsControlAvailability.isAvailable(state, candidate, schema)
 
 	when (id) {

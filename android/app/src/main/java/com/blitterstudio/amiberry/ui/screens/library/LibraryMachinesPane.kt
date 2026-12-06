@@ -937,20 +937,21 @@ private fun LoadedInSettingsChip(modifier: Modifier = Modifier) {
 }
 
 /**
- * Asks before Edit or New Machine replaces what the editor holds: Save (the default for
- * D-pad focus, so an OK pressed at once keeps the edits), Don't Save or Cancel.
+ * Asks before Edit or New Machine replaces what the editor holds. Save keeps D-pad
+ * default focus; Continue editing returns to the editor without replacing the draft.
  */
 @Composable
 internal fun UnsavedSettingsDialog(
 	message: String,
 	onSave: () -> Unit,
 	onDontSave: () -> Unit,
-	onCancel: () -> Unit
+	onContinueEditing: () -> Unit,
+	onDismiss: () -> Unit
 ) {
 	val saveFocus = remember { FocusRequester() }
 	LaunchedEffect(Unit) { saveFocus.requestFocus() }
 	AlertDialog(
-		onDismissRequest = onCancel,
+		onDismissRequest = onDismiss,
 		title = { Text(stringResource(R.string.dialog_unsaved_changes_title)) },
 		text = { Text(message) },
 		confirmButton = {
@@ -963,8 +964,8 @@ internal fun UnsavedSettingsDialog(
 				TextButton(onClick = onDontSave, modifier = Modifier.dpadFocusIndicator()) {
 					Text(stringResource(R.string.action_dont_save))
 				}
-				TextButton(onClick = onCancel, modifier = Modifier.dpadFocusIndicator()) {
-					Text(stringResource(R.string.action_cancel))
+				TextButton(onClick = onContinueEditing, modifier = Modifier.dpadFocusIndicator()) {
+					Text(stringResource(R.string.action_continue_editing))
 				}
 			}
 		}

@@ -114,7 +114,8 @@ object SettingsGroups {
 		SettingsPage.Input to listOf(
 			Placement(
 				R.string.settings_section_parallel_port_adapter,
-				ids = listOf("joyport2", "joyport2autofire", "joyport3", "joyport3autofire")
+				ids = listOf("joyport2", "joyport2autofire", "joyport3", "joyport3autofire"),
+				collapsed = true
 			),
 			Placement(
 				R.string.settings_section_keyboard_shortcuts,
@@ -122,9 +123,10 @@ object SettingsGroups {
 					"amiberry.open_gui", "amiberry.quit_amiberry", "amiberry.action_replay",
 					"amiberry.fullscreen_toggle", "amiberry.minimize", "amiberry.screenshot",
 					"amiberry.debugger_trigger", "amiberry.left_amiga", "amiberry.right_amiga"
-				)
+				),
+				collapsed = true
 			),
-			Placement(R.string.settings_input_controller_options_title, group = "input"),
+			Placement(R.string.settings_input_controller_options_title, group = "input", collapsed = true),
 			Placement(R.string.settings_input_on_screen_controls_title, group = "onscreen")
 		),
 		SettingsPage.Storage to listOf(

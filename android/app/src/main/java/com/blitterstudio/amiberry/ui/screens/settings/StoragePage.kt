@@ -136,7 +136,7 @@ fun StoragePage(viewModel: SettingsViewModel) {
 	var mountSource by rememberSaveable { mutableStateOf<MountSource?>(null) }
 	var creatingHardfile by rememberSaveable { mutableStateOf(false) }
 	var hardfileError by remember { mutableStateOf<Int?>(null) }
-	val archives = if (mountSource?.kind == MountKind.Directory || mountSource?.kind == MountKind.Tape ||
+	val archives = if (mountSource == MountSource.Archive || mountSource == MountSource.Tape ||
 		settings.hardDrives.any { it.kind == MountKind.Directory || it.kind == MountKind.Tape }
 	) {
 		remember(libraryArchives, floppies) {
@@ -664,7 +664,7 @@ private fun MountRow(
 ) {
 	val mediaKind = when (drive.kind) {
 		MountKind.Hardfile -> StorageMediaKind.Hardfile
-		MountKind.Directory -> StorageMediaKind.Directory
+		MountKind.Directory -> StorageMediaKind.DirectoryOrArchive
 		MountKind.Tape -> StorageMediaKind.Tape
 		MountKind.Cd -> null
 	}

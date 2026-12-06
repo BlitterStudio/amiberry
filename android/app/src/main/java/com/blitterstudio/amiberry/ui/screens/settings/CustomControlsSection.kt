@@ -18,7 +18,7 @@ import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.model.CustomControls
 import com.blitterstudio.amiberry.ui.components.settings.ChoiceItem
 import com.blitterstudio.amiberry.ui.components.settings.SettingChoiceRow
-import com.blitterstudio.amiberry.ui.components.settings.SettingsSection
+import com.blitterstudio.amiberry.ui.components.settings.CollapsibleSettingsSection
 import com.blitterstudio.amiberry.ui.components.settings.settingsSchema
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 
@@ -39,8 +39,10 @@ fun CustomControlsSection(viewModel: SettingsViewModel) {
 	var hotkey by remember { mutableStateOf(false) }
 
 	val portName = settings.joyportOf(port)
-	SettingsSection(
+	CollapsibleSettingsSection(
 		title = stringResource(R.string.settings_input_custom_controls_title),
+		expanded = CUSTOM_CONTROLS_KEY in viewModel.expandedSections,
+		onExpandedChange = { viewModel.setSectionExpanded(CUSTOM_CONTROLS_KEY, it) },
 		footer = stringResource(R.string.settings_input_custom_controls_footer)
 	) {
 		SettingChoiceRow(
@@ -122,6 +124,8 @@ private fun portTitle(port: Int): String = stringResource(
 		else -> R.string.settings_input_custom_controls_port_3
 	}
 )
+
+private const val CUSTOM_CONTROLS_KEY = "custom-controls"
 
 /**
  * The devices whose ports a joystick can hold (the launcher's device

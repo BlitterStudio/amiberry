@@ -26,6 +26,7 @@
     <string name="library_no_saved_machines_message">Start from a model, set it up, then save it to find it here. Or play a disk, CD or WHDLoad archive straight away.</string>
     <string name="library_resume_last_session">Resume last session</string>
     <string name="library_resume_last_session_detail">%1$s · Saved %2$s when Amiberry last went to the background.</string>
+    <string name="library_continue_editing_draft">Continue editing draft</string>
     <string name="library_rom_notice_title">No Kickstart ROMs</string>
     <string name="library_rom_notice_message">Machines boot the free AROS ROM. For the Amiga\'s own, import your Kickstart ROM files (from Amiga Forever or dumped from your Amiga).</string>
     <string name="action_import_roms">Import ROMs…</string>
@@ -82,6 +83,7 @@
     <string name="action_discard">Discard</string>
     <string name="action_resume">Resume</string>
     <string name="action_review_changes">Review changes</string>
+    <string name="action_continue_editing">Continue editing</string>
     <string name="action_launch_named">Launch %1$s</string>
     <string name="action_edit_named">Edit %1$s</string>
     <string name="action_eject_named">Eject %1$s</string>
@@ -569,6 +571,7 @@
     <string name="device_browser_no_storage">No storage found</string>
     <string name="device_browser_unreadable">This folder can\'t be opened.</string>
     <string name="device_browser_empty">No folders or supported files here.</string>
+    <string name="device_browser_no_folders">No folders here.</string>
     <string name="device_browser_import_folder">Import this folder</string>
     <string name="device_browser_folder_write_denied">Writing into a chosen folder needs storage access; the folder was not changed.</string>
     <string name="device_browser_import_selected">Import (%1$d)</string>

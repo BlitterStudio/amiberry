@@ -628,6 +628,12 @@ fun LibraryScreen(
 				.fillMaxSize()
 				.padding(innerPadding)
 		) {
+			if (settingsViewModel.hasUnsavedChanges) {
+				DraftNotice(
+					machineName = settingsViewModel.currentConfigName ?: settingsViewModel.settings.baseModel.displayName,
+					onContinueEditing = ::openEditor
+				)
+			}
 			if (searchOpen) {
 				SearchRow(
 					filter = filter,
@@ -739,7 +745,11 @@ fun LibraryScreen(
 				pendingReplace = null
 				proceed()
 			},
-			onCancel = { pendingReplace = null }
+			onContinueEditing = {
+				pendingReplace = null
+				openEditor()
+			},
+			onDismiss = { pendingReplace = null }
 		)
 	}
 
@@ -1098,6 +1108,24 @@ private fun RomNotice(
 			) {
 				Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close))
 			}
+		}
+	}
+}
+
+@Composable
+private fun DraftNotice(machineName: String, onContinueEditing: () -> Unit) {
+	Surface(
+		onClick = onContinueEditing,
+		modifier = Modifier.fillMaxWidth().dpadFocusIndicator(),
+		color = MaterialTheme.colorScheme.surfaceVariant
+	) {
+		Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+			Text(stringResource(R.string.library_continue_editing_draft), style = MaterialTheme.typography.titleSmall)
+			Text(
+				machineName,
+				style = MaterialTheme.typography.bodySmall,
+				color = MaterialTheme.colorScheme.onSurfaceVariant
+			)
 		}
 	}
 }
