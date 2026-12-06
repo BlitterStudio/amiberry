@@ -156,7 +156,7 @@ internal fun LibraryMediaShelfPage(
 		contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
 		verticalArrangement = Arrangement.spacedBy(4.dp)
 	) {
-		item(key = "header") {
+		if (shelf != MediaShelf.Recent || recentItems.isNotEmpty()) item(key = "header") {
 			FlowRow(
 				modifier = Modifier
 					.fillMaxWidth()
@@ -165,27 +165,21 @@ internal fun LibraryMediaShelfPage(
 				itemVerticalAlignment = Alignment.CenterVertically
 			) {
 				Text(
-					text = when (shelf) {
-						MediaShelf.Recent -> stringResource(R.string.library_media_recent_hint)
-						else -> stringResource(
-							R.string.library_media_folder_hint,
-							stringResource(shelf.titleRes)
-						)
-					},
+					text = stringResource(
+						if (shelf == MediaShelf.Recent) R.string.library_media_recent_hint else R.string.library_copy_hint
+					),
 					style = MaterialTheme.typography.bodySmall,
 					color = MaterialTheme.colorScheme.onSurfaceVariant,
 					modifier = if (shelf == MediaShelf.Recent) Modifier.weight(1f) else Modifier.fillMaxWidth()
 				)
 				if (shelf == MediaShelf.Recent) {
-					if (recentItems.isNotEmpty()) {
-						TextButton(
-							onClick = { confirmClearRecent = true },
-							modifier = Modifier.dpadFocusIndicator()
-						) {
-							Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
-							Spacer(modifier = Modifier.width(4.dp))
-							Text(stringResource(R.string.action_clear_recent))
-						}
+					TextButton(
+						onClick = { confirmClearRecent = true },
+						modifier = Modifier.dpadFocusIndicator()
+					) {
+						Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
+						Spacer(modifier = Modifier.width(4.dp))
+						Text(stringResource(R.string.action_clear_recent))
 					}
 				} else {
 					Box {
@@ -478,7 +472,7 @@ private fun NoSearchResults() {
 	}
 }
 
-/** A shelf with nothing on it: where its files go. */
+/** Identifies the empty shelf; the copy instructions belong beside the copy action. */
 @Composable
 private fun ShelfEmptyState(shelf: MediaShelf) {
 	Box(
@@ -507,20 +501,14 @@ private fun ShelfEmptyState(shelf: MediaShelf) {
 				),
 				style = MaterialTheme.typography.titleSmall
 			)
-			Spacer(modifier = Modifier.height(4.dp))
-			Text(
-				stringResource(
-					when (shelf) {
-						MediaShelf.Recent -> R.string.library_media_no_recent_message
-						MediaShelf.FloppyDisks -> R.string.library_media_no_floppies_message
-						MediaShelf.CompactDiscs -> R.string.library_media_no_cds_message
-						MediaShelf.WhdLoad -> R.string.library_media_no_whdload_message
-						MediaShelf.HardDrives -> R.string.library_media_no_hard_drives_message
-					}
-				),
-				style = MaterialTheme.typography.bodySmall,
-				color = MaterialTheme.colorScheme.onSurfaceVariant
-			)
+			if (shelf == MediaShelf.Recent) {
+				Spacer(modifier = Modifier.height(4.dp))
+				Text(
+					stringResource(R.string.library_media_recent_hint),
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.onSurfaceVariant
+				)
+			}
 		}
 	}
 }
