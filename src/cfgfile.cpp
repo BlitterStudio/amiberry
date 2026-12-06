@@ -41,6 +41,7 @@
 #endif
 #include "ide.h"
 #include "android_shared_media.h"
+#include "ios_external_hdf.h"
 
 #ifdef AMIBERRY
 #include "amiberry_input.h"
@@ -752,9 +753,14 @@ static TCHAR *cfgfile_subst_path2 (const TCHAR *path, const TCHAR *subst, const 
 	return nullptr;
 }
 
+static bool cfgfile_is_opaque_path(const TCHAR *path)
+{
+	return android_shared_media::is_path(path) || ios_external_hdf::is_path(path);
+}
+
 TCHAR *cfgfile_subst_path (const TCHAR *path, const TCHAR *subst, const TCHAR *file)
 {
-	if (android_shared_media::is_path(file))
+	if (cfgfile_is_opaque_path(file))
 		return my_strdup(file);
 	TCHAR *s = cfgfile_subst_path2 (path, subst, file);
 	if (s)
@@ -809,7 +815,7 @@ static TCHAR *cfgfile_get_multipath (struct multipath *mp, const TCHAR *path, co
 
 static TCHAR *cfgfile_put_multipath (struct multipath *mp, const TCHAR *s)
 {
-	if (android_shared_media::is_path(s))
+	if (cfgfile_is_opaque_path(s))
 		return my_strdup(s);
 	for (auto& i : mp->path) {
 		if (i[0] && _tcscmp (i, _T(".\\")) != 0 && _tcscmp (i, _T("./")) != 0) {
@@ -873,6 +879,8 @@ static void cfgfile_make_relative_path_for_save(TCHAR *path, int size)
 // would otherwise be made base-relative against the working directory.
 static TCHAR *cfgfile_put_path_for_save(struct multipath *mp, const TCHAR *s)
 {
+	if (cfgfile_is_opaque_path(s))
+		return my_strdup(s);
 	TCHAR path[MAX_DPATH];
 	_tcsncpy(path, s, MAX_DPATH - 1);
 	path[MAX_DPATH - 1] = 0;
@@ -885,6 +893,8 @@ static TCHAR *cfgfile_put_path_for_save(struct multipath *mp, const TCHAR *s)
 
 static TCHAR *cfgfile_subst_path_load (const TCHAR *path, struct multipath *mp, const TCHAR *file, bool dir)
 {
+	if (cfgfile_is_opaque_path(file))
+		return my_strdup(file);
 #ifdef AMIBERRY
 	TCHAR resolved[MAX_DPATH];
 	_tcsncpy(resolved, file, MAX_DPATH - 1);
@@ -1327,7 +1337,7 @@ static void cfgfile_write_multichoice(struct zfile *f, const TCHAR *option, cons
 
 static void cfgfile_adjust_path(TCHAR *path, int maxsz, struct multipath *mp)
 {
-	if (path[0] == 0 || android_shared_media::is_path(path))
+	if (path[0] == 0 || cfgfile_is_opaque_path(path))
 		return;
 	TCHAR *s = target_expand_environment(path, nullptr, 0);
 	_tcsncpy(path, s, maxsz - 1);
@@ -1361,7 +1371,7 @@ static void cfgfile_adjust_path(TCHAR *path, int maxsz, struct multipath *mp)
 
 static void cfgfile_resolve_path_out_all(const TCHAR *path, TCHAR *out, int size, int type, bool save)
 {
-	if (android_shared_media::is_path(path)) {
+	if (cfgfile_is_opaque_path(path)) {
 		if (out != path) {
 			_tcsncpy(out, path, size - 1);
 			out[size - 1] = 0;
@@ -5852,7 +5862,7 @@ bool get_hd_geometry (struct uaedev_config_info *uci)
 	}
 	if (uci->geometry[0]) {
 		return parse_geo (uci->geometry, uci, nullptr, false, true);
-	} else if (uci->rootdir[0] && !android_shared_media::is_path(uci->rootdir)) {
+	} else if (uci->rootdir[0] && !cfgfile_is_opaque_path(uci->rootdir)) {
 		_tcscpy (tname, uci->rootdir);
 		_tcscat (tname, _T(".geo"));
 		return parse_geo (tname, uci, nullptr, false, true);
@@ -5883,6 +5893,8 @@ static int cfgfile_parse_partial_newfilesys (struct uae_prefs *p, int nr, int ty
 		if (path && _tcslen (path) > 0) {
 			for (auto& i : p->mountconfig) {
 				auto* uci = &i.ci;
+				if (ios_external_hdf::is_path(uci->rootdir))
+					continue;
 				if ((android_shared_media::is_path(name) ? !_tcscmp(uci->rootdir, name) : !_tcsicmp(uci->rootdir, name))
 					&& _tcslen (uci->rootdir) + 1 + _tcslen (path) < MAX_DPATH) {
 					_tcscat (uci->rootdir, _T(":"));

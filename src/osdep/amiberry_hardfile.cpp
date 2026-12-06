@@ -21,6 +21,10 @@
 #include <cctype>
 
 #include "android_shared_media.h"
+#include "ios_external_hdf.h"
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+#include "native_ui_host.h"
+#endif
 
 #ifdef AMIBERRY_MACOS
 #include <sys/stat.h>
@@ -46,6 +50,9 @@ struct hardfilehandle
 	int zfile;
 	struct zfile *zf;
 	FILE *h;
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	void *ios_external;
+#endif
 };
 
 struct uae_driveinfo {
@@ -76,6 +83,9 @@ struct uae_driveinfo {
 #define HDF_HANDLE_WIN32  1
 #define HDF_HANDLE_ZFILE 2
 #define HDF_HANDLE_LINUX 3
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+#define HDF_HANDLE_IOS_EXTERNAL 4
+#endif
 #undef INVALID_HANDLE_VALUE
 #define INVALID_HANDLE_VALUE NULL
 
@@ -895,37 +905,69 @@ static FILE* open_inherited_fd(const char* name, bool& readonly, int& fd)
 }
 #endif
 
-int hdf_open_target(struct hardfiledata *hfd, const TCHAR *pname)
+int hdf_open_target(struct hardfiledata *hfd, const TCHAR *name)
 {
+	hfd->flags = 0;
+	hdf_close(hfd);
+	write_log(_T("hfd attempting to open: '%s'\n"), name);
+
+	for (int i = _tcslen(name) - 1; i >= 0; i--) {
+		if (i == 0 || name[i - 1] == '/' || name[i - 1] == '\\') {
+			_tcsncpy(hfd->product_id, name + i, 15);
+			hfd->product_id[15] = '\0';
+			break;
+		}
+	}
+	_tcscpy(hfd->vendor_id, _T("UAE"));
+	_tcscpy(hfd->product_rev, _T("0.4"));
+
+	if (ios_external_hdf::is_path(name)) {
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		hfd->handle = xcalloc(struct hardfilehandle, 1);
+		if (!hfd->handle)
+			return 0;
+		int64_t size = 0;
+		hfd->handle->ios_external = amiberry_ios_hdf_open(name, !hfd->ci.readonly, &size);
+		if (!hfd->handle->ios_external) {
+			write_log("HDF '%s' could not open the original hardfile\n", name);
+#ifdef AMIBERRY_NATIVE_HOST
+			native_host_message_deferred("The original hardfile is unavailable. Use Locate Original in the hardfile settings to grant access again.");
+#endif
+			hdf_close_target(hfd);
+			return 0;
+		}
+		if (hfd->ci.blocksize <= 0 || size < hfd->ci.blocksize || size % hfd->ci.blocksize != 0) {
+			write_log("HDF '%s' has an invalid size for the configured block size\n", name);
+			hdf_close_target(hfd);
+			return 0;
+		}
+		hfd->physsize = hfd->virtsize = static_cast<uae_u64>(size);
+		hfd->handle_valid = HDF_HANDLE_IOS_EXTERNAL;
+		return 1;
+#else
+		write_log("HDF '%s' requires the iOS external hardfile trial\n", name);
+		return 0;
+#endif
+	}
+
 	FILE *h = nullptr;
-	int i;
-	char* name = my_strdup(pname);
 	int zmode = 0;
 	int open_error = 0;
 	int inherited_fd = -1;
 	struct stat st{};
-	
-	hfd->flags = 0;
-	hfd->drive_empty = 0;
-	hdf_close(hfd);
 	hfd->cache = (uae_u8*)xmalloc(uae_u8, CACHE_SIZE);
-	hfd->cache_valid = 0;
-	hfd->virtual_size = 0;
-	hfd->virtual_rdb = nullptr;
 	if (!hfd->cache)
 	{
 		write_log("VirtualAlloc(%d) failed in hdf_open_target, error %d\n", CACHE_SIZE, errno);
 		goto end;
 	}
 	hfd->handle = xcalloc(struct hardfilehandle, 1);
-	hfd->handle->h = nullptr;
-	write_log(_T("hfd attempting to open: '%s'\n"), name);
 
-	char* ext;
+	const TCHAR* ext;
 	ext = _tcsrchr(name, '.');
 	if (ext != nullptr) {
 		ext++;
-		for (i = 0; hdz[i]; i++) {
+		for (int i = 0; hdz[i]; i++) {
 			if (!_tcsicmp(ext, hdz[i]))
 				zmode = 1;
 		}
@@ -976,16 +1018,6 @@ int hdf_open_target(struct hardfiledata *hfd, const TCHAR *pname)
 	}
 #endif
 	hfd->handle->h = h;
-	i = _tcslen(name) - 1;
-	while (i >= 0) {
-		if ((i > 0 && (name[i - 1] == '/' || name[i - 1] == '\\')) || i == 0) {
-			_tcsncpy(hfd->product_id, name + i, 15);
-			break;
-		}
-		i--;
-	}
-	_tcscpy(hfd->vendor_id, _T("UAE"));
-	_tcscpy(hfd->product_rev, _T("0.4"));
 	if (h != nullptr) {
 		uae_s64 size;
 #ifdef AMIBERRY_MACOS
@@ -1077,7 +1109,6 @@ int hdf_open_target(struct hardfiledata *hfd, const TCHAR *pname)
 	}
 end:
 	hdf_close(hfd);
-	xfree(name);
 	return 0;
 }
 
@@ -1089,6 +1120,12 @@ static void freehandle(struct hardfilehandle* h)
 		fclose(h->h);
 	if (h->zfile && h->zf)
 		zfile_fclose(h->zf);
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (h->ios_external) {
+		amiberry_ios_hdf_close(h->ios_external);
+		h->ios_external = nullptr;
+	}
+#endif
 	h->zf = nullptr;
 	h->h = nullptr;
 	h->zfile = 0;
@@ -1246,6 +1283,21 @@ static int hdf_read_2(struct hardfiledata *hfd, void *buffer, uae_u64 offset, in
 	return 0;
 }
 
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+static bool ios_external_hdf_position(const hardfiledata *hfd, uae_u64& offset, int len)
+{
+	// The core already removed any synthesized RDB from offset. Limit the
+	// transfer to the signed-size backing file before adding the base offset.
+	if (len <= 0 || hfd->offset > hfd->physsize)
+		return false;
+	const auto size = hfd->physsize - hfd->offset;
+	if (offset > size || static_cast<uae_u64>(len) > size - offset)
+		return false;
+	offset += hfd->offset;
+	return hfd->ci.blocksize > 0 && offset % hfd->ci.blocksize == 0;
+}
+#endif
+
 int hdf_read_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int len)
 {
 	int got = 0;
@@ -1253,6 +1305,14 @@ int hdf_read_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int 
 
 	if (hfd->drive_empty)
 		return 0;
+
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (hfd->handle_valid == HDF_HANDLE_IOS_EXTERNAL) {
+		if (!ios_external_hdf_position(hfd, offset, len))
+			return 0;
+		return std::max(0, amiberry_ios_hdf_read(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
+	}
+#endif
 
 	while (len > 0)
 	{
@@ -1346,6 +1406,14 @@ int hdf_write_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int
 	if (hfd->drive_empty || hfd->physsize == 0)
 		return 0;
 
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (hfd->handle_valid == HDF_HANDLE_IOS_EXTERNAL) {
+		if (hfd->ci.readonly || hfd->dangerous || !ios_external_hdf_position(hfd, offset, len))
+			return 0;
+		return std::max(0, amiberry_ios_hdf_write(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
+	}
+#endif
+
 	while (len > 0)
 	{
 		const auto maxlen = len > CACHE_SIZE ? CACHE_SIZE : len;
@@ -1364,6 +1432,10 @@ int hdf_write_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int
 
 int hdf_resize_target(struct hardfiledata* hfd, uae_u64 newsize)
 {
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (hfd->handle_valid == HDF_HANDLE_IOS_EXTERNAL)
+		return newsize == hfd->physsize;
+#endif
 	if (newsize < hfd->physsize) {
 		write_log("hdf_resize_target: truncation not implemented\n");
 		return 0;

@@ -30,6 +30,7 @@
 #include "ini.h"
 #include "rommgr.h"
 #include "zarchive.h"
+#include "ios_external_hdf.h"
 
 #ifdef WITH_CHD
 #include "archivers/chd/chd.h"
@@ -643,6 +644,8 @@ int hdf_open (struct hardfiledata *hfd, const TCHAR *pname)
 	if (!pname)
 		pname = hfd->ci.rootdir;
 	cfgfile_resolve_path_out_load(pname, filepath, MAX_DPATH, PATH_HDF);
+	if (ios_external_hdf::is_path(filepath))
+		return hdf_open_target(hfd, filepath);
 #ifdef WITH_CHD
 	TCHAR nametmp[MAX_DPATH];
 	_tcscpy (nametmp, filepath);

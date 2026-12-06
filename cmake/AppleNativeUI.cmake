@@ -97,6 +97,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
             apple/iOS/RunningSheet.swift
             apple/iOS/SettingsPresenter.swift
     )
+    option(AMIBERRY_IOS_EXTERNAL_HDF_TRIAL "Enable the writable external raw HDF trial" OFF)
+    if(AMIBERRY_IOS_EXTERNAL_HDF_TRIAL)
+        target_sources(amiberry_native_ui PRIVATE apple/iOS/ExternalHardfiles.swift)
+        target_compile_definitions(amiberry_native_ui PRIVATE AMIBERRY_IOS_EXTERNAL_HDF_TRIAL)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_IOS_EXTERNAL_HDF_TRIAL)
+    endif()
 else()
     target_sources(amiberry_native_ui PRIVATE
             apple/macOS/EmulationChrome.swift
