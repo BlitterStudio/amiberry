@@ -221,17 +221,16 @@ fun rememberImportPicker(
 			extensions = extensions,
 			acceptsFileName = acceptsFileName,
 			multiple = multiple,
-			allowFolder = mode == BrowseMode.Folder || (onFolder != null && multiple),
 			folderLabelRes = folderLabelRes,
 			onDismiss = { browserMode = null },
-			onPickFiles = { files ->
+			onPickFiles = if (mode == BrowseMode.Files) ({ files ->
 				browserMode = null
 				currentOnFiles(files.map(Uri::fromFile))
-			},
-			onPickFolder = { dir ->
+			}) else null,
+			onPickFolder = if (mode == BrowseMode.Folder || (onFolder != null && multiple)) ({ dir ->
 				browserMode = null
 				currentOnFolder?.invoke(PickedFolder.Local(dir))
-			}
+			}) else null
 		)
 	}
 
