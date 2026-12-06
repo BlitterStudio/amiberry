@@ -296,7 +296,11 @@ fun AmiberryApp() {
 				startGuard,
 				editorDirty = settingsViewModel.isDirty,
 				onGuardedBack = {
-					pendingGuard = UnsavedChangesGuard.Pending(UnsavedChangesGuard.Trigger.Leave) {
+					if (settingsViewModel.isDirty) {
+						pendingGuard = UnsavedChangesGuard.Pending(UnsavedChangesGuard.Trigger.Leave) {
+							navController.popBackStack()
+						}
+					} else {
 						navController.popBackStack()
 					}
 				},
@@ -335,7 +339,7 @@ private fun AmiberryNavHost(
 			// SettingsScreen composes, after this one) still closes an open page first.
 			BackHandler(enabled = editorDirty, onBack = onGuardedBack)
 			CompositionLocalProvider(LocalStartGuard provides startGuard) {
-				SettingsScreen()
+				SettingsScreen(onBackToLibrary = onGuardedBack)
 			}
 		}
 	}

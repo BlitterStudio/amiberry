@@ -91,6 +91,7 @@ fun CollapsibleSettingsSection(
 	onExpandedChange: (Boolean) -> Unit,
 	modifier: Modifier = Modifier,
 	footer: String? = null,
+	headerModifier: Modifier = Modifier,
 	content: @Composable ColumnScope.() -> Unit
 ) {
 	val action = stringResource(if (expanded) R.string.settings_section_hide else R.string.settings_section_show, title)
@@ -98,7 +99,7 @@ fun CollapsibleSettingsSection(
 		Column(modifier = Modifier.padding(16.dp)) {
 			Row(
 				verticalAlignment = Alignment.CenterVertically,
-				modifier = Modifier
+				modifier = headerModifier
 					.fillMaxWidth()
 					// Before clickable: onFocusChanged reports the focus target after it in the chain.
 					.dpadFocusIndicator()

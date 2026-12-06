@@ -34,6 +34,8 @@ The launcher's Settings tabs show every option of the shared settings layer that
 
 On phones and tablets, **On-screen controls** follows **Port assignments** on the Input page. **Parallel port adapter**, **Keyboard shortcuts**, and the controller and mouse options start collapsed.
 
+**All Settings** search includes links to **Custom controls**, **Disk swapper**, and file or folder actions such as **Add directory**. **Only changed** shows edited settings, not links. On phones, the Back arrow returns from a page to the editor’s page list. From the list or a wide editor, it returns to the Library.
+
 Options for host windows, devices, serial ports, MIDI and PowerPC do not apply on Android and are not shown.
 
 ### FPU Signaling NaN Detection

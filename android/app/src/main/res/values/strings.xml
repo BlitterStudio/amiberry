@@ -545,6 +545,9 @@
     <string name="settings_search_all_label">Search all settings</string>
     <string name="settings_only_changed">Only changed</string>
     <string name="settings_search_no_matches">No settings match your search.</string>
+    <string name="settings_search_links">Sections and actions</string>
+    <string name="settings_search_custom_controls_keywords">controller gamepad button mapping remap</string>
+    <string name="settings_search_directory_keywords">mount shared folder</string>
     <string name="dialog_revert_title">Discard changes?</string>
     <string name="dialog_revert_message_saved">The edits made to “%1$s” since it was last saved are discarded.</string>
     <string name="dialog_revert_message_preset">The machine goes back to the %1$s preset.</string>

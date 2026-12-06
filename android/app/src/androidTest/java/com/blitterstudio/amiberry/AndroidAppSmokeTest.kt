@@ -4,9 +4,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.blitterstudio.amiberry.ui.MainActivity
 import org.junit.Assert.assertEquals
@@ -69,6 +71,33 @@ class AndroidAppSmokeTest {
 		text(R.string.settings_storage_create_hardfile).assertIsDisplayed()
 		text(R.string.action_cancel).performClick()
 		assertEquals(before, countMounts())
+	}
+
+	@Test
+	fun searchOpensFolderChooserAndBackKeepsTheQuery() {
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))
+		fun allSettings() = composeRule.onNodeWithTag("settings-page-6").performScrollTo().performClick()
+
+		allSettings()
+		text(R.string.settings_search_all_label).performTextInput("add directory")
+		text(R.string.settings_storage_add_directory).assertIsDisplayed().performClick()
+		text(R.string.media_choose_directory).assertIsDisplayed()
+		text(R.string.media_browse_folders).assertIsDisplayed()
+		text(R.string.media_browse_files).assertDoesNotExist()
+		text(android.R.string.cancel).performClick()
+		composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.action_back)).performClick()
+
+		allSettings()
+		text(R.string.settings_storage_add_directory).assertIsDisplayed()
+		text(R.string.settings_only_changed).performClick()
+		text(R.string.settings_storage_add_directory).assertDoesNotExist()
+
+		val back = composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.action_back))
+		back.performClick()
+		back.performClick()
+		waitForText("Amiga 500")
 	}
 
 	private fun waitForText(text: String) {
