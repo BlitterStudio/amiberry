@@ -20,6 +20,7 @@
 #include "autoconf.h"
 #include "filesys.h"
 #include "arcadia.h"
+#include "android_shared_media.h"
 
 #define SAVE_ROM 0
 
@@ -1444,6 +1445,10 @@ void addkeyfile (const TCHAR *path)
 
 void addkeydir(const TCHAR *path)
 {
+	// A standalone document has no rom.key sibling. Encrypted images
+	// still use the keyring (including any key in the configured ROM folder).
+	if (android_shared_media::is_document(path))
+		return;
 	TCHAR tmp[MAX_DPATH];
 
 	_tcscpy(tmp, path);
@@ -1528,7 +1533,7 @@ int load_keyring (struct uae_prefs *p, const TCHAR *path)
 			_sntprintf (tmp, sizeof tmp, _T("%s../shared/rom/rom.key"), home_dir.c_str());
 			break;
 		case 6:
-			if (p) {
+			if (p && !android_shared_media::is_document(p->romfile)) {
 				for (i = 0; uae_archive_extensions[i]; i++) {
 					if (_tcsstr (p->romfile, uae_archive_extensions[i]))
 						break;
@@ -3035,7 +3040,7 @@ struct zfile *flashromfile_open(const TCHAR *name)
 		if (!f) {
 			rw = false;
 			f = zfile_fopen(name, _T("rb"), ZFD_NORMAL);
-			if (!f) {
+			if (!f && !android_shared_media::is_path(name)) {
 				get_rom_path(path, sizeof path / sizeof(TCHAR));
 				_tcscat(path, name);
 				rw = true;
@@ -3098,7 +3103,7 @@ static bool accelerator_flash_path(const TCHAR *name, TCHAR *path, int size)
 static struct zfile *flashromfile_open_source(const TCHAR *name)
 {
 	struct zfile *f = zfile_fopen(name, _T("rb"), ZFD_NORMAL);
-	if (f)
+	if (f || android_shared_media::is_path(name))
 		return f;
 
 	TCHAR path[MAX_DPATH];

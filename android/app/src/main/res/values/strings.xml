@@ -250,14 +250,12 @@
     <string name="settings_storage_cd_image_title">CD image</string>
     <string name="settings_storage_no_cd_images_found">No CD images found. Import via the Files tab.</string>
     <string name="settings_storage_disk_label">Disk</string>
-    <string name="settings_storage_import_disk_image">Import disk image...</string>
     <string name="settings_storage_hard_drives_title">Hard drives</string>
     <string name="settings_group_diskswapper">Disk swapper</string>
     <string name="settings_storage_diskswapper_title">Disk swapper</string>
     <string name="settings_storage_diskswapper_footer">Entries the in-game menu\'s swapper lists during emulation.</string>
     <string name="settings_storage_hard_drive_label">Hard drive %1$d</string>
     <string name="settings_storage_hardfile_label">HDF image</string>
-    <string name="settings_storage_import_hardfile">Import HDF image...</string>
     <string name="settings_storage_add_hard_drive">Add hardfile</string>
     <string name="settings_storage_remove_hard_drive">Remove hard drive</string>
     <string name="settings_storage_hard_drive_read_only">Read-only</string>
@@ -429,9 +427,6 @@
     <string name="overlay_swapper_slot">Slot %1$d</string>
     <string name="overlay_picker_floppy_title">Insert into DF%1$d:</string>
     <string name="overlay_picker_cd_title">Insert a CD</string>
-    <string name="overlay_picker_empty_floppy">No disk images in the Floppies folder. Add some in the launcher\'s Files tab.</string>
-    <string name="overlay_picker_empty_cd">No CD images in the CD-ROMs folder. Add some in the launcher\'s Files tab.</string>
-    <string name="overlay_picker_scanning">Looking for files…</string>
     <string name="overlay_slot">Slot %1$d</string>
     <string name="overlay_slot_empty">Empty</string>
     <string name="overlay_slot_saved_at">Saved %1$s</string>
@@ -477,8 +472,6 @@
     <string name="overlay_recovery_locate">Locate…</string>
     <string name="overlay_recovery_skip">Skip</string>
     <string name="overlay_recovery_eject">Eject</string>
-    <string name="overlay_recovery_pick_title">Select a replacement disk for DF%1$d:</string>
-    <string name="overlay_recovery_browse">Browse device</string>
     <!-- The settings layer's groups, worded as the Apple app titles them (SettingsModel.swift groupTitle), in sentence case. -->
     <string name="settings_group_cpu">CPU</string>
     <string name="settings_group_mmu">MMU</string>

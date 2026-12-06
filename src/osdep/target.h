@@ -62,9 +62,9 @@ extern std::string get_version_string();
 extern std::string get_copyright_notice();
 extern std::string get_sdl_version_string();
 
-#if defined(_WIN32) && !defined(LIBRETRO)
-// Host file names are UTF-8 (the native UI) or ANSI (older configurations);
-// host_fopen() (host_fs.h) opens either through the wide API.
+#if (defined(_WIN32) || defined(__ANDROID__)) && !defined(LIBRETRO)
+// Standalone Windows handles UTF-8 paths, and standalone Android also
+// opens document-provider references through the host I/O layer.
 extern FILE* host_fopen(const char* path, const char* mode);
 STATIC_INLINE FILE* uae_tfopen(const TCHAR* path, const TCHAR* mode)
 {

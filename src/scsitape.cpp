@@ -15,6 +15,7 @@
 #include "blkdev.h"
 #include "zfile.h"
 #include "fsdb.h"
+#include "android_shared_media.h"
 
 int log_tapeemu = 1;
 
@@ -39,13 +40,19 @@ static void wl (uae_u8 *p, uae_u32 v)
 	p[3] = v;
 }
 
+static void tape_close_media(struct scsi_data_tape* tape)
+{
+	zfile_fclose(tape->zf);
+	zfile_fclose(tape->index);
+	zfile_closedir_archive(tape->zd);
+	my_closedir(tape->od);
+}
+
 void tape_free (struct scsi_data_tape *tape)
 {
 	if (!tape)
 		return;
-	zfile_fclose (tape->zf);
-	zfile_fclose (tape->index);
-	zfile_closedir_archive (tape->zd);
+	tape_close_media(tape);
 	for (int i = 0; i < MAX_FILESYSTEM_UNITS; i++) {
 		if (tapeunits[i] == tape)
 			tapeunits[i] = NULL;
@@ -64,7 +71,7 @@ static void tape_init (int unit, struct scsi_data_tape *tape, const TCHAR *tape_
 	path[0] = 0;
 
 	tape->blocksize = 512;
-	tape->wp = readonly;
+	tape->wp = readonly || android_shared_media::is_path(tape->tape_dir);
 	tape->beom = -1;
 	tape->nomedia = false;
 	tape->unloaded = false;
@@ -73,15 +80,20 @@ static void tape_init (int unit, struct scsi_data_tape *tape, const TCHAR *tape_
 		tape->realdir = true;
 	} else {
 		if (_tcslen(tape->tape_dir) > _tcslen(TAPE_INDEX) && !_tcsicmp(tape->tape_dir + _tcslen(tape->tape_dir) - _tcslen(TAPE_INDEX), TAPE_INDEX)) {
-			_tcscpy(path, tape->tape_dir);
-			tape->index = zfile_fopen(path, _T("rb"), ZFD_NORMAL);
-			tape->tape_dir[_tcslen(tape->tape_dir) - _tcslen(TAPE_INDEX) - 1] = 0;
-			if (my_existsdir(tape->tape_dir)) {
-				tape->realdir = true;
+			if (android_shared_media::is_document(tape->tape_dir)) {
+				write_log(_T("TAPEEMU: index.tape requires a device folder with its companion files\n"));
+				tape->nomedia = true;
 			} else {
-				_tcscpy(tape->tape_dir, tape_dir_path);
-				zfile_fclose(tape->index);
-				tape->index = NULL;
+				_tcscpy(path, tape->tape_dir);
+				tape->index = zfile_fopen(path, _T("rb"), ZFD_NORMAL);
+				tape->tape_dir[_tcslen(tape->tape_dir) - _tcslen(TAPE_INDEX) - 1] = 0;
+				if (my_existsdir(tape->tape_dir)) {
+					tape->realdir = true;
+				} else {
+					_tcscpy(tape->tape_dir, tape_dir_path);
+					zfile_fclose(tape->index);
+					tape->index = nullptr;
+				}
 			}
 		} else {
 			tape->zd = zfile_opendir_archive(tape->tape_dir, ZFD_ARCHIVE | ZFD_NORECURSE);
@@ -91,7 +103,7 @@ static void tape_init (int unit, struct scsi_data_tape *tape, const TCHAR *tape_
 		}
 	}
 
-	if (!tape->index) {
+	if (!tape->index && !tape->nomedia) {
 		_tcscpy(path, tape_dir_path);
 		_tcscat(path, FSDB_DIR_SEPARATOR_S);
 		_tcscat(path, TAPE_INDEX);
@@ -130,6 +142,7 @@ void tape_media_change (int unitnum, struct uaedev_config_info *ci)
 	struct scsi_data_tape *tape = tapeunits[unitnum];
 	if (!tape)
 		return;
+	tape_close_media(tape);
 	tape_init (unitnum, tape, ci->rootdir, ci->readonly);
 }
 
@@ -264,10 +277,8 @@ static void next_file (struct scsi_data_tape *tape)
 		TCHAR path[MAX_DPATH], filename[MAX_DPATH];
 		if (tape->od == NULL)
 			tape->od =  my_opendir (tape->tape_dir);
-		if (!tape->od) {
-			tape_free (tape);
+		if (!tape->od)
 			goto end;
-		}
 		for (;;) {
 			if (!my_readdir (tape->od, filename))
 				goto end;

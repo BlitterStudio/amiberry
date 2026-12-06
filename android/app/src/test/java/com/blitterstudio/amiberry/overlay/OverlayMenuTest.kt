@@ -32,18 +32,20 @@ class OverlayMenuTest {
 	}
 
 	@Test
-	fun `the file picker returns to the drive whose Insert opened it`() {
-		val target = MediaTarget.Floppy(1)
-		val picker = OverlayMenu.HOME
-			.open(OverlayPage.Media, OverlayKeys.MEDIA)
-			.open(OverlayPage.Picker(target), OverlayKeys.insert(target))
-		assertEquals(OverlayPage.Picker(target), picker.page)
-		assertEquals(3, picker.depth)
-
-		val drives = picker.back()!!
-		assertEquals(OverlayPage.Media, drives.page)
-		assertEquals("insert_df1", drives.focus)
-		assertEquals(OverlayKeys.MEDIA, drives.back()!!.focus)
+	fun `closing the media chooser returns focus to the drive or swapper slot that opened it`() {
+		val drives = OverlayMenu.HOME.open(OverlayPage.Media, OverlayKeys.MEDIA)
+		for ((target, focus) in listOf(
+			MediaTarget.Floppy(1) to "insert_df1",
+			MediaTarget.Cd to "insert_cd",
+			MediaTarget.Swapper(3) to "swapper_3"
+		)) {
+			val picker = drives.open(OverlayPage.Picker(target), OverlayKeys.insert(target))
+			assertEquals(OverlayPage.Picker(target), picker.page)
+			val returned = picker.back()!!
+			assertEquals(OverlayPage.Media, returned.page)
+			assertEquals(focus, returned.focus)
+			assertEquals(OverlayKeys.MEDIA, returned.back()!!.focus)
+		}
 	}
 
 	@Test

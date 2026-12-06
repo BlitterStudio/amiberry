@@ -59,36 +59,32 @@ internal object LibraryLaunch {
 	}
 
 	/** Quick play: the file's kind in its machine, started at once. */
-	suspend fun play(context: Context, file: AmigaFile, roms: List<AmigaFile>): PlayResult =
-		when (file.category) {
-			FileCategory.FLOPPIES -> playFloppy(context, file, roms)
-			FileCategory.CD_IMAGES -> playCd(context, file, roms)
-			FileCategory.WHDLOAD_GAMES -> playWhdload(context, file)
-			else -> PlayResult.Refused(R.string.library_play_unsupported, file.name)
+	suspend fun play(context: Context, path: String, category: FileCategory?, roms: List<AmigaFile>): PlayResult =
+		when (category) {
+			FileCategory.FLOPPIES -> playFloppy(context, path, roms)
+			FileCategory.CD_IMAGES -> playCd(context, path, roms)
+			FileCategory.WHDLOAD_GAMES -> playWhdloadPath(context, path)
+			else -> PlayResult.Refused(R.string.library_play_unsupported, File(path).name)
 		}
 
 	/** A disk in an A500-style machine (one with its Kickstart before one on AROS). */
-	private suspend fun playFloppy(context: Context, disk: AmigaFile, roms: List<AmigaFile>): PlayResult {
+	private suspend fun playFloppy(context: Context, path: String, roms: List<AmigaFile>): PlayResult {
 		val model = floppyLaunchModel(
 			current = AmigaModel.A500,
 			available = ModelRomAvailability.availableModels(roms),
 			hasFloppy = { it.hasFloppy },
 			hasKickstart = { ModelRomAvailability.hasKickstart(it, roms) }
 		) ?: return PlayResult.Refused(R.string.quick_start_no_compatible_models_message)
-		return launchQuickPlay(context, model, roms, floppy0 = disk.path)
+		return launchQuickPlay(context, model, roms, floppy0 = path)
 	}
 
 	/** A CD in a CD32 (a CDTV when only its Kickstart is installed). */
-	private suspend fun playCd(context: Context, cd: AmigaFile, roms: List<AmigaFile>): PlayResult {
+	private suspend fun playCd(context: Context, path: String, roms: List<AmigaFile>): PlayResult {
 		val model = listOf(AmigaModel.CD32, AmigaModel.CDTV)
 			.firstOrNull { ModelRomAvailability.isModelAvailable(it, roms) }
 			?: return PlayResult.Refused(R.string.library_cd_needs_rom)
-		return launchQuickPlay(context, model, roms, cdImage = cd.path)
+		return launchQuickPlay(context, model, roms, cdImage = path)
 	}
-
-	/** A WHDLoad archive through the WHDBooter path: it decides the hardware at start. */
-	suspend fun playWhdload(context: Context, game: AmigaFile): PlayResult =
-		playWhdloadPath(context, game.path)
 
 	/** Starts a WHDLoad path again after the launcher downloaded its missing tool. */
 	internal suspend fun retryWhdload(context: Context, path: String): PlayResult = playWhdloadPath(context, path)

@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,12 +80,15 @@ import com.blitterstudio.amiberry.ui.components.WhdbootDownloadProgress
 import com.blitterstudio.amiberry.ui.components.whdbootResultString
 import com.blitterstudio.amiberry.data.ImportFeedback
 import com.blitterstudio.amiberry.data.RecentLaunches
+import com.blitterstudio.amiberry.data.SharedMedia
+import com.blitterstudio.amiberry.data.StorageMediaKind
 import com.blitterstudio.amiberry.data.model.AmigaFile
 import com.blitterstudio.amiberry.data.model.AmigaModel
 import com.blitterstudio.amiberry.data.model.FileCategory
 import com.blitterstudio.amiberry.data.model.ModelRomAvailability
 import com.blitterstudio.amiberry.ui.MainActivity
 import com.blitterstudio.amiberry.ui.components.ImportPicker
+import com.blitterstudio.amiberry.ui.components.MediaChooser
 import com.blitterstudio.amiberry.ui.components.PickedFolder
 import com.blitterstudio.amiberry.ui.components.SidePaneEntry
 import com.blitterstudio.amiberry.ui.components.SidePaneList
@@ -134,10 +138,13 @@ fun LibraryScreen(
 	val launchGuard = rememberLaunchInFlightGuard()
 	val importGuard = rememberImportInFlightGuard()
 	val launchInProgress = launchGuard.isLaunching
-	// One launch admission for the whole Library: a Play a File copy runs in the
-	// activity's own guard, so its state keeps every other Play action waiting too.
+	// Keep Library launches and file-manager launches from preparing at the same time.
 	val launchBusy = launchInProgress || (activity?.importLaunchInProgress == true)
 	val importInProgress = importGuard.isImporting
+	var showPlayFileChooser by rememberSaveable { mutableStateOf(false) }
+	fun openPlayFileChooser() {
+		if (!launchBusy) showPlayFileChooser = true
+	}
 	val isTv = isTvDevice()
 	val preferences = remember { AppPreferences.getInstance(context) }
 	val repository = remember { FileRepository.getInstance(context) }
@@ -162,14 +169,17 @@ fun LibraryScreen(
 	// honest while it works (and stops a second batch from being silently dropped).
 	val filesImporting by fileViewModel.isImporting.collectAsState()
 
-	// What was played last, most recent first. An entry's files are checked against the
-	// shelf inventories: deleting a played disk or re-importing a missing one shows on
-	// its row as soon as the scan that follows lands.
+	// Refresh on shelf changes or a return to the Library, since the latest launch
+	// may refer to a shared document that is not on any shelf.
 	val recentEntries by preferences.recentLaunches
-	val recentItems = remember(
-		recentEntries, availableModels, floppies, cds, whdloadGames, hardDrives
+	var storageResumeCount by remember { mutableStateOf(0) }
+	val recentItems by produceState(
+		emptyList<RecentLaunches.Item>(),
+		context, recentEntries, availableModels, floppies, cds, whdloadGames, hardDrives, storageResumeCount
 	) {
-		RecentLaunches.items(recentEntries, availableModels)
+		value = withContext(Dispatchers.IO) {
+			RecentLaunches.items(recentEntries, availableModels, { SharedMedia.isAvailable(context, it) })
+		}
 	}
 
 	// The chosen filter, kept across recreation by name; a category that went (its last
@@ -203,6 +213,7 @@ fun LibraryScreen(
 			if (event == Lifecycle.Event.ON_RESUME) {
 				configurationsViewModel.refresh()
 				fileViewModel.rescan()
+				storageResumeCount++
 				autosave = AndroidAutosave.load(context)
 			}
 		}
@@ -302,10 +313,10 @@ fun LibraryScreen(
 	}
 
 	/** Quick play: the file's kind in its machine. */
-	fun quickPlay(file: AmigaFile) {
+	fun quickPlay(path: String, category: FileCategory?) {
 		if (launchBusy) return
 		scope.launchGuarded(launchGuard) {
-			showResult(LibraryLaunch.play(context, file, repository.roms.value))
+			showResult(LibraryLaunch.play(context, path, category, repository.roms.value))
 		}
 	}
 
@@ -408,15 +419,6 @@ fun LibraryScreen(
 			importedKickstartInstalled()
 			romImportFeedback(results)
 		}
-	}
-
-
-	// Play a File: the picked file is imported and started, as a file manager's Open does.
-	val playFilePicker = rememberImportPicker(
-		mimeTypes = arrayOf("*/*"),
-		extensions = FileCategory.allExtensions + setOf("uae", "rp9")
-	) { uris ->
-		uris.firstOrNull()?.let { uri -> activity?.importAndLaunch(uri) }
 	}
 
 	val romPicker = rememberImportPicker(
@@ -522,8 +524,8 @@ fun LibraryScreen(
 			fileViewModel = fileViewModel,
 			onEditMachine = ::editMachine,
 			onNewMachine = ::newMachine,
-			onPlayFile = { if (!launchBusy) playFilePicker.pickFiles() },
-			onQuickPlay = ::quickPlay,
+			onPlayFile = ::openPlayFileChooser,
+			onQuickPlay = { quickPlay(it.path, it.category) },
 			onPlayIn = ::playIn,
 			onPlayRecent = ::playRecent,
 			onRemoveRecent = { item -> preferences.removeRecentLaunch(item.entry) },
@@ -566,7 +568,7 @@ fun LibraryScreen(
 				title = { Text(filterTitle(filter)) },
 				actions = {
 					IconButton(
-						onClick = { if (!launchBusy) playFilePicker.pickFiles() },
+						onClick = ::openPlayFileChooser,
 						enabled = !launchBusy,
 						modifier = Modifier.dpadFocusIndicator()
 					) {
@@ -694,6 +696,19 @@ fun LibraryScreen(
 				content(Modifier.fillMaxSize())
 			}
 		}
+	}
+
+	if (showPlayFileChooser) {
+		val playableFiles = remember(floppies, cds, whdloadGames) { floppies + cds + whdloadGames }
+		MediaChooser(
+			kind = StorageMediaKind.Playable,
+			files = playableFiles,
+			onDismiss = { showPlayFileChooser = false },
+			onSelect = { media ->
+				showPlayFileChooser = false
+				quickPlay(media.path, media.category)
+			}
+		)
 	}
 
 	pendingReplace?.let { proceed ->

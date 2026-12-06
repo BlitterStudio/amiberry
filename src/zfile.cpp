@@ -19,6 +19,7 @@
 #include "crc32.h"
 #include "fsdb.h"
 #include "host_fs.h"
+#include "android_shared_media.h"
 #include "fsusage.h"
 #include "zarchive.h"
 #include "diskutil.h"
@@ -1700,6 +1701,23 @@ static struct zfile *zfile_opensinglefile(struct zfile *l)
 }
 #endif
 
+// Use the descriptor already opened by uae_tfopen: resolving a document's
+// size must not ask the provider to open it again.
+static bool zfile_set_shared_media_size(struct zfile* zf)
+{
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+	if (android_shared_media::is_path(zf->name)) {
+		STAT st{};
+		if (fstat(fileno(zf->f), &st) < 0 || !S_ISREG(st.st_mode))
+			return false;
+		zf->size = st.st_size;
+	}
+#else
+	(void)zf;
+#endif
+	return true;
+}
+
 static struct zfile *zfile_fopen_nozip (const TCHAR *name, const TCHAR *mode)
 {
 	struct zfile *l;
@@ -1716,6 +1734,10 @@ static struct zfile *zfile_fopen_nozip (const TCHAR *name, const TCHAR *mode)
 		return 0;
 	}
 	l->f = f;
+	if (!zfile_set_shared_media_size(l)) {
+		zfile_fclose(l);
+		return NULL;
+	}
 	return l;
 }
 
@@ -1724,11 +1746,11 @@ static struct zfile *openzip (const TCHAR *pname)
 	int i, j;
 	TCHAR v;
 	TCHAR name[MAX_DPATH];
-	TCHAR zippath[MAX_DPATH];
-
-	zippath[0] = 0;
-	_tcscpy (name, pname);
-	i = uaetcslen (name) - 2;
+	const size_t len = _tcslen(pname);
+	if (len >= MAX_DPATH)
+		return nullptr;
+	_tcscpy(name, pname);
+	i = static_cast<int>(len) - 2;
 	while (i > 0) {
 		if ((name[i] == '/' || name[i] == '\\') && i > 4) {
 			v = name[i];
@@ -1773,7 +1795,7 @@ static struct zfile *zfile_fopen_2 (const TCHAR *name, const TCHAR *mode, int ma
 	if (zfile_opensinglefile (l))
 		return l;
 #endif
-	l = openzip (name);
+	l = android_shared_media::is_document(name) ? nullptr : openzip(name);
 	if (l) {
 		if (writeneeded (mode)) {
 			zfile_fclose (l);
@@ -1796,6 +1818,13 @@ static struct zfile *zfile_fopen_2 (const TCHAR *name, const TCHAR *mode, int ma
 			zfile_fclose (l);
 			return 0;
 		}
+		l->f = f;
+		if (!zfile_set_shared_media_size(l)) {
+			zfile_fclose(l);
+			return NULL;
+		}
+		if (android_shared_media::is_path(name))
+			return l;
 		if (my_stat (l->name, &st)) {
 			l->size = st.size;
 		} else if (f) {
@@ -1808,7 +1837,6 @@ static struct zfile *zfile_fopen_2 (const TCHAR *name, const TCHAR *mode, int ma
 				fseek(f, pos, SEEK_SET);
 			}
 		}
-		l->f = f;
 	}
 	return l;
 }
@@ -2035,6 +2063,10 @@ static struct zfile *zfile_fopenx2 (const TCHAR *name, const TCHAR *mode, int ma
 	f = zfile_fopen_x (name, mode, mask, index);
 	if (f)
 		return f;
+	// A document reference is not a host filename: changing its spelling
+	// or passing it through the home-directory search cannot recover it.
+	if (android_shared_media::is_path(name))
+		return NULL;
 	if (_tcslen (name) <= 2)
 		return NULL;
 #ifdef AMIBERRY
@@ -2180,6 +2212,8 @@ int zfile_exists (const TCHAR *name)
 
 	if (my_existsfile2 (name))
 		return 1;
+	if (android_shared_media::is_document(name))
+		return 0;
 	z = zfile_fopen (name, _T("rb"), ZFD_NORMAL | ZFD_CHECKONLY);
 	if (!z)
 		return 0;
@@ -2919,7 +2953,9 @@ static struct zvolume *get_zvolume (const TCHAR *path)
 		TCHAR *s = zfile_getname (zv->archive);
 		if (!s)
 			s = zv->root.name;
-		if (_tcslen (path) >= _tcslen (s) && !memcmp (path, s, _tcslen (s) * sizeof (TCHAR)))
+		const size_t len = _tcslen(s);
+		if (_tcslen(path) >= len && !memcmp(path, s, len * sizeof(TCHAR)) &&
+			(!android_shared_media::is_path(path) || path[len] == 0 || path[len] == FSDB_DIR_SEPARATOR))
 			return zv;
 		zv = zv->next;
 	}
@@ -3376,20 +3412,19 @@ struct zvolume *zfile_fopen_archive (const TCHAR *filename, int flags)
 		zfile_fopen_archive_recurse (zv, flags);
 #endif
 
-	if (zv)
-		zvolume_addtolist (zv);
-	else
-		zfile_fclose (zf);
+	if (zv) {
+		// This overload opened the backing stream itself.
+		zv->autofree = true;
+		zvolume_addtolist(zv);
+	} else {
+		zfile_fclose(zf);
+	}
 
 	return zv;
 }
 struct zvolume *zfile_fopen_archive (const TCHAR *filename)
 {
-	struct zvolume *zv = zfile_fopen_archive (filename, ZFD_ALL);
-	if (zv) {
-		zv->autofree = true;
-	}
-	return zv;
+	return zfile_fopen_archive(filename, ZFD_ALL);
 }
 
 struct zvolume *zfile_fopen_archive_root (const TCHAR *filename, int flags)
@@ -3500,7 +3535,9 @@ struct zdirectory {
 struct zdirectory *zfile_opendir_archive (const TCHAR *path, int flags)
 {
 	std::lock_guard<std::recursive_mutex> zarchive_guard(zarchive_access_mutex);
-	struct zvolume *zv = get_zvolume (path);
+	// Each directory handle rooted at a document owns its backing stream.
+	// Ejecting the same document from another tape drive must not close it.
+	struct zvolume *zv = android_shared_media::is_document(path) ? nullptr : get_zvolume(path);
 	bool created = false;
 	if (zv == NULL) {
 		zv = zfile_fopen_archive (path, flags);

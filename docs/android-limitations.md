@@ -55,7 +55,13 @@ Files ▸ ⋮ ▸ **Storage location** shows this path (with **Copy path**, exce
 
 Imports use the system document picker. Where none exists (Google TV resolves it to a stub that only says "You don't have an app that can do this"), and from Files ▸ Import ▸ **Browse device storage** on other devices, the launcher opens its own browser of internal storage, Downloads and USB drives. That browser needs the `MANAGE_EXTERNAL_STORAGE` (All Files Access) permission (READ_EXTERNAL_STORAGE on Android 10). It is not requested at startup: the Files tab shows an optional, dismissible card, and the browser explains the permission before opening the system grant screen, then opens by itself once the user returns with it granted.
 
-Storage ▸ **Hard drives** mounts host folders where they are (the device browser picks them, so it needs the same permission), archives, hardfiles, CD drives on an IDE or SCSI controller and tape drives, and creates new hardfiles (raw or dynamic VHD) in `HardDrives`. Physical drives, which the desktop's Add Hard Drive mounts, cannot be: Android gives apps no raw access to block devices. The Controller list holds the UAE, IDE and SCSI controllers and those of the expansion boards the machine has; the machine's own IDE or SCSI controller (A600, A1200, A3000, A4000) is the IDE (Auto) or SCSI (Auto) entry.
+Use **Insert**, **Change file**, or **Add hardfile** to choose an image from the Library or browse for one. Browsing uses the original without copying; writes to an attached writable image go back to that file. Android remembers access to documents selected in the system picker. If the file moves or access is revoked, use **Locate file** to reconnect it. Some providers only supply a stream or read-only access. Choose **Copy and attach** to store a separate usable copy when offered, or **Attach read-only** to keep using the original without writing to it.
+
+Folders and disc sets such as CUE/BIN use **Browse device storage** so Amiberry can access the whole set. Keep companion files together. This browser uses the same storage permission as the import browser and is also used on TVs without a system picker.
+
+**Hard drives** is at the top of Storage. It can add hardfiles, folders, archives, IDE or SCSI CD drives, and tape drives. **Create blank hardfile** creates a raw or dynamic VHD image in `HardDrives`. Android does not expose physical drives to the app. The Controller list shows controllers for the machine and its expansion boards; the machine's built-in controller is **IDE (Auto)** or **SCSI (Auto)**.
+
+Adding a tape drive on the UAE controller also enables `uaescsi.device`, which the Amiga uses to access the tape.
 
 ## Performance Notes
 

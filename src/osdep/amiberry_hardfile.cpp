@@ -20,6 +20,8 @@
 #include <algorithm>
 #include <cctype>
 
+#include "android_shared_media.h"
+
 #ifdef AMIBERRY_MACOS
 #include <sys/stat.h>
 #include <sys/disk.h>
@@ -929,7 +931,7 @@ int hdf_open_target(struct hardfiledata *hfd, const TCHAR *pname)
 		}
 	}
 #ifndef _WIN32
-	if (stat(name, &st) == 0) {
+	if (!android_shared_media::is_path(name) && stat(name, &st) == 0) {
 		if (S_ISBLK(st.st_mode) || S_ISCHR(st.st_mode))
 			hfd->flags |= 1;
 	}

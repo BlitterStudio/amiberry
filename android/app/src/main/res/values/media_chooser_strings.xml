@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="media_insert">Insert…</string>
+    <string name="media_change_file">Change file…</string>
+    <string name="media_change_source">Change source…</string>
+    <string name="media_locate_file">Locate file…</string>
+    <string name="media_locate_source">Locate source…</string>
+    <string name="media_eject">Eject</string>
+    <string name="media_browse_files">Browse files…</string>
+    <string name="media_browse_folders">Browse folders…</string>
+    <string name="media_browse_device_storage">Browse device storage…</string>
+    <string name="media_use_folder">Use this folder</string>
+    <string name="media_choose_again">Choose again</string>
+    <string name="media_create_blank_hardfile">Create blank hardfile…</string>
+    <string name="media_from_library">From Library</string>
+    <string name="media_choose_floppy">Choose a floppy image</string>
+    <string name="media_choose_cd">Choose a CD image</string>
+    <string name="media_choose_hardfile">Choose a hardfile</string>
+    <string name="media_choose_directory">Choose a folder or archive</string>
+    <string name="media_choose_archive">Choose an archive</string>
+    <string name="media_choose_tape">Choose a tape image or folder</string>
+    <string name="media_choose_playable">Choose media to play</string>
+    <string name="media_read_only_message">Amiberry can read this source but cannot write to it. Attach it read-only?</string>
+    <string name="media_attach_read_only">Attach read-only</string>
+    <string name="media_copy_message">Amiberry can’t use this file where it is. Copy it to the Library and use the copy? The original won’t change.</string>
+    <string name="media_copy_and_attach">Copy and attach</string>
+    <string name="media_copy_and_play">Copy and play</string>
+    <string name="media_needs_companion_folder">This image needs other files in the same folder. Browse device storage and select the image there so Amiberry can open the whole set.</string>
+    <string name="media_missing_companion">Could not open %1$s. Keep the image and its companion files together and try again.</string>
+    <string name="media_wrong_type">This file isn’t supported by the selected drive.</string>
+    <string name="media_unavailable">This source is unavailable. It may have moved or Amiberry may no longer have access.</string>
+</resources>

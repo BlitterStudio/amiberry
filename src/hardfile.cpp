@@ -657,17 +657,15 @@ int hdf_open (struct hardfiledata *hfd, const TCHAR *pname)
 			zf = zfile_fopen (nametmp, _T("rb"));
 		}
 		if (zf) {
-			std::error_condition err;
 			hard_disk_file *chdf;
 			chd_file *cf = new chd_file();
-			if (!chd_readonly)
-				err = cf->open(zf->name, true, NULL);
+			auto err = cf->open(zf->name, !chd_readonly, nullptr);
 			if (err == chd_file::error::FILE_NOT_WRITEABLE) {
 				chd_readonly = true;
 				err = cf->open(zf->name, false, NULL);
 			}
+			zfile_fclose(zf);
 			if (err != std::error_condition()) {
-				zfile_fclose (zf);
 				delete cf;
 				goto end;
 			}
