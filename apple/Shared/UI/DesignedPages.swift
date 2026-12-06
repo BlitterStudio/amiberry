@@ -378,6 +378,7 @@ extension SettingsPage {
 	]
 
 	private static let storageLayout: [LayoutSection] = [
+		LayoutSection(title: "Hard Drives", content: .mounts),
 		LayoutSection(title: "Floppy Drives", content: .options(["floppy_speed"])),
 	] + (0..<4).map {
 		// The drive type first: it is what enables the mode and image below
@@ -387,7 +388,6 @@ extension SettingsPage {
 	} + [
 		LayoutSection(title: "Disk Swapper", content: .growing((0..<20).map { "diskimage\($0)" })),
 		LayoutSection(title: "CD", content: .options(["cdimage0", "cd_speed", "amiberry.map_cd_drives"])),
-		LayoutSection(title: "Hard Drives", content: .mounts),
 		LayoutSection(title: "File System", content: .options(["filesys_custom_uaefsdb", "filesys_no_fsdb"])),
 		LayoutSection(title: "DrawBridge", content: .options([
 			"amiberry.drawbridge_driver", "amiberry.drawbridge_drive_cable", "amiberry.drawbridge_serial_autodetect",

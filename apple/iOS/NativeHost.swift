@@ -150,7 +150,7 @@ enum ModalWait {
 	/// dismissed some other way. False when it was never presented.
 	@discardableResult
 	static func present(_ controller: UIViewController, from presenter: UIViewController, animated: Bool,
-		until done: () -> Bool) -> Bool {
+		until done: () -> Bool = { false }) -> Bool {
 		var presented = false
 		presenter.present(controller, animated: animated) { presented = true }
 		// The Files picker runs in another process and comes on screen
@@ -210,6 +210,17 @@ enum Alerts {
 		return answer ?? (0, false)
 	}
 
+	/// Only the explicit affirmative action counts as consent.
+	fileprivate static func confirm(title: String, message: String, action: String) -> Bool {
+		guard let presenter = EmulationOverlay.shared.presenter() else { return false }
+		let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+		var confirmed = false
+		alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+		alert.addAction(UIAlertAction(title: action, style: .default) { _ in confirmed = true })
+		ModalWait.present(alert, from: presenter, animated: false)
+		return confirmed
+	}
+
 	/// An alert that does not wait (the emulation runs on).
 	static func showSheet(title: String, message: String) {
 		guard let presenter = EmulationOverlay.shared.presenter() else { return }
@@ -242,10 +253,9 @@ enum Alerts {
 
 @MainActor
 enum FilePanels {
-	/// Asks for a file through the Files picker; nil when cancelled. A file
-	/// outside Amiberry's own folder is copied into it (into the folder its
-	/// kind belongs in): an iOS app keeps access only to its own files. A
-	/// save state is named and saved in the save state folder.
+	/// Asks for a file through the Files picker; nil when cancelled. To use
+	/// a file outside Amiberry's container, the user must agree to copy it
+	/// inside. A save state is named and saved in the save state folder.
 	static func choose(_ request: FileRequest, title: String, startingAt startPath: String) -> String? {
 		if request == .saveState {
 			return chooseStateName(startingAt: startPath)
@@ -265,6 +275,18 @@ enum FilePanels {
 		if AppFiles.contains(url) {
 			return url.path
 		}
+		let action: String
+		switch request {
+		case .floppy, .cd, .hardfile, .archive, .tapeImage: action = "Copy and Attach"
+		case .media: action = "Copy and Play"
+		case .loadState: action = "Copy and Load"
+		default: action = "Copy and Use"
+		}
+		guard Alerts.confirm(
+			title: "Copy \u{201C}\(url.lastPathComponent)\u{201D}?",
+			message: "Amiberry will make a copy in its own folder. Any changes apply to the copy. The original stays unchanged.",
+			action: action)
+		else { return nil }
 		do {
 			let folder = request == .media ? try AppFiles.folder(forMedia: url) : try AppFiles.folder(for: request)
 			return try AppFiles.importFile(url, into: folder)
@@ -336,6 +358,10 @@ enum FilePanels {
 		// a cancel; the limit only keeps a picker that never does from hanging
 		// the app.
 		ModalWait.wait(until: { delegate.finished }, timeout: 120)
+		// The delegate can also answer before dismissal starts. Wait for
+		// UIKit to detach the picker before presenting another alert.
+		ModalWait.wait(until: { picker.presentingViewController == nil }, timeout: 2)
+		guard picker.presentingViewController == nil else { return [] }
 		if !delegate.finished {
 			Alerts.show(
 				title: "The Files Did Not Arrive",
