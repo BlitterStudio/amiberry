@@ -51,17 +51,11 @@
     <string name="library_recent_remove">Remove from Recent</string>
     <string name="library_recent_remove_named">Remove %1$s from Recent</string>
     <string name="library_media_recent_hint">The disks, CDs and WHDLoad archives you play are listed here.</string>
-    <string name="library_media_folder_hint">Put files of this kind in the %1$s folder, or import them here.</string>
     <string name="library_media_no_recent_title">Nothing Played Yet</string>
-    <string name="library_media_no_recent_message">The disks, CDs and WHDLoad archives you play are listed here.</string>
     <string name="library_media_no_floppies_title">No Floppy Disks</string>
-    <string name="library_media_no_floppies_message">Put disk images in the Floppies folder, or import them here.</string>
     <string name="library_media_no_cds_title">No CDs</string>
-    <string name="library_media_no_cds_message">Put CD images in the CDs folder, or import them here.</string>
     <string name="library_media_no_whdload_title">No WHDLoad Archives</string>
-    <string name="library_media_no_whdload_message">Put WHDLoad archives in the WHDLoad folder, or import them here.</string>
     <string name="library_media_no_hard_drives_title">No Hard Drives</string>
-    <string name="library_media_no_hard_drives_message">Put hard drive images in the Hard Drives folder, or import them here.</string>
 
     <string name="more_options">More options</string>
     <string name="action_start">Start</string>

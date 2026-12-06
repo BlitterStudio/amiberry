@@ -51,15 +51,15 @@ The Android build supports:
 
 ## Storage
 
-Imports copy files into the app's scoped storage directory, each into the folder of its kind (an `.adf` to `Floppies`, an `.lha` to `LHA`) whichever Files category is open:
+On a Library media shelf, choose **Copy to Amiberry library**. The originals stay where they are. Amiberry puts each copy in the folder for its file type, whichever shelf is open (for example, `.adf` goes to `Floppies` and `.lha` to `LHA`). The default base folder is:
 
 ```
 /storage/emulated/0/Android/data/com.blitterstudio.amiberry/files/
 ```
 
-Files ▸ ⋮ ▸ **Storage location** shows this path (with **Copy path**, except on TV). Importing a `.lha`/`.lzh` that holds no `.slave` file warns that it is not a WHDLoad game.
+The **Folders** section under **App Settings** ▸ **Advanced** shows the current paths, including any custom locations. Copying an `.lha` or `.lzh` that has no `.slave` file warns that it is not a WHDLoad game.
 
-Imports use the system document picker. Where none exists (Google TV resolves it to a stub that only says "You don't have an app that can do this"), and from Files ▸ Import ▸ **Browse device storage** on other devices, the launcher opens its own browser of internal storage, Downloads and USB drives. That browser needs the `MANAGE_EXTERNAL_STORAGE` (All Files Access) permission (READ_EXTERNAL_STORAGE on Android 10). It is not requested at startup: the Files tab shows an optional, dismissible card, and the browser explains the permission before opening the system grant screen, then opens by itself once the user returns with it granted.
+**Copy files** and **Copy a folder** use the system picker. **Copy from device storage** opens Amiberry's browser for internal storage, Downloads and USB drives. On devices without a working system picker, including Google TV, **Copy files** opens that browser instead. The browser asks for All Files Access on Android 11 and later, or storage permission on Android 10, when needed.
 
 Use **Insert**, **Change file**, or **Add hardfile** to choose an image from the Library or browse for one. Browsing uses the original without copying; writes to an attached writable image go back to that file. Android remembers access to documents selected in the system picker. If the file moves or access is revoked, use **Locate file** to reconnect it. Some providers only supply a stream or read-only access. Choose **Copy and attach** to store a separate usable copy when offered, or **Attach read-only** to keep using the original without writing to it.
 
