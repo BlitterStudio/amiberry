@@ -221,6 +221,35 @@ class AndroidAppSmokeTest {
 		text(R.string.library_continue_editing_draft).assertDoesNotExist()
 	}
 
+	@Test
+	fun tvDpadUpReachesDraftCardAndOkResumesEditing() {
+		assumeTrue(isTvDevice(composeRule.activity))
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		val editor = ViewModelProvider(composeRule.activity)[SettingsViewModel::class.java]
+		val initialDevice = composeRule.runOnIdle { editor.settings.joyport1 }
+		val newDevice = if (initialDevice == "joy1") "joy0" else "joy1"
+		val port = composeRule.onNodeWithTag("input-port1-dropdown")
+		port.performScrollTo().performClick()
+		composeRule.onNodeWithTag("input-port1-option-$newDevice").performClick()
+		composeRule.runOnIdle { assertEquals(newDevice, editor.settings.joyport1) }
+		composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.action_back)).performClick()
+
+		val draftLabel = composeRule.activity.getString(R.string.library_continue_editing_draft)
+		waitForText(draftLabel)
+		val draft = composeRule.onNodeWithText(draftLabel)
+		val importRoms = text(R.string.action_import_roms)
+		importRoms.performSemanticsAction(SemanticsActions.RequestFocus)
+		importRoms.assertIsFocused()
+		instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_UP)
+		draft.assertIsFocused()
+		instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+		waitForText(composeRule.activity.getString(R.string.settings_storage_drive_df0))
+		port.performScrollTo().assertIsDisplayed()
+		composeRule.runOnIdle { assertEquals(newDevice, editor.settings.joyport1) }
+	}
+
 	private fun openNewA500() {
 		waitForText("Amiga 500")
 		composeRule.onNodeWithText("Amiga 500").performClick()
