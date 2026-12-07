@@ -14,6 +14,7 @@
 #include "options.h"
 #include "blkdev.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 #include "gui.h"
 #include "uae.h"
 #include "memory.h"
@@ -985,7 +986,8 @@ static const TCHAR *getidemode(struct ide_hdf *ide)
 
 static void do_process_rw_command (struct ide_hdf *ide)
 {
-	unsigned int cyl, head, sec, nsec, nsec_total;
+	struct hardfiledata *hfd = &ide->hdhfd.hfd;
+	unsigned int cyl, head, sec, nsec, nsec_total, nsec_remaining;
 	uae_u64 lba;
 	bool last = true;
 
@@ -997,7 +999,7 @@ static void do_process_rw_command (struct ide_hdf *ide)
 		goto end;
 	}
 
-	nsec = get_nsec (ide);
+	nsec = nsec_remaining = get_nsec (ide);
 	get_lbachs (ide, &lba, &cyl, &head, &sec);
 	if (IDE_LOG > 1)
 		write_log(_T("IDE%d off=%d, nsec=%d (%d) %s\n"), ide->num, (uae_u32)lba, nsec, ide->multiple_mode, getidemode(ide));
@@ -1028,24 +1030,34 @@ static void do_process_rw_command (struct ide_hdf *ide)
 			write_log (_T("IDE%d write, %d/%d bytes, buffer offset %d\n"), ide->num, nsec * ide->blocksize, nsec_total * ide->blocksize, ide->buffer_offset);
 	} else {
 		if (ide->buffer_offset == 0) {
-			hdf_read(&ide->hdhfd.hfd, ide->secbuf, ide->start_lba * ide->blocksize, ide->start_nsec * ide->blocksize);
+			const int len = ide->start_nsec * ide->blocksize;
+			const int read = hdf_read(hfd, ide->secbuf, ide->start_lba * ide->blocksize, len);
+			if (read != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+				ide->data_size = 0;
+				ide_fail_err(ide, IDE_ERR_UNC);
+				return;
+			}
 			if (IDE_LOG > 1)
 				write_log(_T("IDE%d initial read, %d bytes\n"), ide->num, nsec_total * ide->blocksize);
 		}
 		if (IDE_LOG > 1)
 			write_log (_T("IDE%d read, read %d/%d bytes, buffer offset=%d\n"), ide->num, nsec * ide->blocksize, nsec_total * ide->blocksize, ide->buffer_offset);
 	}
-	ide->intdrq = true;
+	if (ide->direction && nsec == nsec_remaining) {
+		const int len = ide->start_nsec * ide->blocksize;
+		if (IDE_LOG > 1)
+			write_log(_T("IDE%d write finished, %d bytes\n"), ide->num, len);
+		const int written = hdf_write(hfd, ide->secbuf, ide->start_lba * ide->blocksize, len);
+		if (written != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+			ide_fail_err(ide, IDE_ERR_ABRT);
+			return;
+		}
+	}
 	last = dec_nsec (ide, nsec) == 0;
+	ide->intdrq = !(last && ide->direction);
 	// ATA-2 spec says CHS/LBA does only need to be updated if error condition
 	if (ide->ata_level != 2 || !last) {
 		put_lbachs (ide, lba, cyl, head, sec, last ? nsec - 1 : nsec);
-	}
-	if (last && ide->direction) {
-		if (IDE_LOG > 1)
-			write_log(_T("IDE%d write finished, %d bytes\n"), ide->num, ide->start_nsec * ide->blocksize);
-		ide->intdrq = false;
-		hdf_write(&ide->hdhfd.hfd, ide->secbuf, ide->start_lba * ide->blocksize, ide->start_nsec * ide->blocksize);
 	}
 
 end:

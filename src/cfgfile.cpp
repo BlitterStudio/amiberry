@@ -5842,13 +5842,17 @@ static bool parse_geo (const TCHAR *tname, struct uaedev_config_info *uci, const
 	return ret;
 }
 
-bool get_hd_geometry (struct uaedev_config_info *uci)
+bool get_hd_geometry (struct uaedev_config_info *uci, const struct hardfiledata *opened)
 {
 	TCHAR tname[MAX_DPATH];
 
 	get_configuration_path (tname, sizeof tname / sizeof (TCHAR));
 	_tcscat (tname, _T("default.geo"));
-	if (zfile_exists (tname)) {
+	if (ios_external_hdf::is_path(uci->rootdir)) {
+		// In the editor only use local metadata. At boot the open handle
+		// supplies the size without entering the file provider a second time.
+		parse_geo(tname, uci, opened, false, false);
+	} else if (zfile_exists(tname)) {
 		struct hardfiledata hfd{};
 		memset (&hfd, 0, sizeof hfd);
 		hfd.ci.readonly = true;

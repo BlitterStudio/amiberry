@@ -19,6 +19,7 @@
 #include "custom.h"
 #include "newcpu.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 #include "gayle.h"
 #include "savestate.h"
 #include "uae.h"
@@ -1515,6 +1516,10 @@ static int initpcmcia (const TCHAR *path, int readonly, int type, int reset, str
 {
 	if (currprefs.cs_pcmcia == 0)
 		return 0;
+	if (type == PCMCIA_SRAM && ios_external_hdf::is_path(path)) {
+		error_log(_T("PCMCIA SRAM does not support original hardfiles from Files. Use Copy and Attach or select a disk controller."));
+		return 0;
+	}
 	freepcmcia (reset);
 	if (!pcmcia_disk)
 		pcmcia_disk = xcalloc (struct hd_hardfiledata, 1);

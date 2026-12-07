@@ -45,6 +45,7 @@
 #include "fpp.h"
 #include "statusline.h"
 #include "xwin.h"
+#include "drawing.h"
 #ifdef WITH_PPC
 #include "uae/ppc.h"
 #endif
@@ -9067,6 +9068,24 @@ void m68k_go (int may_quit)
 		if (input_play || input_record)
 			inprec_startup ();
 
+#ifdef SAVESTATE
+		struct zfile *statefile = nullptr;
+		bool statefile_in_memory = false;
+		if (quit_program > 0 && quit_program != UAE_QUIT
+			&& (savestate_state == STATE_DORESTORE || savestate_state == STATE_RESTORE)) {
+			statefile = savestate_open_restore(savestate_fname, statefile_in_memory);
+			if (!statefile) {
+				savestate_state = 0;
+				if (!hardboot) {
+					// Skip a failed restore's reset, except on startup where
+					// the initial reset is still needed for a normal boot.
+					quit_program = 0;
+					clear_inhibit_frame(0, IHF_QUIT_PROGRAM);
+					gdb_server_restore_complete(false);
+				}
+			}
+		}
+#endif
 		if (quit_program > 0) {
 			cpu_keyboardreset = quit_program == UAE_RESET_KEYBOARD;
 			cpu_hardreset = ((quit_program == UAE_RESET_HARD ? 1 : 0) || hardboot) != 0;
@@ -9084,11 +9103,8 @@ void m68k_go (int may_quit)
 			quit_program = 0;
 
 #ifdef SAVESTATE
-			if (savestate_state == STATE_DORESTORE) {
-				savestate_state = STATE_RESTORE;
-			}
-			if (savestate_state == STATE_RESTORE) {
-				restore_state (savestate_fname);
+			if (statefile) {
+				restore_state(savestate_fname, statefile, statefile_in_memory);
 				cpu_hardreset = true;
 			} else if (savestate_state == STATE_REWIND) {
 				savestate_rewind ();

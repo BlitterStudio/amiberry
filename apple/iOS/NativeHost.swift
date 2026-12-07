@@ -318,22 +318,32 @@ enum FilePanels {
 
 	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
 	static func chooseExternalHardfile(replacing path: String? = nil) async -> String? {
-		guard Alerts.confirm(
-			title: path == nil ? "Attach Original Hardfile" : "Locate Original Hardfile",
-			message: "Choose the folder containing the hardfile, then select the raw .hdf in that folder. Guest writes change the original. Use a disposable image for this trial.",
-			action: "Choose Folder\u{2026}"),
-			let folder = pick(types: [.folder], startingAt: "")
-		else { return nil }
-		let type = UTType(filenameExtension: "hdf") ?? .data
-		guard let file = pick(types: [type], startingAt: "", many: false, directory: folder).first else { return nil }
+		let title = path == nil ? "Attach Original Hardfile" : "Locate Original Hardfile"
 		do {
+			if let path {
+				try await Task.detached(priority: .userInitiated) {
+					try ExternalHardfiles.checkGrantRecord(path)
+				}.value
+			}
+			let warning = path == nil
+				? "Guest writes change the original. Use a disposable image for this trial. Save states are unavailable while it is attached."
+				: "Amiberry can only reconnect the same file."
+			guard !Task.isCancelled, Alerts.confirm(
+				title: title,
+				message: "Choose the folder containing the hardfile, then select the raw .hdf in that folder. \(warning)",
+				action: "Choose Folder\u{2026}"),
+				let folder = pick(types: [.folder], startingAt: "")
+			else { return nil }
+			let type = UTType(filenameExtension: "hdf") ?? .data
+			guard let file = pick(types: [type], startingAt: "", many: false, directory: folder).first else { return nil }
 			let reference = try await Task.detached(priority: .userInitiated) {
 				try ExternalHardfiles.remember(folder: folder, file: file, replacing: path)
 			}.value
 			return Task.isCancelled ? nil : reference
 		} catch {
 			if !Task.isCancelled {
-				Alerts.show(title: "Cannot Attach Original", message: error.localizedDescription, buttons: ["OK"])
+				let errorTitle = path == nil ? "Cannot Attach Original" : "Cannot Locate Original"
+				Alerts.show(title: errorTitle, message: error.localizedDescription, buttons: ["OK"])
 			}
 			return nil
 		}

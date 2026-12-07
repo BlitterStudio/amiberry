@@ -811,12 +811,23 @@ bool cfgfile_mount_entry_fits(uae_prefs* p, int index)
 		&& std::strlen(value) < stub_mount_line_max;
 }
 
+static constexpr char probe_path[] = "settings-layer-rdb.hdf";
+static constexpr char external_probe_path[] = "/amiberry-ios-hdf/probe";
+static constexpr char external_short_read_path[] = "/amiberry-ios-hdf/probe-short-read";
 static std::map<hardfiledata*, FILE*> test_hardfiles;
 int hdf_open(hardfiledata* hfd, const TCHAR* path)
 {
-	FILE* file = std::fopen(path, "rb");
+	const bool external = !std::strcmp(path, external_probe_path);
+	const bool short_read = !std::strcmp(path, external_short_read_path);
+	FILE* file = std::fopen(external || short_read ? probe_path : path, "rb");
 	if (!file)
 		return 0;
+	if (external || short_read) {
+		std::fseek(file, 0, SEEK_END);
+		// The short-read reference advertises one more block than the
+		// file can deliver, like a read failing after a successful open.
+		hfd->virtsize = std::ftell(file) + (short_read ? 512 : 0);
+	}
 	test_hardfiles[hfd] = file;
 	return 1;
 }
@@ -4556,21 +4567,28 @@ void check_mount_list()
 		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, "DH1"));
 	CHECK(amiberry_settings_mount_field_get(session, mount, "volume", field, sizeof field)
 		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, "Work"));
-	const char* const probe_path = "settings-layer-rdb.hdf";
 	FILE* probe = std::fopen(probe_path, "wb");
 	uae_u8 block[512]{};
 	std::fwrite(block, 1, sizeof block, probe);
 	std::fwrite(block, 1, sizeof block, probe);
 	std::fclose(probe);
+	int rdb_block_size = -1;
+	CHECK(amiberry_settings_probe_external_hdf(external_probe_path, &rdb_block_size)
+		== AMIBERRY_SETTINGS_OK && rdb_block_size == 0);
+	CHECK(amiberry_settings_probe_external_hdf(external_short_read_path, &rdb_block_size)
+		== AMIBERRY_SETTINGS_UNAVAILABLE);
 	CHECK(amiberry_settings_mount_default(session, "hdf", probe_path, mount, sizeof mount)
 		== AMIBERRY_SETTINGS_OK);
 	CHECK(amiberry_settings_mount_field_get(session, mount, "sectors", field, sizeof field)
 		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, "32"));
 	probe = std::fopen(probe_path, "r+b");
 	std::memcpy(block, "RDSK\0\0\0", 7);
+	block[18] = 4; // 1024-byte RDB blocks.
 	std::fseek(probe, 512, SEEK_SET);
 	std::fwrite(block, 1, sizeof block, probe);
 	std::fclose(probe);
+	CHECK(amiberry_settings_probe_external_hdf(external_probe_path, &rdb_block_size)
+		== AMIBERRY_SETTINGS_OK && rdb_block_size == 1024);
 	CHECK(amiberry_settings_mount_default(session, "hdf", probe_path, mount, sizeof mount)
 		== AMIBERRY_SETTINGS_OK);
 	CHECK(amiberry_settings_mount_field_get(session, mount, "sectors", field, sizeof field)
@@ -4594,6 +4612,18 @@ void check_mount_list()
 	CHECK(amiberry_settings_mount_field_set(session, mount, "path", "/a\"b.hdf", picked, sizeof picked)
 		== AMIBERRY_SETTINGS_INVALID_VALUE);
 	std::remove(probe_path);
+	// A probed entry can be built even if Files no longer answers. It
+	// carries the probe's geometry and any access failure is handled at boot.
+	CHECK(amiberry_settings_mount_external_hdf_default(session, external_probe_path, rdb_block_size, mount, sizeof mount)
+		== AMIBERRY_SETTINGS_OK);
+	CHECK(amiberry_settings_mount_field_get(session, mount, "path", field, sizeof field)
+		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, external_probe_path));
+	CHECK(amiberry_settings_mount_field_get(session, mount, "sectors", field, sizeof field)
+		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, "0"));
+	CHECK(amiberry_settings_mount_field_get(session, mount, "block_size", field, sizeof field)
+		== AMIBERRY_SETTINGS_OK && !std::strcmp(field, "1024"));
+	CHECK(amiberry_settings_probe_external_hdf(external_probe_path, &rdb_block_size)
+		== AMIBERRY_SETTINGS_UNAVAILABLE);
 	CHECK(amiberry_settings_mount_default(session, "cd", "", mount, sizeof mount)
 		== AMIBERRY_SETTINGS_OK);
 	CHECK(amiberry_settings_mount_field_get(session, mount, "controller", field, sizeof field)

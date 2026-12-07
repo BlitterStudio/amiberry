@@ -14,10 +14,11 @@
  * process unless a function says otherwise. bool is the C99 one-byte type
  * (C# needs [MarshalAs(UnmanagedType.I1)]).
  *
- * Descriptors are static and may be read from any thread. Every other call
- * must be made on the emulator's main thread: sessions read and write the
- * pending configuration and run the core's configuration fixups. A front end
- * with its own UI thread hands those calls to the emulator thread.
+ * Descriptors are static and may be read from any thread. Except for the
+ * external hardfile probe, every other call must be made on the emulator's
+ * main thread: sessions read and write the pending configuration and run the
+ * core's configuration fixups. A front end with its own UI thread hands
+ * those calls to the emulator thread.
  */
 #pragma once
 
@@ -337,7 +338,9 @@ AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_mount_remove(
  *                    without a double quote; setting a hardfile's path to
  *                    another image probes it as amiberry_settings_mount_default
  *                    does (an RDB sets RDB mode; without one, RDB mode
- *                    becomes 32/1/2/512 and a set geometry stays)
+ *                    becomes 32/1/2/512 and a set geometry stays).
+ *                    An opaque iOS external hardfile reference cannot be
+ *                    set here; attach it as a new entry instead.
  *   "device"         dir, hdf: AmigaDOS device name without the colon
  *   "volume"         dir: volume label
  *                    (device and volume names cannot hold ':', ',' or '"')
@@ -369,9 +372,23 @@ AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_mount_remove(
  * amiberry_settings_mount_add(). UNKNOWN_ID for an unknown kind,
  * INVALID_VALUE for a path an entry cannot hold (a tape drive needs one),
  * UNAVAILABLE when every emulated CD or tape unit is in use.
+ * For an opaque iOS external hardfile use amiberry_settings_probe_external_hdf()
+ * and amiberry_settings_mount_external_hdf_default() instead.
  */
 AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_mount_default(
 	const amiberry_settings_session *session, const char *kind, const char *path, char *buffer, size_t size);
+
+/* Read an opaque iOS external hardfile reference without an edit session.
+   May block on Files I/O; call off the emulator's main thread. On OK,
+   rdb_block_size is 0 for a plain image or the RDB block size otherwise.
+   UNAVAILABLE if the image could not be opened or read. */
+AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_probe_external_hdf(
+	const char *path, int *rdb_block_size);
+/* Build the default mount for a successfully probed external reference,
+   without touching the image. Call on the session's thread as usual.
+   Pass the reference and rdb_block_size from amiberry_settings_probe_external_hdf(). */
+AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_mount_external_hdf_default(
+	const amiberry_settings_session *session, const char *path, int rdb_block_size, char *buffer, size_t size);
 /* Field id of the entry spelled value. INVALID_VALUE for a value that is not
    an entry, UNKNOWN_ID for a field its kind does not have. */
 AMIBERRY_SETTINGS_API amiberry_settings_status amiberry_settings_mount_field_get(

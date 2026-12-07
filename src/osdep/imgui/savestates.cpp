@@ -176,14 +176,12 @@ void render_panel_savestates() {
         ImGui::BeginDisabled(!has_state);
         if (AmigaButton(ICON_FA_UPLOAD " Load from Slot", ImVec2(slot_btn_w, BUTTON_HEIGHT))) {
             if (emulating && strlen(savestate_fname) > 0) {
-                FILE *f = uae_fopen(savestate_fname, "rbe");
-                if (f) {
-                    fclose(f);
+                if (const auto* reason = savestate_restore_error(savestate_fname)) {
+                    ShowAlert("Loading savestate", reason);
+                } else {
                     savestate_initsave(savestate_fname, 1, 1, true);
                     savestate_state = STATE_DORESTORE;
                     gui_running = false;
-                } else {
-                    ShowAlert("Loading savestate", "Statefile doesn't exist.");
                 }
             } else if (!emulating) {
                 ShowAlert("Loading savestate", "Emulation hasn't started yet.");
@@ -191,16 +189,19 @@ void render_panel_savestates() {
         }
         ImGui::SameLine();
         if (AmigaButton(ICON_FA_FLOPPY_DISK " Save to Slot", ImVec2(slot_btn_w, BUTTON_HEIGHT))) {
-            if (emulating) {
-                savestate_initsave(savestate_fname, 1, 0, true);
-                save_state(savestate_fname, "...");
-                if (create_screenshot()) {
-                    save_thumb(screenshot_filename);
-                    ClearScreenshotTexture();
-                }
-                ss_info_dirty = true; // file was just (re)written
-            } else {
+            if (!emulating) {
                 ShowAlert("Saving state", "Emulation hasn't started yet.");
+            } else if (const auto* reason = savestate_external_hdf_error()) {
+                ShowAlert("Saving state", reason);
+            } else {
+                savestate_initsave(savestate_fname, 1, 0, true);
+                if (save_state(savestate_fname, "...") > 0) {
+                    if (create_screenshot()) {
+                        save_thumb(screenshot_filename);
+                        ClearScreenshotTexture();
+                    }
+                    ss_info_dirty = true; // file was just (re)written
+                }
             }
         }
         ImGui::SameLine();

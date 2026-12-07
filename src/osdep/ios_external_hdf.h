@@ -15,6 +15,12 @@ void amiberry_ios_hdf_close(void* handle);
 
 namespace ios_external_hdf {
 
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+bool has_open_handles();
+#else
+inline bool has_open_handles() { return false; }
+#endif
+
 inline bool is_path(const char* path)
 {
 	constexpr char prefix[] = "/amiberry-ios-hdf/";

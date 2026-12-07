@@ -439,6 +439,10 @@ bool execute(const request& r, void*, std::string* error)
 		if (state_operation_pending(error)) {
 			return false;
 		}
+		if (const auto* reason = savestate_external_hdf_error()) {
+			*error = reason;
+			return false;
+		}
 		if (r.k == kind::save_state || r.k == kind::autosave_state) {
 			TCHAR previous[MAX_DPATH];
 			_tcscpy(previous, savestate_fname);
@@ -467,16 +471,14 @@ bool execute(const request& r, void*, std::string* error)
 		if (restore_blocked(error)) {
 			return false;
 		}
-		// A restore starts with a reset, which happens even when
-		// restore_state() then rejects the file; check what it checks (the
-		// file opens and has the AmigaStateFile header) first, so a bad
-		// path fails without touching the guest.
+		// Check before scheduling a reset; a refused state must leave the
+		// current emulation running.
 		if (r.path.empty() || !zfile_exists(r.path.c_str())) {
 			*error = "State file not found: " + r.path;
 			return false;
 		}
-		if (!savestate_is_state_file(r.path.c_str())) {
-			*error = "Not a state file: " + r.path;
+		if (const auto* reason = savestate_restore_error(r.path.c_str())) {
+			*error = std::string(reason) + " (" + r.path + ")";
 			return false;
 		}
 		savestate_state = STATE_DORESTORE;
@@ -484,21 +486,20 @@ bool execute(const request& r, void*, std::string* error)
 		begin_restore();
 		return true;
 
-	case kind::load_state_slot:
+	case kind::load_state_slot: {
 		// savestate_quick() writes savestate_fname even when the slot is
 		// empty, so a pending operation is checked before calling it.
 		if (restore_blocked(error)) {
 			return false;
 		}
-		// 0 means there was nothing to load (no usable state file name, or
-		// the slot's file is missing or not a state file); the restore was
-		// not scheduled.
-		if (savestate_quick(r.number, 0) == 0) {
-			*error = "No state file for quick-save slot " + std::to_string(r.number);
+		const TCHAR *reason = nullptr;
+		if (!savestate_quick(r.number, 0, &reason)) {
+			*error = reason ? std::string(reason) : "No state file for quick-save slot " + std::to_string(r.number);
 			return false;
 		}
 		begin_restore();
 		return true;
+	}
 
 	case kind::screenshot:
 		if (!create_screenshot()) {
@@ -590,6 +591,12 @@ bool execute(const request& r, void*, std::string* error)
 		if (gui_active > 0) {
 			*error = "The settings UI is open";
 			return false;
+		}
+		if (r.number == 4 || r.number == 5) { // load or save state
+			if (const auto* reason = savestate_external_hdf_error()) {
+				*error = reason;
+				return false;
+			}
 		}
 		if (emulating) {
 			static const int codes[] = {AKS_FLOPPY0, AKS_FLOPPY1, AKS_FLOPPY2, AKS_FLOPPY3,

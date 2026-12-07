@@ -33,6 +33,11 @@ nonisolated enum ExternalHardfiles {
 		return parse(path).map { String($0.leaf) } ?? "External HDF"
 	}
 
+	static func checkGrantRecord(_ path: String) throws {
+		guard let reference = parse(path) else { throw Failure(EINVAL) }
+		_ = try onIO { try load(reference.id) }
+	}
+
 	static func remember(folder: URL, file: URL, replacing: String? = nil) throws -> String {
 		guard folder.isFileURL, file.isFileURL, validHDFLeaf(file.lastPathComponent),
 			file.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else {
@@ -56,7 +61,7 @@ nonisolated enum ExternalHardfiles {
 			let url = folder.appendingPathComponent(leaf, isDirectory: false)
 			let before = try namedSnapshot(url)
 			guard old == nil || before.identity == old?.identity else {
-				throw Failure(ESTALE, "This is not the original hardfile. Attach it as a new disk instead.")
+				throw Failure(ESTALE, "Amiberry cannot verify that this is the original hardfile. Use Choose a Different Hardfile, then Copy and Attach to use a separate copy.")
 			}
 			guard !lifecycle.isMounted(before.identity) else {
 				throw Failure(EBUSY, "Stop emulation before granting access to a mounted hardfile.")
@@ -84,9 +89,9 @@ nonisolated enum ExternalHardfiles {
 		return try onIO {
 			let record = try load(reference.id)
 			var stale = false
-			let folder = try URL(resolvingBookmarkData: record.bookmark, options: .withoutUI,
-				relativeTo: nil, bookmarkDataIsStale: &stale)
-			guard !stale, folder.isFileURL, folder.startAccessingSecurityScopedResource() else {
+			guard let folder = try? URL(resolvingBookmarkData: record.bookmark, options: .withoutUI,
+				relativeTo: nil, bookmarkDataIsStale: &stale),
+				!stale, folder.isFileURL, folder.startAccessingSecurityScopedResource() else {
 				throw scopeFailure()
 			}
 			var mounted = false
@@ -121,13 +126,17 @@ nonisolated enum ExternalHardfiles {
 				try coordinate(handle.url, writing: writing, presenter: handle.presenter) { target, epoch in
 					let checked = try withFile(target, folder: handle.folder, leaf: handle.leaf,
 						writable: writing, writing: writing, expected: handle.snapshot) { fd in
-						try lifecycle.check(epoch)
 						try handle.presenter.check()
+						try lifecycle.check(epoch)
 						try bufferIO(fd, Int(length))
 					}
-					try handle.presenter.check()
+					if !writing {
+						try handle.presenter.check()
+						try lifecycle.check(epoch)
+					}
+					// A synced, closed and verified write is complete. Any invalidation
+					// during it still applies to the next transfer.
 					handle.snapshot = checked
-					try lifecycle.check(epoch)
 				}
 				return length
 			} catch {
@@ -504,8 +513,10 @@ nonisolated enum ExternalHardfiles {
 	}
 
 	private static func load(_ id: UUID) throws -> Record {
-		let record = try PropertyListDecoder().decode(Record.self, from: Data(contentsOf: recordURL(id)))
-		guard validHDFLeaf(record.leaf) else { throw Failure(EINVAL) }
+		guard let record = try? PropertyListDecoder().decode(Record.self, from: Data(contentsOf: recordURL(id))),
+			validHDFLeaf(record.leaf) else {
+			throw Failure(ENODATA, "Amiberry could not read the saved access for this hardfile. Remove this mount and attach the disk again.")
+		}
 		return record
 	}
 

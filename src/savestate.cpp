@@ -69,6 +69,10 @@
 #include "xwin.h"
 #include "drawing.h"
 
+#include <string_view>
+#include <vector>
+#include <zlib.h>
+
 int savestate_state = 0;
 int savestate_last_save_result = -1;
 static int savestate_first_capture;
@@ -107,6 +111,25 @@ struct staterecord
 };
 
 static struct staterecord **staterecords;
+
+const TCHAR *savestate_external_hdf_error()
+{
+	const auto configured = [](const uae_prefs& prefs) {
+		for (int i = 0; i < prefs.mountitems; ++i) {
+			if (ios_external_hdf::is_path(prefs.mountconfig[i].ci.rootdir))
+				return true;
+		}
+		return false;
+	};
+	constexpr const TCHAR *message = _T(
+		"Save and load state are unavailable with a hard disk attached from Files. "
+		"Shut down the Amiga and detach the disk, or use Copy and Attach before starting a new session.");
+	// Applying a new configuration can change both mount lists before
+	// the scheduled reset has closed the old controllers' handles.
+	if (configured(currprefs) || configured(changed_prefs) || ios_external_hdf::has_open_handles())
+		return message;
+	return nullptr;
+}
 
 bool is_savestate_incompatible(void)
 {
@@ -635,13 +658,147 @@ static void restore_header (uae_u8 *src)
 	xfree (emuname);
 }
 
+static constexpr TCHAR saved_external_hdf_error[] = _T(
+	"This state uses a hard disk attached from Files and cannot be loaded. "
+	"Boot the Amiga without loading this state. Use Copy and Attach if you want to save states in a new session.");
+
+static bool state_config_uses_external_hdf(std::string_view config)
+{
+	while (!config.empty()) {
+		const auto newline = config.find('\n');
+		const auto line = config.substr(0, newline);
+		const auto equal = line.find('=');
+		if (equal != std::string_view::npos) {
+			const auto key = line.substr(0, equal);
+			auto value = line.substr(equal + 1);
+			const bool uaehf = key.size() > 5 && key.substr(0, 5) == "uaehf"
+				&& key.find_first_not_of("0123456789", 5) == std::string_view::npos
+				&& value.substr(0, 4) == "hdf,";
+			if (uaehf)
+				value.remove_prefix(4);
+			// hardfile2=rw,DH0:path,... or uaehfN=hdf,rw,DH0:"path",...
+			if ((uaehf || key == "hardfile2") && (value.substr(0, 3) == "rw," || value.substr(0, 3) == "ro,")) {
+				const auto colon = value.find(':', 3);
+				if (colon != std::string_view::npos) {
+					value.remove_prefix(colon + 1);
+					if (!value.empty() && value.front() == '"')
+						value.remove_prefix(1);
+					if (ios_external_hdf::is_path(value.data()))
+						return true;
+				}
+			}
+		}
+		if (newline == std::string_view::npos)
+			break;
+		config.remove_prefix(newline + 1);
+	}
+	return false;
+}
+
+static bool state_chunk_uses_external_hdf(std::string_view name, std::string_view data)
+{
+	// Legacy writers stored the external reference in the root path fields,
+	// not in memory dumps. FSYP has an absolute and a relative spelling.
+	if (name == "FSYP" && data.size() > 14) {
+		data.remove_prefix(14); // version, unit, device type, path type
+		const auto end = data.find('\0');
+		return ios_external_hdf::is_path(data.data())
+			|| (end != std::string_view::npos && ios_external_hdf::is_path(data.data() + end + 1));
+	}
+	if (name == "FSYS" && data.size() > 10 && data.substr(0, 4) == std::string_view("\0\0\0\2", 4))
+		return ios_external_hdf::is_path(data.data() + 10); // version, unit, device type
+	if (name == "IDE " && data.size() > 12)
+		return ios_external_hdf::is_path(data.data() + 12); // unit, disk capacity
+	return name == "CONF" && state_config_uses_external_hdf(data.substr(0, data.find('\0')));
+}
+
+// Inspect only chunks that can describe a hard disk. In particular, do
+// not read or inflate guest RAM, which can contain any byte sequence.
+template <typename Read>
+static const TCHAR *inspect_state_media(uae_u64 size, Read read)
+{
+	const auto* invalid = _T("Not a state file");
+	bool found_end = false;
+	uae_u64 pos = 0;
+	while (size - pos >= 8) {
+		uae_u8 header[8];
+		if (!read(pos, header, sizeof header))
+			return invalid;
+		const std::string_view name(reinterpret_cast<const char*>(header), 4);
+		uae_u8 *src = header + 4;
+		const uae_u32 length = restore_u32();
+		if (pos == 0 && (name != "ASF " || length <= 12))
+			return invalid;
+		if (name == "END " && length == 8) {
+			pos += 8;
+			if (found_end)
+				return nullptr;
+			found_end = true; // CONF and LOG may follow the first END.
+			continue;
+		}
+		if (length < 12)
+			return invalid;
+		const uae_u32 payload = length - 12;
+		const uae_u64 next = pos + length + (payload ? 4 - (payload & 3) : 0);
+		if (next > size)
+			return invalid;
+		if (name == "FSYP" || name == "FSYS" || name == "IDE " || name == "CONF") {
+			// The legacy FSYS and CONF writers use 100000-byte buffers.
+			constexpr uae_u32 max_metadata_size = 100000;
+			if (!payload || payload > max_metadata_size || !read(pos + 8, header + 4, 4))
+				return invalid;
+			src = header + 4;
+			const bool compressed = restore_u32() & 1;
+			uae_u32 unpacked = payload;
+			if (compressed) {
+				if (payload <= 4 || !read(pos + 12, header + 4, 4))
+					return invalid;
+				src = header + 4;
+				unpacked = restore_u32();
+				if (!unpacked || unpacked > max_metadata_size)
+					return invalid;
+			}
+			std::vector<char> data(unpacked + 1); // also terminate bounded path lookups
+			if (compressed) {
+				std::vector<uae_u8> packed(payload - 4);
+				uLongf count = unpacked;
+				if (!read(pos + 16, packed.data(), packed.size())
+					|| uncompress(reinterpret_cast<Bytef*>(data.data()), &count, packed.data(), packed.size()) != Z_OK
+					|| count != unpacked)
+					return invalid;
+			} else if (!read(pos + 12, data.data(), unpacked)) {
+				return invalid;
+			}
+			if (state_chunk_uses_external_hdf(name, {data.data(), unpacked}))
+				return saved_external_hdf_error;
+		}
+		pos = next;
+	}
+	return found_end && pos == size ? nullptr : invalid;
+}
+
+static const TCHAR *inspect_state_file(struct zfile *f)
+{
+	return inspect_state_media(zfile_size(f), [f](uae_u64 offset, void *dst, size_t count) {
+		return zfile_fseek(f, offset, SEEK_SET) == 0 && zfile_fread(dst, 1, count, f) == count;
+	});
+}
+
 /* restore all subsystems */
 
 #ifdef LIBRETRO
-/* In-memory statefile queued by the libretro frontend. restore_state()
+/* In-memory statefile queued by the libretro frontend. The reset path
  * consumes it instead of opening a file, so frontend state loads take the
  * same restore + hard reset path as every other restore. */
 static struct zfile *savestate_memory_file;
+
+bool savestate_memory_uses_external_hdf(const uae_u8 *data, size_t size)
+{
+	return inspect_state_media(size, [data](uae_u64 offset, void *dst, size_t count) {
+		std::memcpy(dst, data + offset, count);
+		return true;
+	}) == saved_external_hdf_error;
+}
 
 void savestate_restore_memory(const uae_u8 *data, size_t size)
 {
@@ -649,6 +806,10 @@ void savestate_restore_memory(const uae_u8 *data, size_t size)
 	savestate_memory_file = NULL;
 	if (!data || !size)
 		return;
+	if (const auto* reason = savestate_external_hdf_error()) {
+		write_log(_T("%s\n"), reason);
+		return;
+	}
 	savestate_memory_file = zfile_fopen_data(_T("libretro.uss"), size, data);
 	if (!savestate_memory_file)
 		return;
@@ -667,48 +828,53 @@ void savestate_restore_memory(const uae_u8 *data, size_t size)
 #endif
 
 
-// Whether restore_state() accepts the file: it opens and begins with an
-// AmigaStateFile header chunk, the only checks after which it proceeds.
-// A restore starts with a reset whether or not the file then loads, so
-// front ends check this before scheduling one.
-bool savestate_is_state_file (const TCHAR *filename)
+const TCHAR *savestate_restore_error(const TCHAR *filename)
 {
-	struct zfile *f = zfile_fopen (filename, _T("rb"), ZFD_NORMAL);
+	if (const auto* reason = savestate_external_hdf_error())
+		return reason;
+	struct zfile *f = zfile_fopen(filename, _T("rb"), ZFD_NORMAL);
 	if (!f)
-		return false;
-	TCHAR name[5];
-	unsigned int len, totallen;
-	size_t filepos;
-	uae_u8 *chunk = restore_chunk (f, name, &len, &totallen, &filepos);
-	const bool valid = chunk && !_tcsncmp (name, _T("ASF "), 4);
-	xfree (chunk);
-	zfile_fclose (f);
-	return valid;
+		return _T("Cannot open state file");
+	const auto* reason = inspect_state_file(f);
+	zfile_fclose(f);
+	return reason;
 }
 
-void restore_state (const TCHAR *filename)
+// Use the checked stream for restore; a filename may no longer point to the
+// file the front end checked before scheduling the reset.
+struct zfile *savestate_open_restore(const TCHAR *filename, bool& from_memory)
 {
-	struct zfile *f;
+	struct zfile *f = nullptr;
+#ifdef LIBRETRO
+	f = savestate_memory_file;
+	savestate_memory_file = nullptr;
+#endif
+	from_memory = f != nullptr;
+	const TCHAR *reason = savestate_external_hdf_error();
+	if (!reason) {
+		if (!f)
+			f = zfile_fopen(filename, _T("rb"), ZFD_NORMAL);
+		reason = f ? inspect_state_file(f) : _T("Cannot open state file");
+		if (!reason && zfile_fseek(f, 0, SEEK_SET) == 0)
+			return f;
+		if (!reason)
+			reason = _T("Cannot read state file");
+	}
+	zfile_fclose(f);
+	write_log(_T("State restore refused for '%s': %s\n"), filename, reason);
+	gui_message(_T("%s"), reason);
+	return nullptr;
+}
+
+void restore_state(const TCHAR *filename, struct zfile *f, bool from_memory)
+{
 	uae_u8 *chunk,*end;
 	TCHAR name[5];
 	unsigned int len, totallen;
-	size_t filepos, filesize;
+	size_t filepos;
 	int z3num, z2num;
 	bool end_found = false;
 
-	chunk = 0;
-#ifdef LIBRETRO
-	f = savestate_memory_file;
-	savestate_memory_file = NULL;
-	const bool from_memory = f != NULL;
-	if (!f)
-#endif
-	f = zfile_fopen (filename, _T("rb"), ZFD_NORMAL);
-	if (!f)
-		goto error;
-	zfile_fseek (f, 0, SEEK_END);
-	filesize = zfile_ftell32(f);
-	zfile_fseek (f, 0, SEEK_SET);
 	savestate_state = STATE_RESTORE;
 	savestate_init ();
 
@@ -952,9 +1118,7 @@ void restore_state (const TCHAR *filename)
 		if (name[0] == 0)
 			break;
 	}
-#ifdef LIBRETRO
 	if (!from_memory)
-#endif
 	{
 		target_addtorecent (filename, 0);
 		DISK_history_add(filename, -1, HISTORY_STATEFILE, 0);
@@ -1024,7 +1188,7 @@ void savestate_initsave (const TCHAR *filename, int mode, int nodialogs, bool sa
 	savestate_flags |= (mode == 3) ? SAVESTATE_SPECIALDUMP1 : (mode == 4) ? SAVESTATE_SPECIALDUMP2 : 0;
 	savestate_flags |= nodialogs ? SAVESTATE_NODIALOGS : 0;
 	new_blitter = false;
-	if (save) {
+	if (save && ((savestate_flags & SAVESTATE_SPECIALDUMP) || !savestate_external_hdf_error())) {
 		savestate_free ();
 		inprec_close (true);
 	}
@@ -1067,6 +1231,8 @@ static void save_rams (struct zfile *f, int comp)
 
 int save_state_internal (struct zfile *f, const TCHAR *description, int comp, bool savepath)
 {
+	if (savestate_external_hdf_error())
+		return 0;
 	cpu_thread_guard cpu_guard;
 	uae_u8 endhunk[] = { 'E', 'N', 'D', ' ', 0, 0, 0, 8 };
 	uae_u8 header[1000];
@@ -1382,6 +1548,13 @@ int save_state_internal (struct zfile *f, const TCHAR *description, int comp, bo
 
 int save_state (const TCHAR *filename, const TCHAR *description)
 {
+	if (!(savestate_flags & SAVESTATE_SPECIALDUMP)) {
+		if (const auto* reason = savestate_external_hdf_error()) {
+			gui_message(_T("%s"), reason);
+			savestate_state = 0;
+			return -1;
+		}
+	}
 	cpu_thread_guard cpu_guard;
 	struct zfile *f;
 	int comp = (savestate_flags & SAVESTATE_DOCOMPRESS) != 0;
@@ -1444,8 +1617,15 @@ int save_state (const TCHAR *filename, const TCHAR *description)
 	return v;
 }
 
-int savestate_quick(int slot, int save)
+int savestate_quick(int slot, int save, const TCHAR **error)
 {
+	if (const auto* reason = savestate_external_hdf_error()) {
+		if (error)
+			*error = reason;
+		else
+			gui_message(_T("%s"), reason);
+		return 0;
+	}
 	if (path_statefile[0]) {
 		_tcscpy(savestate_fname, path_statefile);
 	}
@@ -1476,7 +1656,7 @@ int savestate_quick(int slot, int save)
 		savestate_flags |= SAVESTATE_ALWAYSUSEPATH;
 		const int saved = save_state (savestate_fname, _T(""));
 #ifdef AMIBERRY
-		if (create_screenshot())
+		if (saved > 0 && create_screenshot())
 			save_thumb(screenshot_filename);
 #endif
 		return saved;
@@ -1486,8 +1666,12 @@ int savestate_quick(int slot, int save)
 			return 0;
 		}
 		// The restore resets the machine whether or not the file loads.
-		if (!savestate_is_state_file (savestate_fname)) {
-			write_log (_T("staterestore, '%s' is not a state file\n"), savestate_fname);
+		if (const auto* reason = savestate_restore_error(savestate_fname)) {
+			write_log(_T("staterestore, '%s': %s\n"), savestate_fname, reason);
+			if (error)
+				*error = reason;
+			else
+				gui_message(_T("%s"), reason);
 			return 0;
 		}
 		savestate_state = STATE_DORESTORE;
@@ -1539,6 +1723,10 @@ static struct staterecord *canrewind (int pos)
 
 int savestate_dorewind (int pos)
 {
+	if (const auto* reason = savestate_external_hdf_error()) {
+		gui_message(_T("%s"), reason);
+		return 0;
+	}
 	rewindmode = pos;
 	if (pos < 0)
 		pos = replaycounter - 1;
@@ -1711,6 +1899,8 @@ STATIC_INLINE int bufcheck(struct staterecord *sr, uae_u8 *p, size_t len)
 
 void savestate_memorysave (void)
 {
+	if (savestate_external_hdf_error())
+		return;
 	new_blitter = true;
 	// create real statefile in memory too for later saving
 	zfile_fclose (staterecord_statefile);
@@ -1730,6 +1920,8 @@ void savestate_capture (int force)
 	if (!staterecords)
 		return;
 	if (!input_record)
+		return;
+	if (savestate_external_hdf_error())
 		return;
 #ifdef FILESYS
 	if (nr_units())
@@ -2133,7 +2325,7 @@ void savestate_init (void)
 
 void statefile_save_recording (const TCHAR *filename)
 {
-	if (!staterecord_statefile)
+	if (!staterecord_statefile || savestate_external_hdf_error())
 		return;
 	struct zfile *zf = zfile_fopen(filename, _T("wb"), 0);
 	if (zf) {
