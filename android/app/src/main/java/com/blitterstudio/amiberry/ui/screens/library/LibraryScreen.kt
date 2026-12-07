@@ -261,8 +261,7 @@ fun LibraryScreen(
 	/** A new machine from [model]: the editor opens with its preset applied. */
 	fun newMachine(model: AmigaModel) {
 		replaceSettings {
-			settingsViewModel.newConfiguration()
-			settingsViewModel.applyModel(model)
+			settingsViewModel.newConfiguration(model)
 			openEditor()
 		}
 	}
