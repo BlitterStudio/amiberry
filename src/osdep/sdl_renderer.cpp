@@ -113,11 +113,26 @@ void SDLRenderer::destroy_platform_renderer(AmigaMonitor* mon)
 
 // --- Texture / shader allocation ---
 
+static SDL_PixelFormat opaque_texture_format(const SDL_PixelFormat fmt)
+{
+	switch (fmt)
+	{
+	case SDL_PIXELFORMAT_ABGR8888:
+		return SDL_PIXELFORMAT_XBGR8888;
+	case SDL_PIXELFORMAT_ARGB8888:
+		return SDL_PIXELFORMAT_XRGB8888;
+	default:
+		return fmt;
+	}
+}
+
 bool SDLRenderer::alloc_texture(int monid, int w, int h)
 {
 	if (currprefs.headless) return true;
 	if (w == 0 || h == 0) return false;
 	if (gfx_platform_skip_alloctexture(monid, w, h)) return true;
+
+	const SDL_PixelFormat tex_format = opaque_texture_format(pixel_format);
 
 	if (w < 0 || h < 0)
 	{
@@ -127,7 +142,7 @@ bool SDLRenderer::alloc_texture(int monid, int w, int h)
 			SDL_GetTextureSize(m_amiga_texture, &tex_fw, &tex_fh);
 			int width = static_cast<int>(tex_fw);
 			int height = static_cast<int>(tex_fh);
-			if (width == -w && height == -h && m_texture_format == pixel_format)
+			if (width == -w && height == -h && m_texture_format == tex_format)
 			{
 				set_scaling(monid, &currprefs, width, height);
 				return true;
@@ -140,11 +155,11 @@ bool SDLRenderer::alloc_texture(int monid, int w, int h)
 		SDL_DestroyTexture(m_amiga_texture);
 
 	AmigaMonitor* mon = &AMonitors[monid];
-	m_amiga_texture = SDL_CreateTexture(mon->amiga_renderer, pixel_format, SDL_TEXTUREACCESS_STREAMING, w, h);
+	m_amiga_texture = SDL_CreateTexture(mon->amiga_renderer, tex_format, SDL_TEXTUREACCESS_STREAMING, w, h);
 	if (m_amiga_texture != nullptr)
 	{
 		SDL_SetTextureBlendMode(m_amiga_texture, SDL_BLENDMODE_NONE);
-		m_texture_format = pixel_format;
+		m_texture_format = tex_format;
 	}
 	return m_amiga_texture != nullptr;
 }
