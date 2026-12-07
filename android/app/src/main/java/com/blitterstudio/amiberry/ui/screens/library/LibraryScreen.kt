@@ -3,6 +3,7 @@ package com.blitterstudio.amiberry.ui.screens.library
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -52,7 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.platform.LocalContext
@@ -622,83 +625,100 @@ fun LibraryScreen(
 		// Where D-pad Right from the filter list enters the content, restored to the
 		// control last focused there.
 		val contentFocus = remember { FocusRequester() }
+		val draftFocus = remember { FocusRequester() }
+		val hasDraft = settingsViewModel.hasUnsavedChanges
 		Column(
 			modifier = Modifier
 				.fillMaxSize()
 				.padding(innerPadding)
 		) {
-			if (settingsViewModel.hasUnsavedChanges) {
+			if (hasDraft) {
 				DraftNotice(
 					machineName = settingsViewModel.currentConfigName ?: settingsViewModel.settings.baseModel.displayName,
-					onContinueEditing = ::openEditor
+					onContinueEditing = ::openEditor,
+					modifier = Modifier.focusRequester(draftFocus)
 				)
 			}
-			if (searchOpen) {
-				SearchRow(
-					filter = filter,
-					query = searchQuery,
-					onQueryChange = { searchQuery = it },
-					onClose = ::closeSearch
-				)
-			}
-			if (showRomAdvice || romReport != null) {
-				RomNotice(
-					showAdvice = showRomAdvice,
-					report = romReport,
-					importInProgress = importInProgress,
-					onImport = { if (!importInProgress) romPicker.pickFiles() },
-					onDismissAdvice = { preferences.dismissRomAdvice() },
-					onDismissReport = { romReport = null }
-				)
-			}
-			if (activity?.emulatorRunning != true) {
-				autosave?.let { session ->
-					AutosaveNotice(
-						session = session,
-						launchInProgress = launchBusy,
-						onResume = ::resumeAutosave,
-						onDiscard = ::discardAutosave
+			Column(
+				if (isTv && hasDraft) {
+					Modifier.focusProperties {
+						// Going up past the Library content should reach the draft before
+						// the toolbar. Leave Up within the content to normal focus search.
+						onExit = {
+							if (requestedFocusDirection == FocusDirection.Up) {
+								draftFocus.requestFocus(FocusDirection.Up)
+							}
+						}
+					}.focusGroup()
+				} else Modifier
+			) {
+				if (searchOpen) {
+					SearchRow(
+						filter = filter,
+						query = searchQuery,
+						onQueryChange = { searchQuery = it },
+						onClose = ::closeSearch
 					)
 				}
-			}
-			if (wide) {
-				Row(modifier = Modifier.fillMaxSize()) {
-					SidePaneList(
-						entries = filters.mapIndexed { index, entry ->
-							SidePaneEntry(
-								label = filterTitle(entry),
-								icon = entry.icon,
-								badge = counts[index]
-							)
-						},
-					selectedIndex = filters.indexOfFirst { it == filter }.coerceAtLeast(0),
-						onSelect = { selectFilter(it) },
-						modifier = Modifier.contentEntryFocus(),
-						contentFocus = contentFocus,
-						selectOnFocus = isTv,
-						// Wide enough that every label and its count keep one line, with the
-						// sections the filter menu also shows.
-						paneWidth = 280.dp,
-						headers = mapOf(
-							0 to stringResource(R.string.library_filter_machines),
-							filters.indexOfFirst {
-								it is LibraryFilter.Media && it.shelf == MediaShelf.Recent
-							} to stringResource(R.string.library_filter_media),
-							filters.indexOfFirst { it == LibraryFilter.KickstartRoms } to
-								stringResource(R.string.library_filter_system)
+				if (showRomAdvice || romReport != null) {
+					RomNotice(
+						showAdvice = showRomAdvice,
+						report = romReport,
+						importInProgress = importInProgress,
+						onImport = { if (!importInProgress) romPicker.pickFiles() },
+						onDismissAdvice = { preferences.dismissRomAdvice() },
+						onDismissReport = { romReport = null }
+					)
+				}
+				if (activity?.emulatorRunning != true) {
+					autosave?.let { session ->
+						AutosaveNotice(
+							session = session,
+							launchInProgress = launchBusy,
+							onResume = ::resumeAutosave,
+							onDiscard = ::discardAutosave
 						)
-					)
-					VerticalDivider()
-					content(
-						Modifier
-							.weight(1f)
-							.fillMaxSize()
-							.focusRequester(contentFocus)
-							.focusRestorer()
-					)
+					}
 				}
-			} else {
-				content(Modifier.fillMaxSize())
+				if (wide) {
+					Row(modifier = Modifier.fillMaxSize()) {
+						SidePaneList(
+							entries = filters.mapIndexed { index, entry ->
+								SidePaneEntry(
+									label = filterTitle(entry),
+									icon = entry.icon,
+									badge = counts[index]
+								)
+							},
+							selectedIndex = filters.indexOfFirst { it == filter }.coerceAtLeast(0),
+							onSelect = { selectFilter(it) },
+							modifier = Modifier.contentEntryFocus(),
+							contentFocus = contentFocus,
+							selectOnFocus = isTv,
+							// Wide enough that every label and its count keep one line, with the
+							// sections the filter menu also shows.
+							paneWidth = 280.dp,
+							headers = mapOf(
+								0 to stringResource(R.string.library_filter_machines),
+								filters.indexOfFirst {
+									it is LibraryFilter.Media && it.shelf == MediaShelf.Recent
+								} to stringResource(R.string.library_filter_media),
+								filters.indexOfFirst { it == LibraryFilter.KickstartRoms } to
+									stringResource(R.string.library_filter_system)
+							)
+						)
+						VerticalDivider()
+						content(
+							Modifier
+								.weight(1f)
+								.fillMaxSize()
+								.focusRequester(contentFocus)
+								.focusRestorer()
+						)
+					}
+				} else {
+					content(Modifier.fillMaxSize())
+				}
 			}
 		}
 	}
@@ -1112,10 +1132,10 @@ private fun RomNotice(
 }
 
 @Composable
-private fun DraftNotice(machineName: String, onContinueEditing: () -> Unit) {
+private fun DraftNotice(machineName: String, onContinueEditing: () -> Unit, modifier: Modifier) {
 	Surface(
 		onClick = onContinueEditing,
-		modifier = Modifier.fillMaxWidth().dpadFocusIndicator(),
+		modifier = modifier.fillMaxWidth().dpadFocusIndicator(),
 		color = MaterialTheme.colorScheme.surfaceVariant
 	) {
 		Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
