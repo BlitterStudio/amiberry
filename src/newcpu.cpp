@@ -9028,6 +9028,13 @@ void m68k_run(void)
 	run_func();
 }
 
+static bool m68k_mmu_translation_enabled()
+{
+	if (currprefs.mmu_model == 68030)
+		return mmu030_translation_enabled();
+	return currprefs.mmu_model >= 68040 && regs.mmu_enabled;
+}
+
 #ifdef LIBRETRO
 bool m68k_cpu_loop_active;
 #endif
@@ -9239,10 +9246,16 @@ void m68k_go (int may_quit)
 #endif
 
 		if (!regs.halted) {
-			// check that PC points to something that looks like memory.
 			uaecptr pc = m68k_getpc();
-			addrbank *ab = get_mem_bank_real(pc);
-			if (ab == nullptr || ab == &dummy_bank || (!currprefs.cpu_compatible && !valid_address(pc, 2)) || (pc & 1)) {
+			bool invalid_pc = (pc & 1) != 0;
+			// A logical MMU address need not have a corresponding host
+			// memory bank until the CPU's normal instruction fetch translates it.
+			if (!invalid_pc && !m68k_mmu_translation_enabled()) {
+				addrbank *ab = get_mem_bank_real(pc);
+				invalid_pc = ab == nullptr || ab == &dummy_bank
+					|| (!currprefs.cpu_compatible && !valid_address(pc, 2));
+			}
+			if (invalid_pc) {
 				cpu_halt(CPU_HALT_INVALID_START_ADDRESS);
 			}
 		}
