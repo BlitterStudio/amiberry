@@ -522,7 +522,7 @@ fun SettingsScreen(
 							{
 								MachineSetupPage(
 									viewModel = viewModel,
-									romLabel = setupRomPath.takeIf(String::isNotEmpty)?.let { romPathLabel(it, availableRoms) },
+									bootRomLabel = setupRomPath.takeIf(String::isNotEmpty)?.let { romPathLabel(it, availableRoms) },
 									romImport = {
 										TextButton(
 											onClick = onImportRom,
