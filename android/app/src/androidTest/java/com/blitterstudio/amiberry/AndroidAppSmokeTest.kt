@@ -9,12 +9,20 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.blitterstudio.amiberry.data.ContentFolders
+import com.blitterstudio.amiberry.data.FileRepository
+import com.blitterstudio.amiberry.data.model.FileCategory
 import com.blitterstudio.amiberry.ui.MainActivity
+import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.RandomAccessFile
 
 @RunWith(AndroidJUnit4::class)
 class AndroidAppSmokeTest {
@@ -126,6 +134,69 @@ class AndroidAppSmokeTest {
 		text(R.string.media_insert).performClick()
 		text(R.string.media_choose_cd).assertIsDisplayed()
 		text(android.R.string.cancel).performClick()
+	}
+
+	@Test
+	fun floppyOnlyDraftCanBeResumedAndClearsWhenEjected() {
+		val context = composeRule.activity
+		val folder = ContentFolders.categoryDir(context, FileCategory.FLOPPIES)
+		folder.mkdirs()
+		val disk = File.createTempFile("draft-recovery-", ".adf", folder)
+		try {
+			RandomAccessFile(disk, "rw").use { it.setLength(901_120) }
+			runBlocking { FileRepository.getInstance(context).rescanCategory(FileCategory.FLOPPIES) }
+
+			openNewA500()
+			text(R.string.media_insert).performClick()
+			composeRule.onNodeWithText(disk.name).performClick()
+			backToLibrary()
+			text(R.string.library_continue_editing_draft).assertIsDisplayed().performClick()
+			composeRule.onNodeWithText(disk.name).assertIsDisplayed()
+
+			text(R.string.media_eject).performClick()
+			backToLibrary()
+			text(R.string.library_continue_editing_draft).assertDoesNotExist()
+		} finally {
+			disk.delete()
+			runBlocking { FileRepository.getInstance(context).rescanCategory(FileCategory.FLOPPIES) }
+		}
+	}
+
+	@Test
+	fun inputOnlyDraftIsProtectedWhenChoosingAnotherModel() {
+		openNewA500()
+		val editor = ViewModelProvider(composeRule.activity)[SettingsViewModel::class.java]
+		val initialDevice = composeRule.runOnIdle { editor.settings.joyport1 }
+		val newDevice = if (initialDevice == "joy1") "joy0" else "joy1"
+		val port = composeRule.onNodeWithTag("input-port1-dropdown")
+		fun selectDevice(device: String) {
+			port.performScrollTo().performClick()
+			composeRule.onNodeWithTag("input-port1-option-$device").performClick()
+		}
+		selectDevice(newDevice)
+		backToLibrary()
+		text(R.string.library_continue_editing_draft).assertIsDisplayed()
+		composeRule.onNodeWithText("Amiga 1200").performClick()
+		text(R.string.dialog_unsaved_new_config_message).assertIsDisplayed()
+		text(R.string.action_continue_editing).performClick()
+		text(R.string.settings_setup_title).assertIsDisplayed()
+		composeRule.runOnIdle { assertEquals(newDevice, editor.settings.joyport1) }
+
+		selectDevice(initialDevice)
+		backToLibrary()
+		text(R.string.library_continue_editing_draft).assertDoesNotExist()
+	}
+
+	private fun openNewA500() {
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		text(R.string.settings_setup_title).assertIsDisplayed()
+	}
+
+	private fun backToLibrary() {
+		val back = composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.action_back))
+		back.performClick()
+		back.performClick()
 	}
 
 	private fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))

@@ -375,7 +375,6 @@ fun SettingsScreen(
 								color = MaterialTheme.colorScheme.onSurfaceVariant
 							)
 						}
-						// New configurations too: their changes from the model's preset are kept only by Save.
 						if (viewModel.hasUnsavedChanges) {
 							Text(
 								text = stringResource(R.string.settings_unsaved_changes),
@@ -406,11 +405,12 @@ fun SettingsScreen(
 						expanded = showTopBarMenu,
 						onDismissRequest = { showTopBarMenu = false }
 					) {
+						val hasReviewableChanges = viewModel.hasReviewableChanges
 						DropdownMenuItem(
 							text = { Text(stringResource(R.string.action_review_changes)) },
 							modifier = Modifier.dpadFocusIndicator(),
 							leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
-							enabled = viewModel.hasUnsavedChanges,
+							enabled = hasReviewableChanges,
 							onClick = {
 								showTopBarMenu = false
 								showReviewChangesDialog = true
@@ -429,7 +429,7 @@ fun SettingsScreen(
 							text = { Text(stringResource(R.string.action_revert)) },
 							modifier = Modifier.dpadFocusIndicator(),
 							leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null) },
-							enabled = viewModel.hasUnsavedChanges,
+							enabled = hasReviewableChanges,
 							onClick = {
 								showTopBarMenu = false
 								showRevertDialog = true

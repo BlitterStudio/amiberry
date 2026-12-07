@@ -103,6 +103,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 	// change) still triggers recomposition of anything observing isDirty.
 	private var baselineSettings by mutableStateOf(EmulatorSettings())
 	private var baselineUnknownLines by mutableStateOf<List<String>>(emptyList())
+	private var draftBaseline by mutableStateOf<EmulatorSettings?>(null)
 
 	val isDirty: Boolean
 		get() = currentConfigName != null &&
@@ -118,14 +119,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 	val changeSummary: List<SettingsChange>
 		get() = SettingsChangeSummary.diff(reviewBaseline, settings)
 
-	/**
-	 * Whether Save would keep something the editor would otherwise lose: edits to the
-	 * open configuration, or a new configuration that differs from its model's preset.
-	 * Unlike [isDirty] (the shell's leave and Start questions, which save to the open
-	 * file) it covers new configurations too.
-	 */
-	val hasUnsavedChanges: Boolean
+	val hasReviewableChanges: Boolean
 		get() = if (currentConfigName != null) isDirty else changeSummary.isNotEmpty()
+
+	/** Draft recovery compares live settings with the starting values, not the preset review. */
+	val hasUnsavedChanges: Boolean
+		get() = draftBaseline?.let { settings != it } ?: hasReviewableChanges
 
 	/**
 	 * Set before another screen switches to Settings with a button (Configurations'
@@ -296,6 +295,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 		currentConfigDescription = parsed.description
 		currentConfigCategory = parsed.category
 		currentConfigPath = path
+		draftBaseline = null
 		autoSelectDefaultRomIfNeeded(availableRoms.value)
 		baselineSettings = settings
 		baselineUnknownLines = currentUnknownLines
@@ -362,6 +362,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 			currentConfigCategory = category
 			baselineSettings = savedSettings
 			baselineUnknownLines = savedUnknownLines
+			draftBaseline = null
 		}
 		return result
 	}
@@ -395,10 +396,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 	}
 
 	/**
-	 * Start a new, unnamed configuration: the default model's preset with the
-	 * remembered Android controls, as on a first start.
+	 * Start a new, unnamed configuration from [model], with the remembered Android controls.
 	 */
-	fun newConfiguration() {
+	fun newConfiguration(model: AmigaModel) {
 		val context = getApplication<Application>()
 		val globalSettingsFile = ShaderCatalog.findSettingsFile(context.filesDir, context.getExternalFilesDir(null))
 		selectedIntentPreset = null
@@ -410,12 +410,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 		settings = applyConstraints(
 			appPreferences.applyRememberedAndroidControls(ConfigSettingsResolver.defaults(globalSettingsFile), emptySet())
 		)
-		autoSelectDefaultRomIfNeeded(availableRoms.value)
-		baselineSettings = settings
-		baselineUnknownLines = currentUnknownLines
-		clearAdjustmentNotices()
-		appPreferences.saveAndroidControls(settings)
-		saveLastSession()
+		applyModel(model)
+		draftBaseline = settings
 	}
 
 	/** The name Save offers a new configuration: its model's, numbered past the saved ones. */
@@ -456,13 +452,19 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
 		val selectedRoms = ModelRomAvailability.selectRomsForModel(settings.baseModel, roms)
 		val kickPath = selectedRoms.kick?.path ?: return
-		settings = applyConstraints(
-			settings.copy(
+		fun withDefaultRom(current: EmulatorSettings): EmulatorSettings = applyConstraints(
+			current.copy(
 				baseConfig = selectedRoms.config,
 				romFile = kickPath,
 				romExtFile = selectedRoms.ext?.path.orEmpty()
 			)
 		)
+		// A late ROM scan fills the new machine's default, not an unsaved edit.
+		val baseline = draftBaseline
+		if (baseline != null && baseline.baseModel == settings.baseModel && baseline.romFile.isBlank()) {
+			draftBaseline = withDefaultRom(baseline)
+		}
+		settings = withDefaultRom(settings)
 	}
 
 	private companion object {
