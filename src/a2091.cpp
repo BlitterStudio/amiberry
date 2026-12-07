@@ -689,6 +689,13 @@ static bool dmacheck_a2090 (struct wd_state *wd)
 }
 
 
+// 8727 ACR: bits 0-22 hold a word address, bit 23 the direction (set = to SCSI).
+// The direction bit is not an address line: keep it out of the DMA address.
+static uaecptr dma_addr_a2090(struct wd_state *wd, uae_u32 acr)
+{
+	return ((acr & 0x7fffff) << 1) & wd->dma_mask;
+}
+
 static bool do_dma_commodore_8727(struct wd_state *wd, struct scsi_data *scsi)
 {
 	int dir = wd->cdmac.dmac_acr & 0x00800000;
@@ -707,7 +714,7 @@ static bool do_dma_commodore_8727(struct wd_state *wd, struct scsi_data *scsi)
 			status = scsi_receive_data (scsi, &v1, true);
 			if (!status)
 				status = scsi_receive_data(scsi, &v2, true);
-			dma_put_word((wd->cdmac.dmac_acr << 1) & wd->dma_mask, (v1 << 8) | v2);
+			dma_put_word(dma_addr_a2090(wd, wd->cdmac.dmac_acr), (v1 << 8) | v2);
 			if (wd->wc.wd_dataoffset < sizeof wd->wc.wd_data - 1) {
 				wd->wc.wd_data[wd->wc.wd_dataoffset++] = v1;
 				wd->wc.wd_data[wd->wc.wd_dataoffset++] = v2;
@@ -722,7 +729,7 @@ static bool do_dma_commodore_8727(struct wd_state *wd, struct scsi_data *scsi)
 				break;
 		}
 #if WD33C93_DEBUG > 0
-		write_log (_T("%s Done DMA from WD, %d/%d %08X\n"), WD33C93, scsi->offset, scsi->data_len, (odmac_acr << 1) & wd->dma_mask);
+		write_log (_T("%s Done DMA from WD, %d/%d %08X\n"), WD33C93, scsi->offset, scsi->data_len, dma_addr_a2090(wd, odmac_acr));
 #endif
 		wd->cdmac.c8727_pcsd |= 1 << 7;
 		return true;
@@ -736,7 +743,7 @@ static bool do_dma_commodore_8727(struct wd_state *wd, struct scsi_data *scsi)
 #endif
 		for (;;) {
 			int status;
-			uae_u16 v = dma_get_word((wd->cdmac.dmac_acr << 1) & wd->dma_mask);
+			uae_u16 v = dma_get_word(dma_addr_a2090(wd, wd->cdmac.dmac_acr));
 			if (wd->wc.wd_dataoffset < sizeof wd->wc.wd_data - 1) {
 				wd->wc.wd_data[wd->wc.wd_dataoffset++] = v >> 8;
 				wd->wc.wd_data[wd->wc.wd_dataoffset++] = (uae_u8)v;
@@ -754,7 +761,7 @@ static bool do_dma_commodore_8727(struct wd_state *wd, struct scsi_data *scsi)
 				break;
 		}
 #if WD33C93_DEBUG > 0
-		write_log (_T("%s Done DMA to WD, %d/%d %08x\n"), WD33C93, scsi->offset, scsi->data_len, (odmac_acr << 1) & wd->dma_mask);
+		write_log (_T("%s Done DMA to WD, %d/%d %08x\n"), WD33C93, scsi->offset, scsi->data_len, dma_addr_a2090(wd, odmac_acr));
 #endif
 		wd->cdmac.c8727_pcsd |= 1 << 7;
 		return true;
