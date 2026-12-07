@@ -37,12 +37,31 @@ class Connection(IpcConnection):
             raise RuntimeError(f"IPC command failed: {fields}")
         return fields
 
-    def read_d1(self):
+    def cpu_regs(self):
         reply = "\t".join(self.request("GET_CPU_REGS"))
-        match = re.search(r"\bD1=([0-9A-Fa-f]{8})\b", reply)
-        if not match:
-            raise RuntimeError(f"GET_CPU_REGS response missing D1: {reply}")
-        return int(match.group(1), 16)
+        d1 = re.search(r"\bD1=([0-9A-Fa-f]{8})\b", reply)
+        pc = re.search(r"\bPC=([0-9A-Fa-f]{8})\b", reply)
+        if not d1 or not pc:
+            raise RuntimeError(f"GET_CPU_REGS response missing D1 or PC: {reply}")
+        return int(d1.group(1), 16), int(pc.group(1), 16)
+
+    def read_d1(self):
+        d1, _ = self.cpu_regs()
+        return d1
+
+
+def wait_for(predicate, timeout, description):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = predicate()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for {description}")
+
+
+def wait_for_cpu_text(output, text, count, timeout):
+    return wait_for(lambda: "".join(output).count(text) >= count, timeout, repr(text))
 
 
 def main():
@@ -93,22 +112,40 @@ def main():
 
         control = Connection(endpoint)
         try:
+            usable_cpus = wait_for(
+                lambda: (match.group(1) if (match := re.search(
+                    r"CPU thread: (\d+) usable host CPU", "".join(output))) else None),
+                5, "usable CPU count")
+            if int(usable_cpus) < 2:
+                control.request("QUIT")
+                process.wait(10)
+                print("SKIP 68030 MMU CPU-thread handoff: fewer than two usable host CPUs")
+                return
+
+            wait_for(
+                lambda: (pair if (pair := control.cpu_regs())[1] & 0xFFFFFFFC == 0x80030000
+                         else None),
+                10, "ROM to reach translated loop")
+            wait_for_cpu_text(output, "CPU emulation runs on the CPU thread.", 1, 5)
+
             for threaded in (False, True):
                 target = "true" if threaded else "false"
+                main_before = "".join(output).count("CPU emulation runs on the main thread.")
+                worker_before = "".join(output).count("CPU emulation runs on the CPU thread.")
+                start_before = "".join(output).count('uae_start_thread "cpu"')
                 control.request(f"SETTINGS_SET\tcpu_threaded\t{target}")
                 commit = control.request("SETTINGS_COMMIT")
                 if not any(field == "apply=live" for field in commit[1:]):
                     raise RuntimeError(f"CPU-thread commit was not live: {commit}")
 
-                deadline = time.monotonic() + 5
-                active = None
-                while time.monotonic() < deadline:
-                    active = control.request("SETTINGS_GET_ACTIVE\tcpu_threaded")
-                    if active[-1] == f"cpu_threaded={target}":
-                        break
-                    time.sleep(0.05)
-                if active is None or active[-1] != f"cpu_threaded={target}":
-                    raise RuntimeError(f"cpu_threaded did not become {target}: {active}")
+                if threaded:
+                    wait_for_cpu_text(output, "CPU emulation runs on the CPU thread.",
+                                      worker_before + 1, 5)
+                    wait_for(lambda: "".join(output).count('uae_start_thread "cpu"') >
+                             start_before, 5, "CPU worker restart")
+                else:
+                    wait_for_cpu_text(output, "CPU emulation runs on the main thread.",
+                                      main_before + 1, 5)
 
                 before = control.read_d1()
                 time.sleep(0.5)
