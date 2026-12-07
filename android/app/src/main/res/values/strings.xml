@@ -89,6 +89,11 @@
     <string name="dialog_save_config_title">Save configuration</string>
     <string name="dialog_save_config_message">Enter a name for this configuration.</string>
     <string name="settings_new_configuration">New configuration</string>
+    <string name="settings_setup_title">Machine setup</string>
+    <string name="settings_setup_more_settings">More settings</string>
+    <string name="settings_setup_boot_media">Boot media</string>
+    <string name="settings_setup_storage_settings">Storage settings</string>
+    <string name="settings_setup_rom_missing">Import the Kickstart ROMs for %1$s before starting.</string>
     <string name="settings_unsaved_changes">Unsaved changes</string>
     <string name="settings_compatibility_level">Compatibility</string>
     <string name="settings_compatibility_level_help">How exactly the model\'s preset emulates the machine: more exact is slower.</string>

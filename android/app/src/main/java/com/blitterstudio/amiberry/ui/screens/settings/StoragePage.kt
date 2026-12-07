@@ -128,7 +128,6 @@ internal fun StoragePage(
 	val mountSchema = settingsSchema()
 	val settings = viewModel.settings
 	val floppies by viewModel.availableFloppies.collectAsState()
-	val cds by viewModel.availableCds.collectAsState()
 	val hardDrives by viewModel.availableHardDrives.collectAsState()
 	val libraryArchives by mediaRepository.whdloadGames.collectAsState()
 	val scope = rememberCoroutineScope()
@@ -298,14 +297,7 @@ internal fun StoragePage(
 			Column(modifier = Modifier.padding(16.dp)) {
 				StorageHeading(Icons.Default.Album, stringResource(R.string.settings_storage_cd_image_title))
 				Spacer(modifier = Modifier.height(8.dp))
-				MediaSlot(
-					label = stringResource(R.string.storage_editor_cd_disc),
-					kind = StorageMediaKind.Cd,
-					files = cds,
-					path = cdImageFilePath(settings.cdImage),
-					onSelect = { selection -> viewModel.updateSettings { it.copy(cdImage = selection.path) } },
-					onEject = { viewModel.updateSettings { it.copy(cdImage = EMPTY_CD_DRIVE) } }
-				)
+				CdImageSlot(viewModel)
 				SchemaGroupInlineRows("cd", viewModel)
 			}
 		}
@@ -647,6 +639,19 @@ internal fun FloppyDriveRow(
 			)
 		}
 	}
+}
+
+@Composable
+internal fun CdImageSlot(viewModel: SettingsViewModel, label: String = stringResource(R.string.storage_editor_cd_disc)) {
+	val cds by viewModel.availableCds.collectAsState()
+	MediaSlot(
+		label = label,
+		kind = StorageMediaKind.Cd,
+		files = cds,
+		path = cdImageFilePath(viewModel.settings.cdImage),
+		onSelect = { selection -> viewModel.updateSettings { it.copy(cdImage = selection.path) } },
+		onEject = { viewModel.updateSettings { it.copy(cdImage = EMPTY_CD_DRIVE) } }
+	)
 }
 
 private enum class MountSource(val kind: MountKind, val mediaKind: StorageMediaKind) {
