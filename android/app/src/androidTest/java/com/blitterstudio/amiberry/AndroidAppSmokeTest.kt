@@ -1,23 +1,31 @@
 package com.blitterstudio.amiberry
 
+import android.view.KeyEvent
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.blitterstudio.amiberry.data.ContentFolders
 import com.blitterstudio.amiberry.data.FileRepository
 import com.blitterstudio.amiberry.data.model.FileCategory
 import com.blitterstudio.amiberry.ui.MainActivity
+import com.blitterstudio.amiberry.ui.isTvDevice
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -104,6 +112,32 @@ class AndroidAppSmokeTest {
 		back.performClick()
 		back.performClick()
 		waitForText("Amiga 500")
+	}
+
+	@Test
+	fun tvDirectorySearchOpensWithDpadAndBackReturnsToStorage() {
+		assumeTrue(isTvDevice(composeRule.activity))
+		val instrumentation = InstrumentationRegistry.getInstrumentation()
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		composeRule.onNodeWithTag("settings-page-6").performScrollTo().performClick()
+
+		val search = text(R.string.settings_search_all_label)
+		search.performSemanticsAction(SemanticsActions.RequestFocus)
+		instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+		search.performTextInput("dir")
+		search.performImeAction()
+		val result = text(R.string.settings_storage_add_directory)
+		result.performSemanticsAction(SemanticsActions.RequestFocus)
+		result.assertIsFocused()
+		instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+
+		text(R.string.media_choose_directory).assertIsDisplayed()
+		text(R.string.media_browse_folders).assertIsFocused()
+		text(R.string.media_browse_files).assertDoesNotExist()
+		instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+		text(R.string.media_choose_directory).assertDoesNotExist()
+		text(R.string.storage_editor_add_other_drive).assertIsFocused()
 	}
 
 	@Test
