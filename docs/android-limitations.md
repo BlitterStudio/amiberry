@@ -31,7 +31,7 @@ New machines open on **Machine setup**, with the selected model, Kickstart statu
 
 If an imported Kickstart is not selected automatically, such as a patched or encrypted image, use **Choose ROMs…** to select the main ROM and, if needed, the extended ROM.
 
-To return to an unfinished machine from the Library, choose **Continue editing draft**. If opening a different machine would replace the draft, choose **Continue editing** to return without saving or discarding it.
+To return to an unfinished machine from the Library, choose **Continue editing draft**. Changing only media or input is enough to keep the draft. If opening a different machine would replace it, choose **Continue editing** to return without saving or discarding it.
 
 ### Settings coverage
 The launcher's Settings tabs show every option of the shared settings layer that means something on Android: each tab's own controls first, then one section per settings group (CPU, MMU, FPU, CPU speed, JIT; Chipset, Advanced chipset and Genlock, which start collapsed; Memory and ROMs; Display and Filters; Sound; Autofire, controllers and mouse, and On-screen controls; Floppy, CD and Filesystem), and a **Misc** tab for the miscellaneous options, expansions and the protection dongle. An option that is unavailable in the current machine is dimmed, and its section says why once. The second to fourth memory boards of a kind appear once the board before is fitted. The classic settings window is gone: expansion and accelerator boards, custom controls and the disk swapper list have their own editors, and the settings the window kept to itself (its theme and scale, the Quickstart panel's options) no longer exist on Android.
