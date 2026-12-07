@@ -58,11 +58,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -133,6 +136,8 @@ internal fun StoragePage(
 	val scope = rememberCoroutineScope()
 	val creationGuard = rememberImportInFlightGuard()
 	val addDriveFocus = remember { FocusRequester() }
+	val otherDriveFocus = remember { FocusRequester() }
+	val inputMode = LocalInputModeManager.current
 	val newDriveFocus = remember { FocusRequester() }
 	var focusAfterMountChange by remember { mutableStateOf<FocusRequester?>(null) }
 	var expandedMount by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -169,6 +174,14 @@ internal fun StoragePage(
 
 	// Search opens the same chooser as the button. A mount is added only after a selection.
 	LaunchedEffect(searchLink) {
+		val kind = searchLink?.mountKind ?: return@LaunchedEffect
+		if (inputMode.inputMode == InputMode.Keyboard) {
+			// Set focus in Storage before the dialog takes window focus. Otherwise
+			// the sidebar can reclaim focus and reselect All Settings.
+			withFrameNanos { }
+			val returnFocus = if (kind == MountKind.Hardfile) addDriveFocus else otherDriveFocus
+			returnFocus.requestFocus()
+		}
 		when (searchLink) {
 			SettingsSearchLink.AddHardfile -> mountSource = MountSource.Hardfile
 			SettingsSearchLink.CreateHardfile -> creatingHardfile = true
@@ -260,7 +273,8 @@ internal fun StoragePage(
 					canAddCd = MountDefaults.canAdd(MountKind.Cd, settings, mountSchema),
 					canAddTape = MountDefaults.canAdd(MountKind.Tape, settings, mountSchema),
 					onAddSource = { mountSource = it },
-					onAddCd = { addMount(MountKind.Cd) }
+					onAddCd = { addMount(MountKind.Cd) },
+					modifier = Modifier.focusRequester(otherDriveFocus)
 				)
 
 				settings.hardDrives.forEachIndexed { index, drive ->
@@ -344,14 +358,15 @@ private fun OtherDriveMenu(
 	canAddCd: Boolean,
 	canAddTape: Boolean,
 	onAddSource: (MountSource) -> Unit,
-	onAddCd: () -> Unit
+	onAddCd: () -> Unit,
+	modifier: Modifier
 ) {
 	var expanded by remember { mutableStateOf(false) }
 	Box(modifier = Modifier.fillMaxWidth()) {
 		TextButton(
 			onClick = { expanded = true },
 			enabled = canAddDirectory || canAddCd || canAddTape,
-			modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
+			modifier = modifier.fillMaxWidth().dpadFocusIndicator()
 		) {
 			Text(stringResource(R.string.storage_editor_add_other_drive), modifier = Modifier.weight(1f))
 			Icon(Icons.Default.ExpandMore, contentDescription = null)

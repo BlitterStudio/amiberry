@@ -212,7 +212,7 @@ static const struct gfxboard boards[] =
 		GFXBOARD_ID_CV64_Z3,
 		_T("CyberVision 64 [Zorro III]"), _T("Phase 5"), _T("CV64_Z3"),
 		8512, 34, 0, 0,
-		0x00000000, 0x00200000, 0x00400000, 0x20000000, 0, 3, 2, false, false,
+		0x00000000, 0x00200000, 0x00400000, 0x20000000, 0, 3, 2, false, true,
 		0, 0, NULL, &s3_cybervision_trio64_device, 0x40
 	},
 	{
