@@ -757,7 +757,13 @@ int hdf_open (struct hardfiledata *hfd)
 	int v = hdf_open (hfd, NULL);
 	if (!v)
 		return v;
-	get_hd_geometry(&hfd->ci);
+	get_hd_geometry(&hfd->ci, hfd);
+	if (ios_external_hdf::is_path(hfd->ci.rootdir)
+		&& (hfd->ci.blocksize <= 0 || hfd->virtsize % hfd->ci.blocksize != 0)) {
+		write_log(_T("HDF '%s' has an invalid geometry block size\n"), hfd->ci.rootdir);
+		hdf_close(hfd);
+		return 0;
+	}
 	hfd->geometry = ini_load(hfd->ci.geometry, true);
 	return v;
 }
@@ -1229,6 +1235,8 @@ int hdf_read_rdb (struct hardfiledata *hfd, void *buffer, uae_u64 offset, int le
 {
 	int v;
 	v = hdf_read (hfd, buffer, offset, len);
+	if (v != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+		return v;
 	if (v > 0 && offset < 16 * 512 && !hfd->byteswap && !hfd->adide)  {
 		uae_u8 *buf = (uae_u8*)buffer;
 		bool changed = false;
@@ -1254,15 +1262,14 @@ int hdf_read(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int len)
 	hf_log3(_T("cmd_read: %p %04x-%08x (%d) %08x (%d)\n"),
 		buffer, (uae_u32)(offset >> 32), (uae_u32)offset, (uae_u32)(offset / hfd->ci.blocksize), (uae_u32)len, (uae_u32)(len / hfd->ci.blocksize));
 
-	if (!hfd->adide) {
-		v = hdf_cache_read(hfd, buffer, offset, len);
-	} else {
-		offset += 512;
-		v = hdf_cache_read(hfd, buffer, offset, len);
-		adide_decode(buffer, len);
-	}
-	if (hfd->byteswap) {
-		hdf_byteswap(buffer, len);
+	v = hdf_cache_read(hfd, buffer, hfd->adide ? offset + 512 : offset, len);
+	if (hfd->adide || hfd->byteswap) {
+		if (v != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			len = v > 0 ? v & ~1 : 0;
+		if (hfd->adide)
+			adide_decode(buffer, len);
+		if (hfd->byteswap)
+			hdf_byteswap(buffer, len);
 	}
 	return v;
 }
@@ -1743,8 +1750,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
-		break;
+		goto read_data;
 	case 0x0e: /* READ SECTOR BUFFER */
 		len = hfd->ci.blocksize;
 		scsi_len = (int)len;
@@ -1779,8 +1785,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
-		break;
+		goto write_data;
 	case 0x55: // MODE SELECT(10)
 	case 0x15: // MODE SELECT(6)
 		{
@@ -2041,8 +2046,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
-		break;
+		goto read_data;
 	case 0x2a: /* WRITE (10) */
 		if (nodisk (hfd))
 			goto nodisk;
@@ -2056,8 +2060,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
-		break;
+		goto write_data;
 	case 0x2f: /* VERIFY (10) */
 		{
 			int bytchk = cmdbuf[1] & 2;
@@ -2075,6 +2078,12 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 				uae_u8 *vb = xmalloc(uae_u8, hfd->ci.blocksize);
 				while (len > 0) {
 					uae_u64 readlen = cmd_readx (hfd, vb, offset, hfd->ci.blocksize);
+					if (readlen != hfd->ci.blocksize && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+						xfree(vb);
+						current_lba = offset / hfd->ci.blocksize;
+						chkerr = 1;
+						goto checkfail;
+					}
 					if (readlen != hfd->ci.blocksize || memcmp (vb, scsi_data, hfd->ci.blocksize)) {
 						xfree (vb);
 						goto miscompare;
@@ -2104,7 +2113,13 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
+read_data:
 		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
+		if (static_cast<uae_u64>(scsi_len) != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+			scsi_len = -1;
+			chkerr = 1;
+			goto checkfail;
+		}
 		break;
 	case 0xaa: /* WRITE (12) */
 		if (nodisk (hfd))
@@ -2119,7 +2134,13 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex (hfd, scsi_data, offset, len);
+write_data:
+		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
+		if (static_cast<uae_u64>(scsi_len) != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+			scsi_len = -1;
+			chkerr = 2;
+			goto checkfail;
+		}
 		break;
 	case 0x37: /* READ DEFECT DATA */
 		if (nodisk (hfd))
@@ -2636,6 +2657,8 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			goto bad_block;
 		}
 		actual = (uae_u32)cmd_read(ctx, hfd, dataptr, offset, len);
+		if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			goto bad_block;
 		break;
 
 #if HDF_SUPPORT_TD64
@@ -2667,6 +2690,8 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			goto bad_block;
 		}
 		actual = (uae_u32)cmd_read(ctx, hfd, dataptr, offset64, len);
+		if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			goto bad_block;
 		break;
 #endif
 
@@ -2697,6 +2722,8 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 				goto bad_block;
 			}
 			actual = (uae_u32)cmd_write(ctx, hfd, dataptr, offset, len);
+			if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+				goto bad_block;
 		}
 		break;
 
@@ -2734,6 +2761,8 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 				goto bad_block;
 			}
 			actual = (uae_u32)cmd_write(ctx, hfd, dataptr, offset64, len);
+			if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+				goto bad_block;
 		}
 		break;
 #endif

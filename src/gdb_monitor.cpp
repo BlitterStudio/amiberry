@@ -535,7 +535,7 @@ MonitorResult GdbMonitor::checkpoint_command(const std::string& command, std::st
 #ifdef SAVESTATE
 	auto path = command.substr(restore ? 19 : 16);
 	if (path.empty() || savestate_state || quit_program || input_record || input_play ||
-		is_savestate_incompatible() || !save_filesys_cando())
+		savestate_external_hdf_error() || is_savestate_incompatible() || !save_filesys_cando())
 		return MonitorResult::error;
 	TCHAR* filename = utf8u(path.c_str());
 	if (!filename)
@@ -545,13 +545,8 @@ MonitorResult GdbMonitor::checkpoint_command(const std::string& command, std::st
 		return MonitorResult::error;
 	}
 	if (restore) {
-		// Reject missing files and obvious non-state input before reset.
-		struct zfile* file = zfile_fopen(filename, _T("rb"), 0);
-		char header[4];
-		bool valid = file && zfile_fread(header, 1, 4, file) == 4 && !memcmp(header, "ASF ", 4);
-		if (file)
-			zfile_fclose(file);
-		if (!valid) {
+		if (const auto* reason = savestate_restore_error(filename)) {
+			write_log(_T("Checkpoint restore refused: %s\n"), reason);
 			xfree(filename);
 			return MonitorResult::error;
 		}

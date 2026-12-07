@@ -33,6 +33,7 @@
 #include "custom.h"
 #include "newcpu.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 #include "autoconf.h"
 #include "fsusage.h"
 #include "native2amiga.h"
@@ -1091,7 +1092,7 @@ static int set_filesys_unit_1 (int nr, struct uaedev_config_info *ci, bool custo
 		ui->hf.unitnum = nr;
 		ui->volname = 0;
 		if (ui->hf.ci.rootdir[0]) {
-			if (hdf_open (&ui->hf) <= 0 && !c.readonly) {
+			if (hdf_open (&ui->hf) <= 0 && !c.readonly && !ios_external_hdf::is_path(ui->hf.ci.rootdir)) {
 				write_log (_T("Attempting to open '%s' in read-only mode.\n"), ui->hf.ci.rootdir);
 				ui->hf.ci.readonly = c.readonly = true;
 				if (hdf_open (&ui->hf) > 0) {
@@ -8621,7 +8622,9 @@ static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no,
 		if (bufrdb[0] == 0xba && bufrdb[1] == 0xbe) {
 			if (bad * hfd->ci.blocksize > FILESYS_MAX_BLOCKSIZE)
 				return 0;
-			hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize);
+			if (hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+				return -2;
 			if (bufrdb2[0] != 0xBA || bufrdb2[1] != 0xD1)
 				return 0;
 		} else {
@@ -8757,8 +8760,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 			goto error;
 		}
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, partblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum ("PART", buf, partblock)) {
+		if ((hdf_read(hfd, buf, partblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("PART", buf, partblock)) {
 			err = -2;
 			write_log(_T("RDB: checksum error in PART block %d\n"), partblock);
 			dumprdbblock(buf, partblock);
@@ -8835,8 +8839,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 			goto error;
 		}
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, fileblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum ("FSHD", buf, fileblock)) {
+		if ((hdf_read(hfd, buf, fileblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("FSHD", buf, fileblock)) {
 			write_log (_T("RDB: checksum error in FSHD block %d\n"), fileblock);
 			dumprdbblock(buf, fileblock);
 			goto error;
@@ -8870,8 +8875,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 		if (!legalrdbblock (uip, lsegblock))
 			goto error;
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, lsegblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum("LSEG", buf, lsegblock)) {
+		if ((hdf_read(hfd, buf, lsegblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("LSEG", buf, lsegblock)) {
 			write_log(_T("RDB: checksum error in LSEG block %d\n"), lsegblock);
 			dumprdbblock(buf, lsegblock);
 			goto error;
@@ -8928,7 +8934,9 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 	}
 
 	for (rdblock = 0; rdblock < lastblock; rdblock++) {
-		hdf_read_rdb (hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize);
+		if (hdf_read_rdb(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+			&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			return -2;
 		if (rdblock == 0 && (
 			(bufrdb[0] == 0xBA && bufrdb[1] == 0xBE && bufrdb[2] == 0x00 && bufrdb[3] == 0x00) || // A2090
 			(bufrdb[0] == 0x44 && bufrdb[1] == 0x4f && bufrdb[2] == 0x53 && bufrdb[3] == 0x00 && bufrdb[4] == 0xBA && bufrdb[5] == 0xBE))) { // MAST
@@ -8948,7 +8956,9 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 			bufrdb[0xdf] = 0;
 			if (rdb_checksum ("RDSK", bufrdb, rdblock)) {
 				write_log (_T("Windows 95/98/ME trashed RDB detected, fixing..\n"));
-				hdf_write (hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize);
+				if (hdf_write(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+					&& !hfd->ci.readonly && ios_external_hdf::is_path(hfd->ci.rootdir))
+					return -2;
 				return pt_rdsk(ctx, bufrdb, rdblock, uip, unit_no, partnum, parmpacket);
 			}
 		}
@@ -9030,7 +9040,8 @@ static int dofakefilesys (TrapContext *ctx, UnitInfo *uip, uaecptr parmpacket, s
 
 	if (!ci->dostype) {
 		memset (buf, 0, 4);
-		hdf_read (&uip->hf, buf, 0, 512);
+		if (hdf_read(&uip->hf, buf, 0, 512) != 512 && ios_external_hdf::is_path(ci->rootdir))
+			return -1;
 		dostype = (buf[0] << 24) | (buf[1] << 16) |(buf[2] << 8) | buf[3];
 	} else {
 		dostype = ci->dostype;
@@ -9286,10 +9297,15 @@ static uae_u32 REGPARAM2 filesys_dev_storeinfo (TrapContext *ctx)
 			memset(buf, 0, sizeof buf);
 			if (ci->dostype) { // forced dostype?
 				trap_put_long(ctx, parmpacket + 80, ci->dostype); /* dostype */
-			} else if (hdf_read (&uip[unit_no].hf, buf, 0, sizeof buf)) {
-				uae_u32 dt = rl (buf);
-				if (dt != 0x00000000 && dt != 0xffffffff)
-					trap_put_long(ctx, parmpacket + 80, dt);
+			} else {
+				const int read = hdf_read(&uip[unit_no].hf, buf, 0, sizeof buf);
+				if (read != sizeof buf && ios_external_hdf::is_path(ci->rootdir))
+					return -1;
+				if (read) {
+					uae_u32 dt = rl (buf);
+					if (dt != 0x00000000 && dt != 0xffffffff)
+						trap_put_long(ctx, parmpacket + 80, dt);
+				}
 			}
 			memset(buf, 0, sizeof buf);
 			char *s = ua_fs(uip[unit_no].devname, -1);

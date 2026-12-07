@@ -23,6 +23,7 @@
 #include "android_shared_media.h"
 #include "ios_external_hdf.h"
 #ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+#include <SDL3/SDL_atomic.h>
 #include "native_ui_host.h"
 #endif
 
@@ -52,8 +53,18 @@ struct hardfilehandle
 	FILE *h;
 #ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
 	void *ios_external;
+	SDL_AtomicInt ios_external_failed;
 #endif
 };
+
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+static SDL_AtomicInt open_external_hardfiles{};
+
+bool ios_external_hdf::has_open_handles()
+{
+	return SDL_GetAtomicInt(&open_external_hardfiles) != 0;
+}
+#endif
 
 struct uae_driveinfo {
 	TCHAR vendor_id[128];
@@ -929,13 +940,23 @@ int hdf_open_target(struct hardfiledata *hfd, const TCHAR *name)
 		int64_t size = 0;
 		hfd->handle->ios_external = amiberry_ios_hdf_open(name, !hfd->ci.readonly, &size);
 		if (!hfd->handle->ios_external) {
-			write_log("HDF '%s' could not open the original hardfile\n", name);
+			const int error = errno;
+			write_log("HDF '%s' could not open the original hardfile (errno=%d)\n", name, error);
 #ifdef AMIBERRY_NATIVE_HOST
-			native_host_message_deferred("The original hardfile is unavailable. Use Locate Original in the hardfile settings to grant access again.");
+			if (error == ENODATA) {
+				native_host_message_deferred("The access record for the original hardfile is missing or unreadable. Remove this mount and attach the disk again.");
+			} else if (error == ESTALE) {
+				native_host_message_deferred("The original hardfile could not be verified. Check it in Files, then use Locate Original. If the provider cannot verify it, use Copy and Attach.");
+			} else if (error == EBUSY) {
+				native_host_message_deferred("This original hardfile is already mounted. Stop emulation before attaching it again.");
+			} else {
+				native_host_message_deferred("The original hardfile is unavailable in the requested access mode. Use Locate Original to grant access again, or use Copy and Attach.");
+			}
 #endif
 			hdf_close_target(hfd);
 			return 0;
 		}
+		SDL_AddAtomicInt(&open_external_hardfiles, 1);
 		if (hfd->ci.blocksize <= 0 || size < hfd->ci.blocksize || size % hfd->ci.blocksize != 0) {
 			write_log("HDF '%s' has an invalid size for the configured block size\n", name);
 			hdf_close_target(hfd);
@@ -1124,6 +1145,7 @@ static void freehandle(struct hardfilehandle* h)
 	if (h->ios_external) {
 		amiberry_ios_hdf_close(h->ios_external);
 		h->ios_external = nullptr;
+		SDL_AddAtomicInt(&open_external_hardfiles, -1);
 	}
 #endif
 	h->zf = nullptr;
@@ -1284,6 +1306,20 @@ static int hdf_read_2(struct hardfiledata *hfd, void *buffer, uae_u64 offset, in
 }
 
 #ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+static int ios_external_hdf_transfer_result(hardfiledata *hfd, int result)
+{
+	if (result >= 0)
+		return result;
+	const int error = errno;
+	if (error != ECANCELED && SDL_CompareAndSwapAtomicInt(&hfd->handle->ios_external_failed, 0, 1)) {
+		write_log("HDF '%s' external I/O failed (errno=%d)\n", hfd->ci.rootdir, error);
+#ifdef AMIBERRY_NATIVE_HOST
+		native_host_message_deferred("I/O to the original hardfile failed. Stop emulation and check the disk in Files before restarting.");
+#endif
+	}
+	return 0;
+}
+
 static bool ios_external_hdf_position(const hardfiledata *hfd, uae_u64& offset, int len)
 {
 	// The core already removed any synthesized RDB from offset. Limit the
@@ -1310,7 +1346,8 @@ int hdf_read_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int 
 	if (hfd->handle_valid == HDF_HANDLE_IOS_EXTERNAL) {
 		if (!ios_external_hdf_position(hfd, offset, len))
 			return 0;
-		return std::max(0, amiberry_ios_hdf_read(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
+		return ios_external_hdf_transfer_result(hfd,
+			amiberry_ios_hdf_read(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
 	}
 #endif
 
@@ -1410,7 +1447,8 @@ int hdf_write_target(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int
 	if (hfd->handle_valid == HDF_HANDLE_IOS_EXTERNAL) {
 		if (hfd->ci.readonly || hfd->dangerous || !ios_external_hdf_position(hfd, offset, len))
 			return 0;
-		return std::max(0, amiberry_ios_hdf_write(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
+		return ios_external_hdf_transfer_result(hfd,
+			amiberry_ios_hdf_write(hfd->handle->ios_external, buffer, static_cast<int64_t>(offset), len));
 	}
 #endif
 

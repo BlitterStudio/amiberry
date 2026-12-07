@@ -1008,12 +1008,20 @@ struct MountSections: View {
 			}
 		}
 		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.disabled(pickingExternalHardfile)
 		.task(id: pickingExternalHardfile) {
 			guard pickingExternalHardfile else { return }
 			defer { pickingExternalHardfile = false }
-			if let path = await FilePanels.chooseExternalHardfile() {
-				add(kind: "hdf", path: path)
+			guard let path = await FilePanels.chooseExternalHardfile(), !Task.isCancelled else { return }
+			let rdbBlockSize = await Task.detached(priority: .userInitiated) {
+				SettingsSession.probeExternalHardfile(at: path)
+			}.value
+			guard !Task.isCancelled else { return }
+			guard let rdbBlockSize else {
+				model.notice = "Could not read the original hardfile. Check it in Files, or use Add Hardfile to attach a copy."
+				return
 			}
+			editNewMount(model.store.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize))
 		}
 		#endif
 	}
@@ -1042,7 +1050,11 @@ struct MountSections: View {
 	}
 
 	private func add(kind: String, path: String = "") {
-		guard let entry = model.store.defaultMount(kind: kind, path: path) else {
+		editNewMount(model.store.defaultMount(kind: kind, path: path))
+	}
+
+	private func editNewMount(_ entry: String?) {
+		guard let entry else {
 			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
 			return
 		}
