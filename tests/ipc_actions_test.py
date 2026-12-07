@@ -159,6 +159,12 @@ def main():
         control = Connection(emu.endpoint, 30)
         check("emulation is running", control.request("GET_FPS").startswith("OK\t"))
 
+        # A fresh session starts with the GDB server off and its default port
+        # (default_prefs() once left gdb_port at 0).
+        gdb_status = control.request("GDB_SERVER_STATUS")
+        check("GDB server is off on the default port",
+              gdb_status == "OK\tenabled=0\tport=2345\tlistening=0\tconnected=0", gdb_status)
+
         # A posted action takes effect on the running emulator (executed on
         # the emulation thread between frames).
         check("PAUSE applies",
@@ -636,6 +642,17 @@ def main():
               control.request(f"SET_FOLDER\tCONFIGURATIONS\t{configs}") == "OK")
         reply = control.request("LIST_CONFIGS")
         check("LIST_CONFIGS lists bare configuration names", reply == "OK\tgame.uae", reply)
+
+        # The guest clipboard: this instance runs with clipboard sharing off
+        # (the default) and no guest, so no clipboard task. The refusals say why.
+        check("GET_CLIPBOARD_STATE without a guest clipboard",
+              control.request("GET_CLIPBOARD_STATE") == "OK\tready=0\tpending=0")
+        check("SET_CLIPBOARD refuses invalid base64",
+              control.request("SET_CLIPBOARD\t!!!!") == "ERROR\tInvalid base64")
+        check("SET_CLIPBOARD refuses a missing argument",
+              control.request("SET_CLIPBOARD").startswith("ERROR\tUsage: SET_CLIPBOARD"))
+        check("SET_CLIPBOARD with clipboard sharing off",
+              control.request("SET_CLIPBOARD\taGk=") == "ERROR\tClipboard sharing is disabled")
 
         # SEND_KEY presses and releases Amiga keys through the key action:
         # a press needs a running emulation without the settings UI over it,

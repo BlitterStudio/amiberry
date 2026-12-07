@@ -82,6 +82,7 @@
 #include "gui_layout_scale.h"
 #include "fsdb.h"
 #include "host_fs.h"
+#include "android_shared_media.h"
 #include "scsidev.h"
 #ifdef FLOPPYBRIDGE
 #include "floppybridge_lib.h"
@@ -5878,6 +5879,8 @@ bool target_make_relative_path(TCHAR* path, const int size)
 {
 	if (!path[0] || is_base_relative_path(path))
 		return false;
+	if (android_shared_media::is_path(path))
+		return false;
 	const auto base = get_relative_path_base_spellings();
 	if (!base.available)
 		return false;
@@ -5902,6 +5905,8 @@ void fullpath(TCHAR* path, int size, bool userelative)
 {
 	// Empty means unset; _fullpath() would turn it into the working directory.
 	if (!path[0])
+		return;
+	if (android_shared_media::is_path(path))
 		return;
 	if (!target_resolve_relative_path(path, size))
 	{
@@ -5940,6 +5945,8 @@ bool target_isrelativemode()
 
 bool samepath(const TCHAR* p1, const TCHAR* p2)
 {
+	if (android_shared_media::is_path(p1) || android_shared_media::is_path(p2))
+		return _tcscmp(p1, p2) == 0;
 	if (!_tcsicmp(p1, p2))
 		return true;
 	return false;

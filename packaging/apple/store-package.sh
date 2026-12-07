@@ -14,8 +14,7 @@
 #
 # The version (CFBundleShortVersionString) stays the project version. The
 # build number defaults to the Android versionCode formula, so every upload
-# of the same version gets a higher one: major * 100000000 + minor * 1000000
-# + patch * 10000 + minutes since 2024-01-01 (UTC).
+# gets a higher one: 810000000 + minutes since 2024-01-01 (UTC).
 #
 # Identities are looked up in the keychain by name; override them with
 # AMIBERRY_DIST_IDENTITY and AMIBERRY_INSTALLER_IDENTITY.
@@ -99,9 +98,7 @@ if [ -z "$app_id" ]; then
 fi
 version=$(pb "Print :CFBundleShortVersionString" "$contents/Info.plist")
 if [ -z "$build_number" ]; then
-	IFS=. read -r v_major v_minor v_patch <<< "$version"
-	minutes=$(( ($(date -u +%s) - $(date -u -j -f '%Y-%m-%d %H:%M:%S' '2024-01-01 00:00:00' +%s)) / 60 ))
-	build_number=$(( v_major * 100000000 + v_minor * 1000000 + ${v_patch:-0} * 10000 + minutes ))
+	build_number=$(( 810000000 + ($(date -u +%s) - 1704067200) / 60 ))
 fi
 pb "Set :CFBundleVersion $build_number" "$contents/Info.plist"
 

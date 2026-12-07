@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,7 +19,7 @@ import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.model.CustomControls
 import com.blitterstudio.amiberry.ui.components.settings.ChoiceItem
 import com.blitterstudio.amiberry.ui.components.settings.SettingChoiceRow
-import com.blitterstudio.amiberry.ui.components.settings.SettingsSection
+import com.blitterstudio.amiberry.ui.components.settings.CollapsibleSettingsSection
 import com.blitterstudio.amiberry.ui.components.settings.settingsSchema
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 
@@ -31,16 +32,26 @@ import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
  * device list knows it) has nothing to map.
  */
 @Composable
-fun CustomControlsSection(viewModel: SettingsViewModel) {
+internal fun CustomControlsSection(
+	viewModel: SettingsViewModel,
+	jumpToSection: Boolean,
+	onSearchLinkHandled: () -> Unit
+) {
 	val schema = settingsSchema() ?: return
 	if (schema.customControls.isEmpty()) return
+	LaunchedEffect(jumpToSection) {
+		if (jumpToSection) viewModel.setSectionExpanded(CUSTOM_CONTROLS_KEY, true)
+	}
 	val settings = viewModel.settings
 	var port by remember { mutableStateOf(1) }
 	var hotkey by remember { mutableStateOf(false) }
 
 	val portName = settings.joyportOf(port)
-	SettingsSection(
+	CollapsibleSettingsSection(
 		title = stringResource(R.string.settings_input_custom_controls_title),
+		expanded = CUSTOM_CONTROLS_KEY in viewModel.expandedSections,
+		onExpandedChange = { viewModel.setSectionExpanded(CUSTOM_CONTROLS_KEY, it) },
+		headerModifier = settingsSearchAnchor(jumpToSection, onReached = onSearchLinkHandled),
 		footer = stringResource(R.string.settings_input_custom_controls_footer)
 	) {
 		SettingChoiceRow(
@@ -122,6 +133,8 @@ private fun portTitle(port: Int): String = stringResource(
 		else -> R.string.settings_input_custom_controls_port_3
 	}
 )
+
+private const val CUSTOM_CONTROLS_KEY = "custom-controls"
 
 /**
  * The devices whose ports a joystick can hold (the launcher's device

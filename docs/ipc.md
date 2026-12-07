@@ -155,6 +155,42 @@ CD32 serial reads over IPC:
 AMIBERRY_BIN="$PWD/build/amiberry" sh tests/test_ipc_joystick.sh
 ```
 
+## Guest clipboard
+
+```text
+SET_CLIPBOARD <base64 of UTF-8 text>
+GET_CLIPBOARD_STATE
+```
+
+`SET_CLIPBOARD` puts text on the guest's clipboard, as Amiberry does when the
+host clipboard changes, and leaves the host clipboard alone. The argument is
+the text as UTF-8 in base64 (standard alphabet, with padding). The guest
+gets it as ISO-8859-1: typographic quotes and dashes become ASCII look-alikes
+and other characters outside Latin-1 become `?`. Text the guest copies reaches
+the host clipboard as UTF-8 the same way. A request is limited to 64 KiB,
+which is about 48 KB of text. The reply is `OK` or `ERROR` with one of these
+reasons:
+
+- `Invalid base64`.
+- `Text too large for the clipboard`.
+- `Clipboard sharing is disabled`: the clipboard sharing setting is off, or
+  sharing was switched off for the session with the Sys Req key.
+- `Guest clipboard not ready`: the guest has no clipboard task yet. It runs
+  only with clipboard sharing on and the UAE boot ROM (a directory or
+  hardfile drive), and it starts a few seconds into the boot.
+
+`GET_CLIPBOARD_STATE` answers `OK` with `ready=0|1` and `pending=0|1`.
+`ready` is 1 while the guest's clipboard task runs and sharing is on.
+`pending` is 1 while text is still on its way to the guest's
+`clipboard.device`, and for half a second after the guest has fetched it, which
+is the time its clipboard task needs to store it. Poll it after
+`SET_CLIPBOARD`; once `pending=0` the guest clipboard holds the text, and
+Right Amiga+V pastes it into programs that support that, such as the Shell
+(through ConClip). Send the `SEND_KEY` presses with a wait between press and
+release, as described above.
+
+An Amiberry without these commands answers `ERROR` with `Unknown command`.
+
 ## Screenshot-driven GUI automation
 
 The safe controller sequence is:
@@ -521,6 +557,47 @@ attaching GDB with `watch remove`, `dma-watch remove`, `condition remove`,
 followed by `guest-output clear`, `watch clear-events`, and `input release`.
 The last captured exception (`exception`) does not block GDB; it is dropped
 when that GDB client detaches.
+
+## GDB server control
+
+The GDB remote server (`docs/gdb-debugging.md`) can be switched on and off
+without the settings window. The three commands exist only in builds that
+include the GDB server; other builds answer them with the unknown-command error.
+
+`GDB_SERVER_STATUS` replies `OK` with the fields `enabled=0|1`, `port=<n>`,
+`listening=0|1` and `connected=0|1`. `enabled` and `port` are the preference
+in use, `listening` says whether the listener socket is open, and `connected`
+whether a GDB client is attached. The last two follow the preference on the
+next poll of the server, so right after a change they can still show the old
+state. When the server is enabled but could not open its port, for example
+because another program holds it, the reply also has
+`error=cannot listen on 127.0.0.1:<port>`. The server does not retry a failed
+port: free it, then turn the server off, wait a frame, and send
+`GDB_SERVER_ENABLE` again, or change the port.
+
+`GDB_SERVER_ENABLE [port]` turns the server on. `port` is 1 to 65535 and
+defaults to the port already set (2345 unless a configuration changed it).
+Anything else is an `ERROR` with a usage message. `OK` means the preference was
+changed, not that the port is open: the listener opens on the next poll of the
+server, so poll `GDB_SERVER_STATUS` until `listening=1` (or `error=` appears).
+Sending it while the server runs on another port moves the listener and drops
+a connected client. While the server is on, the CPU runs on the main thread;
+turning it on at run time restarts the CPU loop that way before it listens.
+
+`GDB_SERVER_DISABLE` turns the server off. A connected client is
+disconnected and the emulation resumes, as when the **GDB server** checkbox is
+unticked.
+
+These commands set the same run-time preference as the checkbox and the
+**Port** field in the Miscellaneous panel (`debugging_features` and
+`gdb_port`). The change is kept only if the configuration is saved. Neither
+command opens a socket from the IPC handler: the server opens and closes its
+sockets itself, from its own poll in the emulation loop.
+
+Dropping a client with `GDB_SERVER_DISABLE` clears the shared monitor object,
+exactly like a detach, so `MONITOR` state changes work again afterwards and a
+later `GDB_SERVER_ENABLE` accepts a new client. While a client is connected,
+`MONITOR` keeps its ownership rules (see above).
 
 ## Validation status
 

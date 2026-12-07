@@ -238,6 +238,10 @@ def print_help():
   GET_MOUSE_SPEED           - Get current mouse speed
   TOGGLE_MOUSE_GRAB         - Toggle mouse capture
 
+=== Clipboard ===
+  SET_CLIPBOARD <base64>    - Put UTF-8 text (base64) on the guest clipboard
+  GET_CLIPBOARD_STATE       - ready=0|1 pending=0|1; see docs/ipc.md
+
 === Joystick/Gamepad ===
   GET_JOYPORT_MODE <port>   - Get port mode (port: 0-3)
   SET_JOYPORT_MODE <p> <m>  - Set port mode (modes: 0=default, 2=mouse, 3=joy, 7=cd32)
@@ -272,6 +276,9 @@ def print_help():
   DEBUG_STEP_OVER           - Step over (skip subroutine calls)
   DEBUG_CONTINUE            - Continue execution until next breakpoint
   MONITOR <text>            - Run a GDB monitor command (see docs/gdb-debugging.md)
+  GDB_SERVER_STATUS         - GDB server state: enabled, port, listening, connected
+  GDB_SERVER_ENABLE [port]  - Turn the GDB server on, optionally on another port
+  GDB_SERVER_DISABLE        - Turn the GDB server off and drop its client
   GET_CPU_REGS              - Get all CPU register values
   GET_CUSTOM_REGS           - Get Amiga custom chip register values
   DISASSEMBLE <addr> [n]    - Disassemble n instructions at address

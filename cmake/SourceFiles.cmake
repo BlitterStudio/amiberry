@@ -84,6 +84,7 @@ set(SOURCE_FILES
         src/inputrecord.cpp
         src/isofs.cpp
         src/keybuf.cpp
+        src/keymap_typing.cpp
         src/luascript.cpp
         src/main.cpp
         src/memory.cpp
@@ -370,8 +371,13 @@ set(SLIRP_SOURCES
 		src/slirp/tftp.cpp
 		src/slirp/udp.cpp
 )
+# The slirp code (BSD/QEMU heritage) reaches the same memory through unrelated struct
+# types: struct ipq and struct ipasfrag share the reassembly links, and tcp/udp overlay
+# their headers on struct ip. With type-based alias analysis GCC and Clang may assume
+# those accesses do not alias and reorder or forward them; ip_reass() is miscompiled at
+# -O2/-O3 and crashes when the first fragment of a datagram to arrive is its last one.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-	set_source_files_properties(${SLIRP_SOURCES} PROPERTIES COMPILE_FLAGS "-Wno-pragma-pack")
+	set_source_files_properties(${SLIRP_SOURCES} PROPERTIES COMPILE_FLAGS "-Wno-pragma-pack -fno-strict-aliasing")
 endif()
 
  

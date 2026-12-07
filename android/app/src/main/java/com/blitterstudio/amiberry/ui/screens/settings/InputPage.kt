@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.runtime.getValue
 import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.model.LauncherChoices
 import com.blitterstudio.amiberry.ui.components.settings.ChoiceItem
@@ -21,6 +20,7 @@ import com.blitterstudio.amiberry.ui.components.settings.SettingsSection
 import com.blitterstudio.amiberry.ui.components.settings.schemaOption
 import com.blitterstudio.amiberry.ui.components.settings.settingText
 import com.blitterstudio.amiberry.ui.hasTouchScreen
+import com.blitterstudio.amiberry.ui.isTvDevice
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 
 internal fun inputDeviceOptionIds(hasTouchScreen: Boolean, portIndex: Int): List<String> = buildList {
@@ -50,10 +50,13 @@ internal fun portSupportsMouseMap(portIndex: Int, deviceId: String, port0Device:
  * the launcher's own control settings (the in-game menu's).
  */
 @Composable
-fun InputPage(viewModel: SettingsViewModel) {
-	val settings = viewModel.settings
-	val toggleOption = schemaOption("amiberry.vkbd_toggle")
-	val toggleChoices = LauncherChoices.oskToggleButtons.map { (value, label) -> ChoiceItem(value, stringResource(label)) }
+internal fun InputPage(
+	viewModel: SettingsViewModel,
+	searchLink: SettingsSearchLink?,
+	onSearchLinkHandled: () -> Unit
+) {
+	val touch = hasTouchScreen()
+	val touchFirst = touch && !isTvDevice()
 
 	Column(
 		modifier = Modifier
@@ -72,6 +75,8 @@ fun InputPage(viewModel: SettingsViewModel) {
 			SettingsOptionRow("input.joymouse_speed_analog", viewModel)
 		}
 
+		if (touchFirst) OnScreenControlsSection(viewModel, touch)
+
 		SettingsGroups.sectionsOf(SettingsPage.Input)
 			.firstOrNull { "joyport2" in it.ids }
 			?.let { SchemaGroupSection(it, viewModel) }
@@ -83,36 +88,38 @@ fun InputPage(viewModel: SettingsViewModel) {
 		// Not "Input" on the Input page: the section holds autofire, port modes and mouse options.
 		SettingsGroups.placementOf(SettingsPage.Input, "input")?.let { SchemaGroupSection(it, viewModel) }
 
-		CustomControlsSection(viewModel)
+		CustomControlsSection(viewModel, searchLink == SettingsSearchLink.CustomControls, onSearchLinkHandled)
 
-		// The keyboard can be driven by a game controller, so its settings stay
-		// on non-touch devices too. The registry rows hide the touch-only ones;
-		// the gamepad toggle is a hotkey option the schema has no list for.
-		SettingsGroups.placementOf(SettingsPage.Input, "onscreen")?.let { onScreen ->
-			SchemaGroupSection(onScreen, viewModel) {
-				SettingsOptionRow("amiberry.onscreen_joystick", viewModel)
-				SettingsOptionRow("amiberry.vkbd_touch_button", viewModel)
-				SettingsOptionRow("amiberry.vkbd_numpad", viewModel)
+		if (!touchFirst) OnScreenControlsSection(viewModel, touch)
+	}
+}
 
-				if (!hasTouchScreen()) {
-					Text(
-						stringResource(R.string.settings_input_on_screen_keyboard_toggle_hint),
-						style = MaterialTheme.typography.bodySmall
-					)
-				}
+@Composable
+private fun OnScreenControlsSection(viewModel: SettingsViewModel, touch: Boolean) {
+	val onScreen = SettingsGroups.placementOf(SettingsPage.Input, "onscreen") ?: return
+	val toggleOption = schemaOption("amiberry.vkbd_toggle")
+	val toggleChoices = LauncherChoices.oskToggleButtons.map { (value, label) -> ChoiceItem(value, stringResource(label)) }
+	SchemaGroupSection(onScreen, viewModel) {
+		SettingsOptionRow("amiberry.onscreen_joystick", viewModel)
+		SettingsOptionRow("amiberry.vkbd_touch_button", viewModel)
+		SettingsOptionRow("amiberry.vkbd_numpad", viewModel)
 
-				// A hotkey option: the schema has no button list, so the launcher
-				// offers the gamepad buttons the toggle takes.
-				SettingChoiceRow(
-					label = toggleOption?.label ?: stringResource(R.string.settings_input_on_screen_keyboard_toggle),
-					valueText = settingText(LauncherChoices.oskToggle(settings.onScreenKeyboardToggle)),
-					choices = toggleChoices,
-					help = toggleOption?.help,
-					testTag = "input-osk-toggle-dropdown",
-					optionTestTag = { "input-osk-toggle-option-$it" },
-					onSelect = { value -> viewModel.updateSettings { s -> s.copy(onScreenKeyboardToggle = value) } }
-				)
-			}
+		// The keyboard can be driven by a game controller on non-touch devices.
+		if (!touch) {
+			Text(
+				stringResource(R.string.settings_input_on_screen_keyboard_toggle_hint),
+				style = MaterialTheme.typography.bodySmall
+			)
 		}
+
+		SettingChoiceRow(
+			label = toggleOption?.label ?: stringResource(R.string.settings_input_on_screen_keyboard_toggle),
+			valueText = settingText(LauncherChoices.oskToggle(viewModel.settings.onScreenKeyboardToggle)),
+			choices = toggleChoices,
+			help = toggleOption?.help,
+			testTag = "input-osk-toggle-dropdown",
+			optionTestTag = { "input-osk-toggle-option-$it" },
+			onSelect = { value -> viewModel.updateSettings { it.copy(onScreenKeyboardToggle = value) } }
+		)
 	}
 }

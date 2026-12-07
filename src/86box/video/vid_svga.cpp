@@ -1390,6 +1390,9 @@ svga_recalctimings(svga_t *svga)
         video_force_resize_set_monitor(1, svga->monitor_index);
 
     svga->force_shifter_bypass = 0;
+#ifndef UAE
+    /* WinUAE doubles the finished frame instead (horizontal_linedbl), so
+       that the hardware cursor is doubled too */
     if ((svga->hdisp == 320) && (svga->dispend >= 400) && !svga->override && (svga->render != svga_render_8bpp_clone_highres)) {
         svga->hdisp <<= 1;
         if (svga->render == svga_render_16bpp_highres)
@@ -1409,6 +1412,7 @@ svga_recalctimings(svga_t *svga)
         else
             svga->hdisp >>= 1;
     }
+#endif
 
 #ifdef UAE
     /* Tall modes like 320x400 look better doubled */

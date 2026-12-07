@@ -1,7 +1,9 @@
 package com.blitterstudio.amiberry.data.model
 
+import com.blitterstudio.amiberry.data.SharedMedia
+import java.io.DataInputStream
 import java.io.File
-import java.io.RandomAccessFile
+import java.io.FileInputStream
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
@@ -61,21 +63,24 @@ data class MountEntry(
 /** Launcher-side defaults mirror add_filesys_config and hardfile_testrdb. */
 object MountDefaults {
 	/** A new drive's entry; callers check [canAdd] first (use [added]). */
-	fun newMount(kind: MountKind, path: String, settings: EmulatorSettings, schema: SettingsSchema?): MountEntry {
+	fun newMount(
+		kind: MountKind, path: String, settings: EmulatorSettings, schema: SettingsSchema?,
+		geometry: Geometry? = null, readOnly: Boolean = false
+	): MountEntry {
 		val (template, controllerUnit) = placement(kind, settings, schema) ?: (defaultController(kind, settings, schema) to 0)
 		val controller = template
 		val emuUnit = freeEmuUnit(kind, settings.hardDrives) ?: 0
 		return when (kind) {
 			MountKind.Directory -> MountEntry(
 				kind = kind, path = path, device = firstFreeDevice(settings.hardDrives),
-				volume = volumeName(path), controller = "uae0"
+				volume = volumeName(path), controller = "uae0", readOnly = readOnly
 			)
 			MountKind.Hardfile -> {
-				val geometry = hdfGeometry(path)
+				val detected = geometry ?: hdfGeometry(path)
 				MountEntry(
-					kind = kind, path = path, device = firstFreeDevice(settings.hardDrives),
-					sectors = geometry.sectors, surfaces = geometry.surfaces, reserved = geometry.reserved,
-					blockSize = geometry.blockSize, controller = controller.replace("%d", controllerUnit.toString())
+					kind = kind, path = path, device = firstFreeDevice(settings.hardDrives), readOnly = readOnly,
+					sectors = detected.sectors, surfaces = detected.surfaces, reserved = detected.reserved,
+					blockSize = detected.blockSize, controller = controller.replace("%d", controllerUnit.toString())
 				)
 			}
 			MountKind.Cd -> MountEntry(
@@ -84,7 +89,8 @@ object MountDefaults {
 			)
 			MountKind.Tape -> MountEntry(
 				kind = kind, path = path, sectors = 0, surfaces = 0, reserved = 0,
-				blockSize = 512, controller = controller.replace("%d", controllerUnit.toString()), unit = emuUnit
+				blockSize = 512, controller = controller.replace("%d", controllerUnit.toString()), unit = emuUnit,
+				readOnly = readOnly
 			)
 		}
 	}
@@ -96,13 +102,13 @@ object MountDefaults {
 	 * mode gets the plain geometry and a set geometry stays.
 	 * The same rule as amiberry_settings_mount_field_set("path").
 	 */
-	fun withPath(mount: MountEntry, path: String): MountEntry {
+	fun withPath(mount: MountEntry, path: String, geometry: Geometry? = null): MountEntry {
 		if (mount.kind != MountKind.Hardfile || path == mount.path) return mount.copy(path = path)
-		val geometry = rdbGeometry(path) ?: if (mount.sectors == 0) plainGeometry else
-			return mount.copy(path = path)
+		val detected = (if (geometry == null) rdbGeometry(path) else geometry.takeIf { it.sectors == 0 })
+			?: if (mount.sectors == 0) plainGeometry else return mount.copy(path = path)
 		return mount.copy(
-			path = path, sectors = geometry.sectors, surfaces = geometry.surfaces,
-			reserved = geometry.reserved, blockSize = geometry.blockSize
+			path = path, sectors = detected.sectors, surfaces = detected.surfaces,
+			reserved = detected.reserved, blockSize = detected.blockSize
 		)
 	}
 
@@ -158,9 +164,17 @@ object MountDefaults {
 	}
 
 	/** [settings] with a new drive of [kind] for [path] at the end; unchanged when [canAdd] says no. */
-	fun added(settings: EmulatorSettings, kind: MountKind, path: String, schema: SettingsSchema?): EmulatorSettings =
-		if (!canAdd(kind, settings, schema)) settings
-		else settings.copy(hardDrives = settings.hardDrives + newMount(kind, path, settings, schema))
+	fun added(
+		settings: EmulatorSettings, kind: MountKind, path: String, schema: SettingsSchema?,
+		geometry: Geometry? = null, readOnly: Boolean = false
+	): EmulatorSettings {
+		if (!canAdd(kind, settings, schema)) return settings
+		val mount = newMount(kind, path, settings, schema, geometry, readOnly)
+		val result = settings.copy(hardDrives = settings.hardDrives + mount)
+		// Native UAE tapes are registered by uaescsi.device, not uaehf.device.
+		return if (kind == MountKind.Tape && mount.controller.startsWith("uae") && result.optionValue("scsi") != "true")
+			result.withOption("scsi", "true", schema) else result
+	}
 
 	/**
 	 * The first unit of controller [template] ("ide%d") that no drive uses,
@@ -181,12 +195,13 @@ object MountDefaults {
 	 */
 	internal fun volumeName(path: String): String {
 		val file = File(path.trimEnd('/', '\\'))
-		val name = if (file.isFile) file.name.substringBeforeLast('.') else file.name
+		val label = SharedMedia.displayName(path.trimEnd('/', '\\'))
+		val name = if (file.isFile || SharedMedia.isDocument(path)) label.substringBeforeLast('.') else label
 		val replaced = name.map { if (it in ":,\"") '_' else it }.joinToString("")
 		return MountNames.clean(replaced, device = false).ifBlank { "Harddrive" }
 	}
 
-	internal data class Geometry(val sectors: Int, val surfaces: Int, val reserved: Int, val blockSize: Int)
+	data class Geometry(val sectors: Int, val surfaces: Int, val reserved: Int, val blockSize: Int)
 
 	private val plainGeometry = Geometry(32, 1, 2, 512)
 
@@ -198,9 +213,15 @@ object MountDefaults {
 	 * disk's first 16 blocks means RDB mode; null when there is none.
 	 */
 	internal fun rdbGeometry(path: String): Geometry? {
-		val file = File(path)
-		if (!file.isFile) return null
-		val bytes = runCatching { diskHead(file) }.getOrNull() ?: return null
+		return runCatching { File(path).inputStream().use(::rdbGeometry) }.getOrNull()
+	}
+
+	internal fun rdbGeometry(input: FileInputStream): Geometry? {
+		val bytes = runCatching { diskHead(input) }.getOrNull() ?: return null
+		return rdbGeometry(bytes)
+	}
+
+	private fun rdbGeometry(bytes: ByteArray): Geometry? {
 		fun u(i: Int) = bytes[i].toInt() and 0xff
 		fun tag(offset: Int, text: String, zeros: Int) =
 			text.indices.all { u(offset + it) == text[it].code } && (0 until zeros).all { u(offset + text.length + it) == 0 }
@@ -225,39 +246,41 @@ object MountDefaults {
 	 * gzip (.hdz) or zip image unpacked, anything else as raw sectors
 	 * (a fixed VHD keeps its footer at the end). Zeros past the disk's end.
 	 */
-	private fun diskHead(file: File): ByteArray {
+	private fun diskHead(input: FileInputStream): ByteArray {
 		val out = ByteArray(HEAD)
-		RandomAccessFile(file, "r").use { raf ->
-			val magic = ByteArray(8)
-			val got = if (raf.length() >= 8) { raf.readFully(magic); 8 } else 0
-			fun be(b: ByteArray, at: Int, n: Int) = (0 until n).fold(0L) { v, i -> (v shl 8) or (b[at + i].toLong() and 0xff) }
-			when {
-				got == 8 && magic.decodeToString() == "conectix" -> {
-					// Dynamic VHD: the footer's copy at 0 points to the dynamic
-					// header, which points to the block table.
-					val footer = ByteArray(512).also { raf.seek(0); raf.readFully(it) }
-					val header = ByteArray(1024).also { raf.seek(be(footer, 0x10, 8)); raf.readFully(it) }
-					val table = be(header, 0x10, 8)
-					val blockSize = be(header, 0x20, 4)
-					raf.seek(table)
-					val first = raf.readInt().toLong() and 0xffffffffL
-					if (first != 0xffffffffL) {
-						// Each block starts with its sector bitmap, padded to a sector.
-						val bitmap = ((blockSize / 512 / 8 + 511) / 512) * 512
-						raf.seek(first * 512 + bitmap)
-						readUpTo(raf::read, out, minOf(HEAD.toLong(), blockSize).toInt())
-					}
+		val channel = input.channel
+		fun seek(offset: Long) { channel.position(offset) }
+		val stream = DataInputStream(input)
+		val magic = ByteArray(8)
+		val got = if (channel.size() >= 8) { stream.readFully(magic); 8 } else 0
+		fun be(b: ByteArray, at: Int, n: Int) = (0 until n).fold(0L) { v, i -> (v shl 8) or (b[at + i].toLong() and 0xff) }
+		when {
+			got == 8 && magic.decodeToString() == "conectix" -> {
+				val footer = ByteArray(512).also { seek(0); stream.readFully(it) }
+				val header = ByteArray(1024).also { seek(be(footer, 0x10, 8)); stream.readFully(it) }
+				val table = be(header, 0x10, 8)
+				val blockSize = be(header, 0x20, 4)
+				seek(table)
+				val first = stream.readInt().toLong() and 0xffffffffL
+				if (first != 0xffffffffL) {
+					val bitmap = ((blockSize / 512 / 8 + 511) / 512) * 512
+					seek(first * 512 + bitmap)
+					readUpTo(stream::read, out, minOf(HEAD.toLong(), blockSize).toInt())
 				}
-				got >= 2 && magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte() ->
-					GZIPInputStream(file.inputStream()).use { readUpTo(it::read, out, HEAD) }
-				got >= 4 && magic.decodeToString(0, 4) == "PK\u0003\u0004" ->
-					ZipInputStream(file.inputStream()).use { zip ->
-						generateSequence { zip.nextEntry }.firstOrNull { !it.isDirectory }?.let { readUpTo(zip::read, out, HEAD) }
-					}
-				else -> {
-					raf.seek(0)
-					readUpTo(raf::read, out, HEAD)
+			}
+			got >= 2 && magic[0] == 0x1f.toByte() && magic[1] == 0x8b.toByte() -> {
+				seek(0)
+				GZIPInputStream(input).use { readUpTo(it::read, out, HEAD) }
+			}
+			got >= 4 && magic.decodeToString(0, 4) == "PK\u0003\u0004" -> {
+				seek(0)
+				ZipInputStream(input).use { zip ->
+					generateSequence { zip.nextEntry }.firstOrNull { !it.isDirectory }?.let { readUpTo(zip::read, out, HEAD) }
 				}
+			}
+			else -> {
+				seek(0)
+				readUpTo(stream::read, out, HEAD)
 			}
 		}
 		return out

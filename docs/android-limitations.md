@@ -27,8 +27,18 @@ The launcher writes the whole machine a Quick Start model builds into its config
 
 Changing the model keeps the inserted disks and CD. A medium the new model has no drive for (floppies on a CD32, a CD on an A500) is ejected, and a message offers Undo. Quick Start opens in **Recent** once something was launched, in **WHDLoad** when games are installed, and in **Disk** otherwise.
 
+New machines open on **Machine setup**, with the selected model, Kickstart status, boot media and joystick port. Insert a floppy in DF0 or, on a CD model, insert a CD image. Choose **Storage settings** for hardfiles and other drives. **More settings** opens the full editor on phones; on wider screens its pages are in the sidebar. **Save** and **Start** are available from either view.
+
+If an imported Kickstart is not selected automatically, such as a patched or encrypted image, use **Choose ROMs…** to select the main ROM and, if needed, the extended ROM.
+
+To return to an unfinished machine from the Library, choose **Continue editing draft**. Changing only media or input is enough to keep the draft. If opening a different machine would replace it, choose **Continue editing** to return without saving or discarding it.
+
 ### Settings coverage
 The launcher's Settings tabs show every option of the shared settings layer that means something on Android: each tab's own controls first, then one section per settings group (CPU, MMU, FPU, CPU speed, JIT; Chipset, Advanced chipset and Genlock, which start collapsed; Memory and ROMs; Display and Filters; Sound; Autofire, controllers and mouse, and On-screen controls; Floppy, CD and Filesystem), and a **Misc** tab for the miscellaneous options, expansions and the protection dongle. An option that is unavailable in the current machine is dimmed, and its section says why once. The second to fourth memory boards of a kind appear once the board before is fitted. The classic settings window is gone: expansion and accelerator boards, custom controls and the disk swapper list have their own editors, and the settings the window kept to itself (its theme and scale, the Quickstart panel's options) no longer exist on Android.
+
+On phones and tablets, **On-screen controls** follows **Port assignments** on the Input page. **Parallel port adapter**, **Keyboard shortcuts**, and the controller and mouse options start collapsed.
+
+**All Settings** search includes links to **Custom controls**, **Disk swapper**, and file or folder actions such as **Add directory**. **Only changed** shows edited settings, not links. On phones, the Back arrow returns from a page to the editor’s page list. From the list or a wide editor, it returns to the Library.
 
 Options for host windows, devices, serial ports, MIDI and PowerPC do not apply on Android and are not shown.
 
@@ -45,17 +55,23 @@ The Android build supports:
 
 ## Storage
 
-Imports copy files into the app's scoped storage directory, each into the folder of its kind (an `.adf` to `Floppies`, an `.lha` to `LHA`) whichever Files category is open:
+On a Library media shelf, choose **Copy to Amiberry library**. The originals stay where they are. Amiberry puts each copy in the folder for its file type, whichever shelf is open (for example, `.adf` goes to `Floppies` and `.lha` to `LHA`). The default base folder is:
 
 ```
 /storage/emulated/0/Android/data/com.blitterstudio.amiberry/files/
 ```
 
-Files ▸ ⋮ ▸ **Storage location** shows this path (with **Copy path**, except on TV). Importing a `.lha`/`.lzh` that holds no `.slave` file warns that it is not a WHDLoad game.
+The **Folders** section under **App Settings** ▸ **Advanced** shows the current paths, including any custom locations. Copying an `.lha` or `.lzh` that has no `.slave` file warns that it is not a WHDLoad game.
 
-Imports use the system document picker. Where none exists (Google TV resolves it to a stub that only says "You don't have an app that can do this"), and from Files ▸ Import ▸ **Browse device storage** on other devices, the launcher opens its own browser of internal storage, Downloads and USB drives. That browser needs the `MANAGE_EXTERNAL_STORAGE` (All Files Access) permission (READ_EXTERNAL_STORAGE on Android 10). It is not requested at startup: the Files tab shows an optional, dismissible card, and the browser explains the permission before opening the system grant screen, then opens by itself once the user returns with it granted.
+**Copy files** and **Copy a folder** use the system picker. **Copy from device storage** opens Amiberry's browser for internal storage, Downloads and USB drives. On devices without a working system picker, including Google TV, **Copy files** opens that browser instead. The browser asks for All Files Access on Android 11 and later, or storage permission on Android 10, when needed.
 
-Storage ▸ **Hard drives** mounts host folders where they are (the device browser picks them, so it needs the same permission), archives, hardfiles, CD drives on an IDE or SCSI controller and tape drives, and creates new hardfiles (raw or dynamic VHD) in `HardDrives`. Physical drives, which the desktop's Add Hard Drive mounts, cannot be: Android gives apps no raw access to block devices. The Controller list holds the UAE, IDE and SCSI controllers and those of the expansion boards the machine has; the machine's own IDE or SCSI controller (A600, A1200, A3000, A4000) is the IDE (Auto) or SCSI (Auto) entry.
+Use **Insert**, **Change file**, or **Add hardfile** to choose an image from the Library or browse for one. Browsing uses the original without copying; writes to an attached writable image go back to that file. Android remembers access to documents selected in the system picker. If the file moves or access is revoked, use **Locate file** to reconnect it. Some providers only supply a stream or read-only access. Choose **Copy and attach** to store a separate usable copy when offered, or **Attach read-only** to keep using the original without writing to it.
+
+**Add directory** lets you browse folders on the device; use **Add archive** for a file instead. Disc sets such as CUE/BIN use **Browse device storage** so Amiberry can access all of their files. Keep companion files together. This browser uses the same storage permission as the import browser and is also used on TVs without a system picker.
+
+**Hard drives** is at the top of Storage. It can add hardfiles, folders, archives, IDE or SCSI CD drives, and tape drives. **Create blank hardfile** creates a raw or dynamic VHD image in `HardDrives`. Android does not expose physical drives to the app. The Controller list shows controllers for the machine and its expansion boards; the machine's built-in controller is **IDE (Auto)** or **SCSI (Auto)**.
+
+Adding a tape drive on the UAE controller also enables `uaescsi.device`, which the Amiga uses to access the tape.
 
 ## Performance Notes
 

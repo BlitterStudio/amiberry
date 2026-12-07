@@ -33,6 +33,7 @@ int disk_debug_track = -1;
 #include "gui.h"
 #include "zfile.h"
 #include "host_fs.h"
+#include "android_shared_media.h"
 #include "newcpu.h"
 #include "savestate.h"
 #include "cia.h"
@@ -1165,6 +1166,21 @@ static TCHAR *DISK_get_default_saveimagepath (const TCHAR *name, int type)
 // 1 = image dir
 TCHAR *DISK_get_saveimagepath(const TCHAR *name, int type)
 {
+	if (android_shared_media::is_path(name)) {
+		// Documents have no writable sibling path, and two providers (or
+		// folders) can supply identically named images.
+		uae_u8 digest[20];
+		get_sha1(const_cast<TCHAR*>(name), _tcslen(name), digest);
+		static constexpr char hex[] = "0123456789abcdef";
+		TCHAR leaf[sizeof(digest) * 2 + 1]{};
+		for (size_t i = 0; i < sizeof(digest); ++i) {
+			leaf[2 * i] = hex[digest[i] >> 4];
+			leaf[2 * i + 1] = hex[digest[i] & 15];
+		}
+		TCHAR directory[MAX_DPATH];
+		get_saveimage_path(directory, MAX_DPATH, 1);
+		return my_strdup((std::string(directory) + "document-" + leaf + "_save.adf").c_str());
+	}
 	int typev = type;
 
 	for (int i = 0; i < 2; i++) {
@@ -1416,12 +1432,14 @@ static int drive_insert (drive *drv, struct uae_prefs *p, int dnum, const TCHAR 
 		inprec_recorddiskchange (dnum, fname_in, drv->wrprot);
 
 		if (currprefs.floppyslots[dnum].df != fname_in) {
-			_tcsncpy (currprefs.floppyslots[dnum].df, fname_in, 255);
-			currprefs.floppyslots[dnum].df[255] = 0;
+			auto& path = currprefs.floppyslots[dnum].df;
+			_tcsncpy(path, fname_in, MAX_DPATH - 1);
+			path[MAX_DPATH - 1] = 0;
 		}
 		if (changed_prefs.floppyslots[dnum].df != fname_in) {
-			_tcsncpy (changed_prefs.floppyslots[dnum].df, fname_in, 255);
-			changed_prefs.floppyslots[dnum].df[255] = 0;
+			auto& path = changed_prefs.floppyslots[dnum].df;
+			_tcsncpy(path, fname_in, MAX_DPATH - 1);
+			path[MAX_DPATH - 1] = 0;
 		}
 		currprefs.floppyslots[dnum].forcedwriteprotect = forcedwriteprotect;
 		changed_prefs.floppyslots[dnum].forcedwriteprotect = forcedwriteprotect;
@@ -3208,6 +3226,9 @@ int disk_getwriteprotect (struct uae_prefs *p, const TCHAR *name, int num)
 // reads UTF-8 and ANSI host names alike.
 static void diskfile_readonly (const TCHAR *name, bool readonly)
 {
+	// SAF grants control access; there are no host permission bits to edit.
+	if (android_shared_media::is_path(name))
+		return;
 	namespace fs = std::filesystem;
 	std::error_code ec;
 	const fs::path path = host_path(name);
@@ -3336,7 +3357,7 @@ int DISK_history_add(const TCHAR *name, int idx, int type, int nopathfix)
 			return 0;
 		dfxhistory[type][idx][0] = 0;
 		for (i = 0; i < MAX_PREVIOUS_IMAGES; i++) {
-			if (!_tcsicmp (dfxhistory[type][i], path))
+			if (samepath(dfxhistory[type][i], path))
 				return 0;
 		}
 		_tcscpy (dfxhistory[type][idx], path);

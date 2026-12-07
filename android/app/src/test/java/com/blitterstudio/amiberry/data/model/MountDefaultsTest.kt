@@ -86,6 +86,16 @@ class MountDefaultsTest {
 	}
 
 	@Test
+	fun `adding a tape on the UAE controller starts its guest device`() {
+		val schema = bundledSchema()
+		val settings = EmulatorSettings(options = mapOf("scsi" to "false"))
+		val added = MountDefaults.added(settings, MountKind.Tape, "/shared/backup.zip", schema, readOnly = true)
+		assertEquals("true", added.optionValue("scsi"))
+		assertEquals("/shared/backup.zip", added.hardDrives.single().path)
+		assertTrue(added.hardDrives.single().readOnly)
+	}
+
+	@Test
 	fun `no ninth CD drive can be added`() {
 		val schema = bundledSchema()
 		var settings = EmulatorSettings()

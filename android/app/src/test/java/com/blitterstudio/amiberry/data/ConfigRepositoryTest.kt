@@ -1,6 +1,8 @@
 package com.blitterstudio.amiberry.data
 
 import com.blitterstudio.amiberry.data.model.EmulatorSettings
+import com.blitterstudio.amiberry.data.model.MountEntry
+import com.blitterstudio.amiberry.data.model.MountKind
 import com.blitterstudio.amiberry.data.model.StoragePaths
 import org.junit.Assert.*
 import org.junit.Rule
@@ -91,6 +93,21 @@ class ConfigRepositoryTest {
 		assertEquals(0, parsed.settings.floppy1Type)
 		assertEquals("", parsed.settings.floppy2)
 		assertEquals(-1, parsed.settings.floppy2Type)
+	}
+
+	@Test
+	fun `saved storage media references reopen without converting them to local paths`() {
+		val adf = "/amiberry-document/Y29udGVudDovL2V4YW1wbGUvMQ/Disk%20One.adf"
+		val hdf = "/amiberry-document/Y29udGVudDovL2V4YW1wbGUvMg/System.hdf"
+		val cd = "/amiberry-document/Y29udGVudDovL2V4YW1wbGUvMw/Installation.chd"
+		val mount = MountEntry(kind = MountKind.Hardfile, path = hdf, device = "DH0")
+		val settings = EmulatorSettings(floppy0 = adf, cdImage = cd, hardDrives = listOf(mount))
+		val file = tempDir.newFile("shared.uae")
+		file.writeText(ConfigGenerator.generate(settings))
+		val reopened = ConfigParser.parse(file).settings
+		assertEquals(adf, reopened.floppy0)
+		assertEquals(cd, reopened.cdImage)
+		assertEquals(hdf, reopened.hardDrives.single().path)
 	}
 
 	@Test

@@ -49,6 +49,8 @@
 #include "uaeresource.h"
 #include "inputdevice.h"
 #include "clipboard.h"
+#include "keybuf.h"
+#include "keymap_typing.h"
 #include "consolehook.h"
 #include "blkdev.h"
 #include "isofs_api.h"
@@ -7399,6 +7401,25 @@ static int filesys_thread (void *unit_v)
 }
 #endif
 
+// The keymap hook in filesys.asm runs for CD_SETKEYMAP (the keymap of one
+// console unit), CD_SETDEFAULTKEYMAP and keymap.library's SetKeyMapDefault.
+// Only the default keymap is the layout the Shell types on. A2 holds the
+// KeyMap; the hook has pushed d0-d7/a0-a6 and 8 bytes of locals before the
+// call that got here, so the A1 it was entered with (console.device's
+// IORequest) is at A7 + 4 + 8 + 8 * 4 + 4. For SetKeyMapDefault that slot
+// holds whatever A1 was, which is not an IORequest for this KeyMap.
+static bool keymap_hook_is_unit_keymap(TrapContext *ctx)
+{
+	const uaecptr slot = trap_get_areg(ctx, 7) + 48;
+	if (!trap_valid_address(ctx, slot, 4))
+		return false;
+	const uaecptr request = trap_get_long(ctx, slot);
+	if (!trap_valid_address(ctx, request, 44))
+		return false;
+	const int command = trap_get_word(ctx, request + 28); // io_Command
+	return command == 10 && trap_get_long(ctx, request + 40) == trap_get_areg(ctx, 2); // CD_SETKEYMAP, io_Data
+}
+
 /* Talk about spaghetti code... */
 static uae_u32 REGPARAM2 filesys_handler(TrapContext *ctx)
 {
@@ -7557,6 +7578,7 @@ static void filesys_reset2 (void)
 
 void filesys_reset (void)
 {
+	keybuf_clear_guest_keymap();
 	exter_added = false;
 	clock_sync_pending = false;
 	if (isrestore ())
@@ -7915,19 +7937,17 @@ static uae_u32 REGPARAM2 filesys_diagentry (TrapContext *ctx)
 #ifdef WITH_TABLETLIBRARY
 	resaddr = tabletlib_startup(ctx, resaddr);
 #endif
-#ifdef RETROPLATFORM
-	if (rp_isactive()) {
-		trap_put_word(ctx, resaddr + 0x0, 0x4afc);
-		trap_put_long(ctx, resaddr + 0x2, resaddr);
-		trap_put_long(ctx, resaddr + 0x6, resaddr + 0x1A);
-		trap_put_word(ctx, resaddr + 0xA, 0x0100); /* RTF_COLDSTART; Version 0 */
-		trap_put_word(ctx, resaddr + 0xC, 0x0000); /* NT_UNKNOWN; pri */
-		trap_put_long(ctx, resaddr + 0xE, keymaphook_name);
-		trap_put_long(ctx, resaddr + 0x12, keymaphook_id);
-		trap_put_long(ctx, resaddr + 0x16, keymaphook_initcode);
-		resaddr += 0x1A;
-	}
-#endif
+	// Reports the guest's keymap, for typing the clipboard on the guest's
+	// keyboard layout (and for RetroPlatform).
+	trap_put_word(ctx, resaddr + 0x0, 0x4afc);
+	trap_put_long(ctx, resaddr + 0x2, resaddr);
+	trap_put_long(ctx, resaddr + 0x6, resaddr + 0x1A);
+	trap_put_word(ctx, resaddr + 0xA, 0x0100); /* RTF_COLDSTART; Version 0 */
+	trap_put_word(ctx, resaddr + 0xC, 0x0000); /* NT_UNKNOWN; pri */
+	trap_put_long(ctx, resaddr + 0xE, keymaphook_name);
+	trap_put_long(ctx, resaddr + 0x12, keymaphook_id);
+	trap_put_long(ctx, resaddr + 0x16, keymaphook_initcode);
+	resaddr += 0x1A;
 
 	last_resident = resaddr;
 
@@ -9335,9 +9355,20 @@ static uae_u32 REGPARAM2 mousehack_done (TrapContext *ctx)
 		// boot rom copy done
 		return boot_rom_copy(ctx, trap_get_dreg(ctx, 2), 1);
 	} else if (mode == 21) {
-		// keymap hook
+		// keymap hook: a1 = flat copy of the keymap, d0 = its size
+		const uaecptr data = trap_get_areg(ctx, 1);
+		const uae_u32 size = trap_get_dreg(ctx, 0);
+		if (keymap_hook_is_unit_keymap(ctx)) {
+			write_log(_T("keymap hook: console unit keymap %08x ignored\n"), trap_get_areg(ctx, 2));
+		} else if (size >= KEYMAP_DATA_MIN && size <= KEYMAP_DATA_MAX && trap_valid_address(ctx, data, size)) {
+			write_log(_T("keymap hook: default keymap %08x, %u bytes\n"), trap_get_areg(ctx, 2), size);
+			std::vector<uae_u8> keymap(size);
+			trap_get_bytes(ctx, keymap.data(), data, size);
+			keybuf_set_guest_keymap(keymap.data(), keymap.size());
+		}
 #ifdef RETROPLATFORM
-		rp_keymap(ctx, trap_get_areg(ctx, 1), trap_get_dreg(ctx, 0));
+		if (rp_isactive())
+			rp_keymap(ctx, data, size);
 #endif
 		return 1;
 	} else if (mode == 101) {

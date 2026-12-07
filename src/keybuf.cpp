@@ -20,6 +20,11 @@
 #include "keybuf.h"
 #include "inputdevice.h"
 #include "custom.h"
+#include "keymap_typing.h"
+
+#include <memory>
+#include <mutex>
+#include <vector>
 
 int key_swap_hack2 = false;
 
@@ -27,9 +32,18 @@ static int kpb_first, kpb_last;
 
 #define KEYBUF_SIZE 256
 static int keybuf[KEYBUF_SIZE];
-static uae_char *keyinject;
-static int keyinject_offset;
-static uae_u8 keyinject_previous;
+struct keystroke
+{
+	uae_u8 code;
+	uae_u8 quals; // KEYMAP_QUAL_*
+};
+
+// Qualifier raw keys
+#define RAW_LSHIFT 0x60
+#define RAW_LALT 0x64
+static std::vector<keystroke> keyinject;
+static size_t keyinject_offset;
+static keystroke keyinject_previous;
 static bool keyinject_state;
 static bool keyinject_do;
 static bool ignore_next_release;
@@ -159,33 +173,30 @@ static const struct kbtab kbtable[] =
 	{ 0 }
 };
 
-static void keytoscancode(int key, bool release)
+static int raw_to_keycode(int code, bool release)
 {
-	int v = 0x40;
-	int q = 0x00;
-	int mask = release ? 0x80 : 0x00;
-	for (int i = 0; kbtable[i].ascii; i++) {
-		if (kbtable[i].ascii == key) {
-			v = kbtable[i].code;
-			q = kbtable[i].qual;
-			break;
-		}
-	}
-	v |= mask;
-	v = (v << 1) | (v >> 7);
-	q |= mask;
+	const int v = code | (release ? 0x80 : 0x00);
+	return (v << 1) | (v >> 7);
+}
+
+// One key press or release, with its qualifiers pressed before and released
+// after it.
+static void stroke_to_keys(const keystroke &stroke, bool release)
+{
+	int quals[2];
+	int count = 0;
+	if (stroke.quals & KEYMAP_QUAL_SHIFT)
+		quals[count++] = RAW_LSHIFT;
+	if (stroke.quals & KEYMAP_QUAL_ALT)
+		quals[count++] = RAW_LALT;
 	if (release) {
-		record_key(v, false);
-		if (q & 0x7f) {
-			q = (q << 1) | (q >> 7);
-			record_key(q, false);
-		}
+		record_key(raw_to_keycode(stroke.code, true), false);
+		for (int i = count - 1; i >= 0; i--)
+			record_key(raw_to_keycode(quals[i], true), false);
 	} else {
-		if (q & 0x7f) {
-			q = (q << 1) | (q >> 7);
-			record_key(q, false);
-		}
-		record_key(v, false);
+		for (int i = 0; i < count; i++)
+			record_key(raw_to_keycode(quals[i], false), false);
+		record_key(raw_to_keycode(stroke.code, false), false);
 	}
 }
 
@@ -209,7 +220,7 @@ int keys_available (void)
 {
 	int val;
 	val = kpb_first != kpb_last;
-	if (can_inject() && ((keyinject && keyinject[keyinject_offset]) || keyinject_state))
+	if (can_inject() && (keyinject_offset < keyinject.size() || keyinject_state))
 		val = 1;
 	return val;
 }
@@ -221,19 +232,17 @@ int get_next_key (void)
 	if (keyinject_do) {
 		keyinject_do = false;
 		if (keyinject_state) {
-			key = keyinject_previous;
 			keyinject_state = false;
-			keytoscancode(key, true);
-		} else if (keyinject) {
-			key = keyinject[keyinject_offset++];
-			keyinject_previous = key;
+			stroke_to_keys(keyinject_previous, true);
+		} else if (keyinject_offset < keyinject.size()) {
+			const keystroke stroke = keyinject[keyinject_offset++];
+			keyinject_previous = stroke;
 			keyinject_state = true;
-			if (keyinject[keyinject_offset] == 0) {
-				xfree(keyinject);
-				keyinject = NULL;
-				keyinject_offset =0;
+			if (keyinject_offset == keyinject.size()) {
+				keyinject.clear();
+				keyinject_offset = 0;
 			}
-			keytoscancode(key, false);
+			stroke_to_keys(stroke, false);
 		}
 	}
 
@@ -336,8 +345,7 @@ void keybuf_init (void)
 {
 	kpb_first = kpb_last = 0;
 	keyinject_offset = 0;
-	xfree(keyinject);
-	keyinject = NULL;
+	keyinject.clear();
 	delayed_released_code = -1;
 	delayed_released_time = 0;
 	inputdevice_updateconfig (&changed_prefs, &currprefs);
@@ -348,28 +356,53 @@ void keybuf_ignore_next_release(void)
 	ignore_next_release = true;
 }
 
+// The keymap the guest uses (reported by the boot ROM), or none: then the
+// US layout in kbtable applies.
+static std::mutex guest_keymap_lock;
+static std::shared_ptr<const keymap_typing_table> guest_keymap;
+
+void keybuf_set_guest_keymap(const uae_u8 *data, size_t size)
+{
+	auto table = std::make_shared<keymap_typing_table>();
+	if (!keymap_typing_build(data, size, table.get()))
+		table.reset();
+	std::lock_guard<std::mutex> lock(guest_keymap_lock);
+	guest_keymap = std::move(table);
+}
+
+void keybuf_clear_guest_keymap(void)
+{
+	std::lock_guard<std::mutex> lock(guest_keymap_lock);
+	guest_keymap.reset();
+}
+
+// txt is ISO-8859-1. Characters the keyboard layout cannot type are left out.
 void keybuf_inject(const uae_char *txt)
 {
-	uae_char *newbuf = xmalloc(uae_char, strlen(txt) + 1);
-	uae_char *p = newbuf;
+	std::shared_ptr<const keymap_typing_table> keymap;
+	{
+		std::lock_guard<std::mutex> lock(guest_keymap_lock);
+		keymap = guest_keymap;
+	}
 
-	for (int j = 0; j < strlen(txt); j++) {
-		uae_char c = txt[j];
-		bool found = false;
-		for (int i = 0; kbtable[i].ascii; i++) {
-			if (kbtable[i].ascii == c)
-				found = true;
+	std::vector<keystroke> strokes;
+	strokes.reserve(strlen(txt));
+	for (const uae_u8 *p = (const uae_u8 *)txt; *p; p++) {
+		if (keymap) {
+			const keymap_chars &how = keymap->chars[*p];
+			for (int i = 0; i < how.count; i++)
+				strokes.push_back({ how.strokes[i].code, how.strokes[i].quals });
+		} else {
+			for (int i = 0; kbtable[i].ascii; i++) {
+				if (kbtable[i].ascii == (uae_char)*p) {
+					strokes.push_back({ kbtable[i].code, (uae_u8)(kbtable[i].qual ? KEYMAP_QUAL_SHIFT : 0) });
+					break;
+				}
+			}
 		}
-		if (found)
-			*p++= c;
-
 	}
-	*p = 0;
-	if (p == newbuf) {
-		xfree(newbuf);
+	if (strokes.empty())
 		return;
-	}
-	xfree(keyinject);
 	keyinject_offset = 0;
-	keyinject = newbuf;
+	keyinject = std::move(strokes);
 }

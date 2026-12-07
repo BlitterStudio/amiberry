@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -155,35 +156,30 @@ internal fun LibraryMediaShelfPage(
 		contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = 16.dp),
 		verticalArrangement = Arrangement.spacedBy(4.dp)
 	) {
-		item(key = "header") {
-			Row(
+		if (shelf != MediaShelf.Recent || recentItems.isNotEmpty()) item(key = "header") {
+			FlowRow(
 				modifier = Modifier
 					.fillMaxWidth()
 					.padding(bottom = 4.dp),
-				verticalAlignment = Alignment.CenterVertically
+				horizontalArrangement = if (shelf == MediaShelf.Recent) Arrangement.Start else Arrangement.End,
+				itemVerticalAlignment = Alignment.CenterVertically
 			) {
 				Text(
-					text = when (shelf) {
-						MediaShelf.Recent -> stringResource(R.string.library_media_recent_hint)
-						else -> stringResource(
-							R.string.library_media_folder_hint,
-							stringResource(shelf.titleRes)
-						)
-					},
+					text = stringResource(
+						if (shelf == MediaShelf.Recent) R.string.library_media_recent_hint else R.string.library_copy_hint
+					),
 					style = MaterialTheme.typography.bodySmall,
 					color = MaterialTheme.colorScheme.onSurfaceVariant,
-					modifier = Modifier.weight(1f)
+					modifier = if (shelf == MediaShelf.Recent) Modifier.weight(1f) else Modifier.fillMaxWidth()
 				)
 				if (shelf == MediaShelf.Recent) {
-					if (recentItems.isNotEmpty()) {
-						TextButton(
-							onClick = { confirmClearRecent = true },
-							modifier = Modifier.dpadFocusIndicator()
-						) {
-							Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
-							Spacer(modifier = Modifier.width(4.dp))
-							Text(stringResource(R.string.action_clear_recent))
-						}
+					TextButton(
+						onClick = { confirmClearRecent = true },
+						modifier = Modifier.dpadFocusIndicator()
+					) {
+						Icon(Icons.Default.ClearAll, contentDescription = null, modifier = Modifier.size(18.dp))
+						Spacer(modifier = Modifier.width(4.dp))
+						Text(stringResource(R.string.action_clear_recent))
 					}
 				} else {
 					Box {
@@ -204,7 +200,7 @@ internal fun LibraryMediaShelfPage(
 								Icon(Icons.Default.Add, contentDescription = null)
 							}
 							Spacer(modifier = Modifier.width(8.dp))
-							Text(stringResource(if (importInProgress) R.string.action_importing else R.string.action_import))
+							Text(stringResource(if (importInProgress) R.string.library_copying else R.string.library_copy_to_library))
 						}
 						ImportMenu(
 							expanded = showImportMenu,
@@ -476,7 +472,7 @@ private fun NoSearchResults() {
 	}
 }
 
-/** A shelf with nothing on it: where its files go. */
+/** Identifies the empty shelf; the copy instructions belong beside the copy action. */
 @Composable
 private fun ShelfEmptyState(shelf: MediaShelf) {
 	Box(
@@ -505,20 +501,14 @@ private fun ShelfEmptyState(shelf: MediaShelf) {
 				),
 				style = MaterialTheme.typography.titleSmall
 			)
-			Spacer(modifier = Modifier.height(4.dp))
-			Text(
-				stringResource(
-					when (shelf) {
-						MediaShelf.Recent -> R.string.library_media_no_recent_message
-						MediaShelf.FloppyDisks -> R.string.library_media_no_floppies_message
-						MediaShelf.CompactDiscs -> R.string.library_media_no_cds_message
-						MediaShelf.WhdLoad -> R.string.library_media_no_whdload_message
-						MediaShelf.HardDrives -> R.string.library_media_no_hard_drives_message
-					}
-				),
-				style = MaterialTheme.typography.bodySmall,
-				color = MaterialTheme.colorScheme.onSurfaceVariant
-			)
+			if (shelf == MediaShelf.Recent) {
+				Spacer(modifier = Modifier.height(4.dp))
+				Text(
+					stringResource(R.string.library_media_recent_hint),
+					style = MaterialTheme.typography.bodySmall,
+					color = MaterialTheme.colorScheme.onSurfaceVariant
+				)
+			}
 		}
 	}
 }
@@ -866,7 +856,7 @@ private fun ImportMenu(
 ) {
 	DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
 		DropdownMenuItem(
-			text = { Text(stringResource(R.string.action_import_files)) },
+			text = { Text(stringResource(R.string.library_copy_files)) },
 			modifier = Modifier.dpadFocusIndicator(),
 			leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
 			onClick = {
@@ -875,7 +865,7 @@ private fun ImportMenu(
 			}
 		)
 		DropdownMenuItem(
-			text = { Text(stringResource(R.string.action_import_folder)) },
+			text = { Text(stringResource(R.string.library_copy_folder)) },
 			modifier = Modifier.dpadFocusIndicator(),
 			leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
 			onClick = {
@@ -885,7 +875,7 @@ private fun ImportMenu(
 		)
 		if (hasDocumentPicker) {
 			DropdownMenuItem(
-				text = { Text(stringResource(R.string.file_manager_browse_device)) },
+				text = { Text(stringResource(R.string.library_copy_from_device)) },
 				modifier = Modifier.dpadFocusIndicator(),
 				leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null) },
 				onClick = {

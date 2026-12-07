@@ -26,6 +26,17 @@ or on the command line:
 amiberry -s debugging_features=gdbserver -s gdb_port=2345
 ```
 
+A controller can also switch the server on and off while Amiberry runs, over
+IPC (see [IPC](#ipc)). That needs no settings window and no restart:
+
+```text
+GDB_SERVER_ENABLE 2345
+GDB_SERVER_STATUS
+```
+
+Like the checkbox, this changes the running preference only; save the
+configuration to keep it.
+
 `gdb_port` defaults to 2345. Amiberry logs
 `WinUAE GDB: listening on 127.0.0.1:<port>` when the server starts.
 
@@ -144,6 +155,14 @@ input sequences may be submitted while the guest runs.
 that are unavailable in the active build or configuration.
 
 ## IPC
+
+`GDB_SERVER_STATUS`, `GDB_SERVER_ENABLE [port]` and `GDB_SERVER_DISABLE` turn
+the server on and off and report whether it is listening and has a client.
+Poll `GDB_SERVER_STATUS` for `listening=1` after enabling, because the
+listener opens on the next server poll. `GDB_SERVER_DISABLE` disconnects an
+attached client and resumes the emulation. If the port is taken,
+`GDB_SERVER_STATUS` shows `listening=0` and an `error=` field. The commands
+are in `docs/ipc.md`.
 
 The same monitor text is available on the IPC socket as `MONITOR`, without a
 GDB client. The command, the stop behaviour, and the ownership rule are

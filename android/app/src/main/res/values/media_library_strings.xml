@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_copy_to_library">Copy to Amiberry library</string>
+    <string name="library_copy_hint">Amiberry makes copies and leaves the originals in place.</string>
+    <string name="library_copying">Copying…</string>
+    <string name="library_copy_files">Copy files</string>
+    <string name="library_copy_folder">Copy a folder</string>
+    <string name="library_copy_from_device">Copy from device storage</string>
+</resources>

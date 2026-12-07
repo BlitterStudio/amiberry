@@ -1,6 +1,7 @@
 package com.blitterstudio.amiberry.ui.screens.settings
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Eject
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.ui.text.input.ImeAction
@@ -29,8 +32,9 @@ import com.blitterstudio.amiberry.data.model.MountKind
 import com.blitterstudio.amiberry.data.model.MountNames
 import com.blitterstudio.amiberry.data.model.SettingsSchema
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Switch
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -40,151 +44,206 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.ContentFolders
 import com.blitterstudio.amiberry.data.HardfileCreator
-import com.blitterstudio.amiberry.data.FileManager
-import com.blitterstudio.amiberry.data.FilePickerFilters
 import com.blitterstudio.amiberry.data.FileRepository
 import com.blitterstudio.amiberry.data.model.AmigaFile
 import com.blitterstudio.amiberry.data.model.FileCategory
 import com.blitterstudio.amiberry.data.model.LauncherChoices
 import com.blitterstudio.amiberry.data.model.ModelRomAvailability
 import com.blitterstudio.amiberry.data.model.RomIdentity
-import com.blitterstudio.amiberry.ui.components.rememberImportPicker
-import com.blitterstudio.amiberry.ui.components.PickedFolder
+import com.blitterstudio.amiberry.ui.components.MediaChooser
+import com.blitterstudio.amiberry.ui.components.MediaSlot
+import com.blitterstudio.amiberry.data.SharedMedia
+import com.blitterstudio.amiberry.data.MediaSelection
+import com.blitterstudio.amiberry.data.StorageMediaKind
 import com.blitterstudio.amiberry.ui.components.settings.SchemaChoiceRow
 import com.blitterstudio.amiberry.ui.components.settings.SettingSwitchRow
 import com.blitterstudio.amiberry.ui.components.settings.SupportingText
 import com.blitterstudio.amiberry.ui.components.settings.schemaLabel
 import com.blitterstudio.amiberry.ui.components.settings.schemaOption
 import com.blitterstudio.amiberry.ui.components.settings.settingsSchema
-import com.blitterstudio.amiberry.ui.ImportInFlightGuard
 import com.blitterstudio.amiberry.ui.dpadFocusIndicator
 import com.blitterstudio.amiberry.ui.dpadArrowsMoveFocus
 import com.blitterstudio.amiberry.ui.dpadFieldFocusIndicator
-import com.blitterstudio.amiberry.ui.components.settings.dpadMenuItemInitialFocus
 import com.blitterstudio.amiberry.ui.dpadVerticalMovesFocus
+import com.blitterstudio.amiberry.ui.components.settings.dpadMenuItemInitialFocus
 import com.blitterstudio.amiberry.ui.rememberDpadTypingGate
 import com.blitterstudio.amiberry.ui.launchImportGuarded
 import com.blitterstudio.amiberry.ui.rememberImportInFlightGuard
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+private const val EMPTY_CD_DRIVE = "empty"
+
+/** Separate the disc from native CD drive options, following parse_cdimage_entry. */
+internal fun cdImageFilePath(value: String): String {
+	val path = if (value.startsWith('"')) {
+		val close = value.indexOf('"', startIndex = 1)
+		value.substring(1, if (close == -1) value.length else close)
+	} else {
+		val comma = value.lastIndexOf(',')
+		if (comma >= 0 && value.lastIndexOf('.') < comma) value.substring(0, comma) else value
+	}
+	return if (path == "." || path.equals(EMPTY_CD_DRIVE, true) || path.equals("autodetect", true)) "" else path
+}
+
 @Composable
-fun StoragePage(
+internal fun StoragePage(
 	viewModel: SettingsViewModel,
-	onImportResult: (FileManager.ImportResult) -> Unit = {}
+	searchLink: SettingsSearchLink?,
+	onSearchLinkHandled: () -> Unit
 ) {
 	val context = LocalContext.current
+	val mediaRepository = remember(context) { FileRepository.getInstance(context) }
 	val mountSchema = settingsSchema()
 	val settings = viewModel.settings
 	val floppies by viewModel.availableFloppies.collectAsState()
-	val cds by viewModel.availableCds.collectAsState()
 	val hardDrives by viewModel.availableHardDrives.collectAsState()
-	val importGuard = rememberImportInFlightGuard()
-	val importInProgress = importGuard.isImporting
-	val mountScope = rememberCoroutineScope()
-	var creatingHardfile by remember { mutableStateOf(false) }
+	val libraryArchives by mediaRepository.whdloadGames.collectAsState()
+	val scope = rememberCoroutineScope()
+	val creationGuard = rememberImportInFlightGuard()
+	val addDriveFocus = remember { FocusRequester() }
+	val otherDriveFocus = remember { FocusRequester() }
+	val inputMode = LocalInputModeManager.current
+	val newDriveFocus = remember { FocusRequester() }
+	var focusAfterMountChange by remember { mutableStateOf<FocusRequester?>(null) }
+	var expandedMount by rememberSaveable { mutableStateOf<Int?>(null) }
+	var mountSource by rememberSaveable { mutableStateOf<MountSource?>(null) }
+	var creatingHardfile by rememberSaveable { mutableStateOf(false) }
 	var hardfileError by remember { mutableStateOf<Int?>(null) }
-	var pendingFolderMount by remember { mutableStateOf<MountKind?>(null) }
-	val mountFolderPicker = rememberImportPicker(
-		mimeTypes = arrayOf("*/*"),
-		extensions = emptySet(),
-		// The folder is mounted where it is, not copied into the library.
-		folderLabelRes = R.string.settings_storage_mount_folder,
-		onFolder = { picked ->
-			val kind = pendingFolderMount
-			pendingFolderMount = null
-			val path = (picked as? PickedFolder.Local)?.dir?.path ?: return@rememberImportPicker
-			if (kind != null) viewModel.updateSettings { current -> MountDefaults.added(current, kind, path, mountSchema) }
-		},
-		onFiles = {}
-	)
-	val archivePicker = rememberImportPicker(
-		mimeTypes = arrayOf("application/zip", "application/x-7z-compressed", "application/x-rar-compressed", "application/octet-stream"),
-		extensions = setOf("zip", "7z", "rar", "lha", "lzh", "lzx")
-	) { uris ->
-		uris.firstOrNull()?.let { uri ->
-			mountScope.launchImportGuarded(importGuard) {
-				val result = withContext(Dispatchers.IO) {
-					FileManager.importMountArchiveWithResult(context, uri).also {
-						if (it is FileManager.ImportResult.Imported) FileRepository.getInstance(context).rescanCategory(FileCategory.HARD_DRIVES)
-					}
-				}
-				if (result is FileManager.ImportResult.Imported) {
-					viewModel.updateSettings { current -> MountDefaults.added(current, MountKind.Directory, result.path, mountSchema) }
-				}
-				onImportResult(result)
+	val archives = if (mountSource == MountSource.Archive || mountSource == MountSource.Tape ||
+		settings.hardDrives.any { it.kind == MountKind.Directory || it.kind == MountKind.Tape }
+	) {
+		remember(libraryArchives, floppies) {
+			when {
+				libraryArchives.isEmpty() -> floppies
+				floppies.isEmpty() -> libraryArchives
+				else -> libraryArchives + floppies
 			}
 		}
-	}
-	val tapeImagePicker = rememberImportPicker(
-		mimeTypes = arrayOf("*/*"),
-		extensions = emptySet()
-	) { uris ->
-		uris.firstOrNull()?.let { uri ->
-			mountScope.launchImportGuarded(importGuard) {
-				val result = withContext(Dispatchers.IO) {
-					FileManager.importTapeImageWithResult(context, uri).also {
-						if (it is FileManager.ImportResult.Imported) FileRepository.getInstance(context).rescanCategory(FileCategory.HARD_DRIVES)
-					}
-				}
-				if (result is FileManager.ImportResult.Imported) {
-					viewModel.updateSettings { current -> MountDefaults.added(current, MountKind.Tape, result.path, mountSchema) }
-				}
-				onImportResult(result)
-			}
+	} else emptyList()
+
+	fun addMount(kind: MountKind, selection: MediaSelection? = null) {
+		val countBefore = viewModel.settings.hardDrives.size
+		viewModel.updateSettings { current ->
+			MountDefaults.added(
+				current, kind, selection?.path.orEmpty(), mountSchema,
+				geometry = selection?.hardfileGeometry, readOnly = selection?.readOnly == true
+			)
 		}
+		if (viewModel.settings.hardDrives.size > countBefore) focusAfterMountChange = newDriveFocus
 	}
+
+	LaunchedEffect(settings.hardDrives.size) {
+		focusAfterMountChange?.requestFocus()
+		focusAfterMountChange = null
+	}
+
+	// Search opens the same chooser as the button. A mount is added only after a selection.
+	LaunchedEffect(searchLink) {
+		val kind = searchLink?.mountKind ?: return@LaunchedEffect
+		if (inputMode.inputMode == InputMode.Keyboard) {
+			// Set focus in Storage before the dialog takes window focus. Otherwise
+			// the sidebar can reclaim focus and reselect All Settings.
+			withFrameNanos { }
+			val returnFocus = if (kind == MountKind.Hardfile) addDriveFocus else otherDriveFocus
+			returnFocus.requestFocus()
+		}
+		when (searchLink) {
+			SettingsSearchLink.AddHardfile -> mountSource = MountSource.Hardfile
+			SettingsSearchLink.CreateHardfile -> creatingHardfile = true
+			SettingsSearchLink.AddDirectory -> mountSource = MountSource.Directory
+			SettingsSearchLink.AddArchive -> mountSource = MountSource.Archive
+			SettingsSearchLink.AddTape -> mountSource = MountSource.Tape
+			else -> return@LaunchedEffect
+		}
+		onSearchLinkHandled()
+	}
+
+	mountSource?.let { source ->
+		MediaChooser(
+			kind = source.mediaKind,
+			files = if (source == MountSource.Hardfile) hardDrives else archives,
+			onDismiss = { mountSource = null },
+			onSelect = { selection ->
+				mountSource = null
+				addMount(source.kind, selection)
+			},
+			onCreate = if (source == MountSource.Hardfile) {
+				{
+					mountSource = null
+					creatingHardfile = true
+				}
+			} else null
+		)
+	}
+
 	if (creatingHardfile) {
 		HardfileCreateDialog(
 			error = hardfileError,
+			busy = creationGuard.isImporting,
 			onDismiss = {
 				creatingHardfile = false
 				hardfileError = null
 			},
 			onCreate = { name, sizeMb, dynamic ->
-				mountScope.launchImportGuarded(importGuard) {
-					val created = runCatching {
+				scope.launchImportGuarded(creationGuard) {
+					hardfileError = null
+					val selection = runCatching {
 						withContext(Dispatchers.IO) {
-							val targetName = if (dynamic && name.endsWith(".hdf", ignoreCase = true)) name.dropLast(4) + ".vhd" else name
-							HardfileCreator.create(
+							val extension = name.substringAfterLast('.', "")
+							val stem = if (extension.equals("hdf", true) || extension.equals("vhd", true)) {
+								name.substringBeforeLast('.')
+							} else name
+							val targetName = "$stem.${if (dynamic) "vhd" else "hdf"}"
+							val file = HardfileCreator.create(
 								ContentFolders.categoryDir(context, FileCategory.HARD_DRIVES).resolve(targetName),
 								sizeMb.toLong() * 1024 * 1024,
 								dynamic
-							).path
+							)
+							MediaSelection(file.path, false, FileCategory.HARD_DRIVES, MountDefaults.hdfGeometry(file.path))
 						}
 					}.getOrElse {
+						if (it is CancellationException) throw it
 						hardfileError = R.string.settings_storage_create_failed
 						return@launchImportGuarded
 					}
 					creatingHardfile = false
-					hardfileError = null
-					FileRepository.getInstance(context).rescanCategory(FileCategory.HARD_DRIVES)
-					viewModel.updateSettings { current -> MountDefaults.added(current, MountKind.Hardfile, created, mountSchema) }
+					addMount(MountKind.Hardfile, selection)
+					mediaRepository.rescanCategory(FileCategory.HARD_DRIVES)
 				}
 			}
 		)
@@ -197,16 +256,70 @@ fun StoragePage(
 			.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 120.dp),
 		verticalArrangement = Arrangement.spacedBy(16.dp)
 	) {
-		// Floppy drives
 		OutlinedCard(modifier = Modifier.fillMaxWidth()) {
 			Column(modifier = Modifier.padding(16.dp)) {
-				Row(verticalAlignment = Alignment.CenterVertically) {
-					Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(20.dp))
-					Spacer(modifier = Modifier.width(8.dp))
-					Text(stringResource(R.string.settings_storage_floppy_drives_title), style = MaterialTheme.typography.titleMedium)
+				StorageHeading(Icons.Default.Storage, stringResource(R.string.settings_storage_hard_drives_title))
+				TextButton(
+					onClick = { mountSource = MountSource.Hardfile },
+					enabled = MountDefaults.canAdd(MountKind.Hardfile, settings, mountSchema),
+					modifier = Modifier.fillMaxWidth().focusRequester(addDriveFocus).dpadFocusIndicator()
+				) {
+					Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+					Spacer(modifier = Modifier.width(4.dp))
+					Text(stringResource(R.string.settings_storage_add_hard_drive), modifier = Modifier.weight(1f))
 				}
-				Spacer(modifier = Modifier.height(8.dp))
+				OtherDriveMenu(
+					canAddDirectory = MountDefaults.canAdd(MountKind.Directory, settings, mountSchema),
+					canAddCd = MountDefaults.canAdd(MountKind.Cd, settings, mountSchema),
+					canAddTape = MountDefaults.canAdd(MountKind.Tape, settings, mountSchema),
+					onAddSource = { mountSource = it },
+					onAddCd = { addMount(MountKind.Cd) },
+					modifier = Modifier.focusRequester(otherDriveFocus)
+				)
 
+				settings.hardDrives.forEachIndexed { index, drive ->
+					HorizontalDivider(modifier = Modifier.padding(top = 8.dp))
+					MountRow(
+						settings = settings,
+						schema = mountSchema,
+						index = index,
+						drive = drive,
+						files = if (drive.kind == MountKind.Hardfile) hardDrives else archives,
+						expanded = expandedMount == index,
+						onToggle = { expandedMount = if (expandedMount == index) null else index },
+						onEdit = { change ->
+							viewModel.updateSettings { s -> s.copy(hardDrives = s.hardDrives.updatedAt(index, change)) }
+						},
+						onRemove = {
+							expandedMount = expandedMount?.let {
+								when {
+									it > index -> it - 1
+									it == index -> null
+									else -> it
+								}
+							}
+							focusAfterMountChange = addDriveFocus
+							viewModel.updateSettings { s -> s.copy(hardDrives = s.hardDrives.removedAt(index)) }
+						},
+						modifier = if (index == settings.hardDrives.lastIndex) Modifier.focusRequester(newDriveFocus) else Modifier
+					)
+				}
+			}
+		}
+
+		OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+			Column(modifier = Modifier.padding(16.dp)) {
+				StorageHeading(Icons.Default.Album, stringResource(R.string.settings_storage_cd_image_title))
+				Spacer(modifier = Modifier.height(8.dp))
+				CdImageSlot(viewModel)
+				SchemaGroupInlineRows("cd", viewModel)
+			}
+		}
+
+		OutlinedCard(modifier = Modifier.fillMaxWidth()) {
+			Column(modifier = Modifier.padding(16.dp)) {
+				StorageHeading(Icons.Default.SaveAlt, stringResource(R.string.settings_storage_floppy_drives_title))
+				Spacer(modifier = Modifier.height(8.dp))
 				for (index in 0..3) {
 					FloppyDriveRow(
 						index = index,
@@ -216,11 +329,7 @@ fun StoragePage(
 						driveType = settings.driveType(index),
 						onSelect = { path -> viewModel.updateSettings { s -> s.withDrivePath(index, path) } },
 						onClear = { viewModel.updateSettings { s -> s.withDrivePath(index, "") } },
-						onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } },
-						context = context,
-						importGuard = importGuard,
-						importInProgress = importInProgress,
-						onImportResult = onImportResult
+						onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } }
 					)
 					Spacer(modifier = Modifier.height(8.dp))
 				}
@@ -228,200 +337,89 @@ fun StoragePage(
 			}
 		}
 
-		// CD image
-		OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-			Column(modifier = Modifier.padding(16.dp)) {
-				Row(verticalAlignment = Alignment.CenterVertically) {
-					Icon(Icons.Default.Album, contentDescription = null, modifier = Modifier.size(20.dp))
-					Spacer(modifier = Modifier.width(8.dp))
-					Text(stringResource(R.string.settings_storage_cd_image_title), style = MaterialTheme.typography.titleMedium)
-				}
-				Spacer(modifier = Modifier.height(8.dp))
-
-				if (!shouldShowStorageFileDropdown(cds, settings.cdImage)) {
-					Text(
-						stringResource(R.string.settings_storage_no_cd_images_found),
-						style = MaterialTheme.typography.bodySmall,
-						color = MaterialTheme.colorScheme.onSurfaceVariant
-					)
-				} else {
-					FileDropdown(
-						label = schemaLabel("cdimage0"),
-						files = cds,
-						selectedPath = settings.cdImage,
-						onSelect = { viewModel.updateSettings { s -> s.copy(cdImage = it) } },
-						onClear = { viewModel.updateSettings { s -> s.copy(cdImage = "") } }
-					)
-				}
-				Spacer(modifier = Modifier.height(8.dp))
-				SchemaGroupInlineRows("cd", viewModel)
-			}
-		}
-
-		// Hard drives
-		OutlinedCard(modifier = Modifier.fillMaxWidth()) {
-			Column(modifier = Modifier.padding(16.dp)) {
-				Row(verticalAlignment = Alignment.CenterVertically) {
-					Icon(Icons.Default.Storage, contentDescription = null, modifier = Modifier.size(20.dp))
-					Spacer(modifier = Modifier.width(8.dp))
-					Text(stringResource(R.string.settings_storage_hard_drives_title), style = MaterialTheme.typography.titleMedium)
-				}
-				Spacer(modifier = Modifier.height(8.dp))
-
-				// Adding a drive moves D-pad focus to its HDF field; removing one takes its
-				// focused Delete button away, so focus goes to Add hard drive instead of the
-				// navigation rail. Requested once the list has changed size.
-				val newDriveFocus = remember { FocusRequester() }
-				val addDriveFocus = remember { FocusRequester() }
-				var pendingFocus by remember { mutableStateOf<Pair<FocusRequester, Int>?>(null) }
-				LaunchedEffect(settings.hardDrives.size, pendingFocus) {
-					val (target, sizeBefore) = pendingFocus ?: return@LaunchedEffect
-					if (settings.hardDrives.size == sizeBefore) return@LaunchedEffect
-					pendingFocus = null
-					target.requestFocus()
-				}
-
-				settings.hardDrives.forEachIndexed { index, drive ->
-					MountRow(
-						settings = settings,
-						schema = mountSchema,
-						index = index,
-						drive = drive,
-						files = hardDrives,
-						onPathChange = { newPath ->
-							viewModel.updateSettings { s ->
-								s.copy(hardDrives = s.hardDrives.updatedAt(index) { MountDefaults.withPath(it, newPath) })
-							}
-						},
-						onReadOnlyChange = { ro ->
-							viewModel.updateSettings { s ->
-								s.copy(hardDrives = s.hardDrives.updatedAt(index) { it.copy(readOnly = ro) })
-							}
-						},
-						onBootPriorityChange = { bp ->
-							viewModel.updateSettings { s ->
-								s.copy(hardDrives = s.hardDrives.updatedAt(index) { it.copy(bootPriority = bp) })
-							}
-						},
-						onMountChange = { updated ->
-							viewModel.updateSettings { s -> s.copy(hardDrives = s.hardDrives.updatedAt(index) { updated }) }
-						},
-						onRemove = {
-							pendingFocus = addDriveFocus to settings.hardDrives.size
-							viewModel.updateSettings { s ->
-								s.copy(hardDrives = s.hardDrives.removedAt(index))
-							}
-						},
-						fieldFocus = if (index == settings.hardDrives.lastIndex) newDriveFocus else null,
-						context = context,
-						importGuard = importGuard,
-						importInProgress = importInProgress,
-						onImportResult = onImportResult
-					)
-					Spacer(modifier = Modifier.height(8.dp))
-				}
-
-				Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-					TextButton(
-						onClick = {
-							if (!MountDefaults.canAdd(MountKind.Hardfile, settings, mountSchema)) return@TextButton
-							pendingFocus = newDriveFocus to settings.hardDrives.size
-							viewModel.updateSettings { s -> MountDefaults.added(s, MountKind.Hardfile, "", mountSchema) }
-						},
-						enabled = MountDefaults.canAdd(MountKind.Hardfile, settings, mountSchema),
-						modifier = Modifier.fillMaxWidth().focusRequester(addDriveFocus).dpadFocusIndicator()
-					) {
-						Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-						Spacer(modifier = Modifier.width(4.dp))
-						Text(stringResource(R.string.settings_storage_add_hard_drive))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = {
-							pendingFolderMount = MountKind.Directory
-							mountFolderPicker.browseFolders()
-						},
-						enabled = MountDefaults.canAdd(MountKind.Directory, settings, mountSchema),
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_add_directory))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = archivePicker::pickFiles,
-						enabled = MountDefaults.canAdd(MountKind.Directory, settings, mountSchema) && !importInProgress,
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_add_archive))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = {
-							if (!MountDefaults.canAdd(MountKind.Cd, settings, mountSchema)) return@TextButton
-							pendingFocus = newDriveFocus to settings.hardDrives.size
-							viewModel.updateSettings { current -> MountDefaults.added(current, MountKind.Cd, "", mountSchema) }
-						},
-						enabled = MountDefaults.canAdd(MountKind.Cd, settings, mountSchema),
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_add_cd_drive))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = {
-							pendingFolderMount = MountKind.Tape
-							mountFolderPicker.browseFolders()
-						},
-						enabled = MountDefaults.canAdd(MountKind.Tape, settings, mountSchema),
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_add_tape_drive))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = tapeImagePicker::pickFiles,
-						enabled = MountDefaults.canAdd(MountKind.Tape, settings, mountSchema) && !importInProgress,
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_add_tape_image))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-					TextButton(
-						onClick = { creatingHardfile = true },
-						enabled = MountDefaults.canAdd(MountKind.Hardfile, settings, mountSchema),
-						modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-					) {
-						Text(stringResource(R.string.settings_storage_create_hardfile))
-						Spacer(modifier = Modifier.weight(1f))
-					}
-				}
-			}
-		}
-
-		DiskSwapperSection(viewModel, onImportResult)
+		DiskSwapperSection(viewModel, settingsSearchAnchor(searchLink == SettingsSearchLink.DiskSwapper, onSearchLinkHandled))
 
 		SettingsGroups.placementOf(SettingsPage.Storage, "filesystem")?.let { SchemaGroupSection(it, viewModel) }
 	}
 }
 
-/**
- * The disk swapper: the twenty entries a configuration keeps (diskimage0
- * to diskimage19), as the Apple editor's growing list — the filled ones
- * and one empty one to fill next, never fewer while it shows (clearing an
- * entry to retype it must not take its row away mid-edit). The entries
- * reach the in-game menu's swapper during emulation.
- */
 @Composable
-internal fun DiskSwapperSection(
-	viewModel: SettingsViewModel,
-	onImportResult: (FileManager.ImportResult) -> Unit
+private fun StorageHeading(icon: ImageVector, title: String) {
+	Row(verticalAlignment = Alignment.CenterVertically) {
+		Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
+		Spacer(modifier = Modifier.width(8.dp))
+		Text(title, style = MaterialTheme.typography.titleMedium)
+	}
+}
+
+@Composable
+private fun OtherDriveMenu(
+	canAddDirectory: Boolean,
+	canAddCd: Boolean,
+	canAddTape: Boolean,
+	onAddSource: (MountSource) -> Unit,
+	onAddCd: () -> Unit,
+	modifier: Modifier
 ) {
-	val schema = settingsSchema() ?: return
+	var expanded by remember { mutableStateOf(false) }
+	Box(modifier = Modifier.fillMaxWidth()) {
+		TextButton(
+			onClick = { expanded = true },
+			enabled = canAddDirectory || canAddCd || canAddTape,
+			modifier = modifier.fillMaxWidth().dpadFocusIndicator()
+		) {
+			Text(stringResource(R.string.storage_editor_add_other_drive), modifier = Modifier.weight(1f))
+			Icon(Icons.Default.ExpandMore, contentDescription = null)
+		}
+		DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+			DropdownMenuItem(
+				text = { Text(stringResource(R.string.settings_storage_add_directory)) },
+				enabled = canAddDirectory,
+				modifier = Modifier.dpadMenuItemInitialFocus(canAddDirectory),
+				onClick = {
+					expanded = false
+					onAddSource(MountSource.Directory)
+				}
+			)
+			DropdownMenuItem(
+				text = { Text(stringResource(R.string.settings_storage_add_archive)) },
+				enabled = canAddDirectory,
+				onClick = {
+					expanded = false
+					onAddSource(MountSource.Archive)
+				}
+			)
+			DropdownMenuItem(
+				text = { Text(stringResource(R.string.settings_storage_add_cd_drive)) },
+				enabled = canAddCd,
+				modifier = Modifier.dpadMenuItemInitialFocus(!canAddDirectory && canAddCd),
+				onClick = {
+					expanded = false
+					onAddCd()
+				}
+			)
+			DropdownMenuItem(
+				text = { Text(stringResource(R.string.settings_storage_add_tape_drive)) },
+				enabled = canAddTape,
+				modifier = Modifier.dpadMenuItemInitialFocus(!canAddDirectory && !canAddCd && canAddTape),
+				onClick = {
+					expanded = false
+					onAddSource(MountSource.Tape)
+				}
+			)
+		}
+	}
+}
+
+/** Show the filled slots and one empty slot for the next image. */
+@Composable
+private fun DiskSwapperSection(viewModel: SettingsViewModel, firstSlotModifier: Modifier) {
+	if (settingsSchema() == null) return
 	val settings = viewModel.settings
 	val floppies by viewModel.availableFloppies.collectAsState()
-	val ids = (0 until DISK_SWAPPER_SLOTS).map { "diskimage$it" }
-	val filled = ids.indexOfLast { !(settings.optionValue(it) ?: "").isEmpty() }
-	val shown = ids.take(minOf(filled + 2, ids.count()))
+	val filled = DISK_SWAPPER_IDS.indexOfLast { !settings.optionValue(it).isNullOrEmpty() }
+	var shownOnEject by remember { mutableIntStateOf(0) }
+	val shown = minOf(maxOf(filled + 2, shownOnEject), DISK_SWAPPER_IDS.size)
 
 	OutlinedCard(modifier = Modifier.fillMaxWidth()) {
 		Column(modifier = Modifier.padding(16.dp)) {
@@ -430,14 +428,19 @@ internal fun DiskSwapperSection(
 				style = MaterialTheme.typography.titleMedium
 			)
 			Spacer(modifier = Modifier.height(8.dp))
-			shown.forEach { id ->
-				val index = id.removePrefix("diskimage").toIntOrNull() ?: return@forEach
-				FileDropdown(
+			for (index in 0 until shown) {
+				val id = DISK_SWAPPER_IDS[index]
+				MediaSlot(
 					label = stringResource(R.string.overlay_swapper_slot, index + 1),
+					kind = StorageMediaKind.Floppy,
 					files = floppies,
-					selectedPath = settings.optionValue(id) ?: "",
-					onSelect = { path -> viewModel.updateSettings { it.withOption(id, path) } },
-					onClear = { viewModel.updateSettings { it.withOption(id, "") } }
+					path = settings.optionValue(id).orEmpty(),
+					onSelect = { selection -> viewModel.updateSettings { it.withOption(id, selection.path) } },
+					onEject = {
+						shownOnEject = maxOf(shownOnEject, index + 1)
+						viewModel.updateSettings { it.withOption(id, "") }
+					},
+					modifier = if (index == 0) firstSlotModifier else Modifier
 				)
 				Spacer(modifier = Modifier.height(8.dp))
 			}
@@ -452,6 +455,7 @@ internal fun DiskSwapperSection(
 
 /** The disk swapper entries a configuration keeps (AMIBERRY_ACTIONS_SWAPPER_ENTRIES). */
 internal const val DISK_SWAPPER_SLOTS = 20
+private val DISK_SWAPPER_IDS = List(DISK_SWAPPER_SLOTS) { "diskimage$it" }
 
 /**
  * The Kickstart picker: the scanned ROMs by what they are, with the
@@ -461,7 +465,7 @@ internal const val DISK_SWAPPER_SLOTS = 20
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun KickstartRomRow(viewModel: SettingsViewModel) {
+internal fun KickstartRomRow(viewModel: SettingsViewModel, allowAros: Boolean = true) {
 	val roms by viewModel.availableRoms.collectAsState()
 	val settings = viewModel.settings
 	if (!shouldShowStorageFileDropdown(roms, settings.romFile)) {
@@ -478,7 +482,7 @@ internal fun KickstartRomRow(viewModel: SettingsViewModel) {
 			onSelect = { path -> viewModel.updateSettings { s -> s.withKickstartRom(path) } },
 			onClear = { viewModel.updateSettings { s -> s.copy(romFile = "") } },
 			emptyLabel = stringResource(R.string.settings_storage_rom_automatic),
-			extraPaths = if (ModelRomAvailability.hasBuiltInAros(roms)) {
+			extraPaths = if (allowAros && ModelRomAvailability.hasBuiltInAros(roms)) {
 				listOf(ModelRomAvailability.arosRomFile)
 			} else {
 				emptyList()
@@ -499,7 +503,9 @@ internal fun shouldShowStorageFileDropdown(files: List<AmigaFile>, selectedPath:
  * once as [ModelRomAvailability.arosRomFile] instead.
  */
 internal fun kickstartRomFiles(roms: List<AmigaFile>): List<AmigaFile> =
-	roms.filter { ModelRomAvailability.romIdentity(it) !is RomIdentity.BuiltInAros }
+	roms.filter { rom ->
+		!FileCategory.isRomKeyFileName(rom.name) && ModelRomAvailability.romIdentity(rom) !is RomIdentity.BuiltInAros
+	}
 
 /**
  * [path] as the Kickstart. AROS brings its own extension ROM, so picking it
@@ -543,8 +549,7 @@ internal fun FileDropdown(
 	extraPaths: List<String> = emptyList(),
 	help: String? = null,
 	fileLabel: @Composable (AmigaFile) -> String = { it.name },
-	pathLabel: @Composable (String) -> String = { LauncherChoices.fileName(it) },
-	fieldModifier: Modifier = Modifier
+	pathLabel: @Composable (String) -> String = { LauncherChoices.fileName(it) }
 ) {
 	var expanded by remember { mutableStateOf(false) }
 	val selectedName = if (selectedPath.isEmpty()) emptyLabel else pathLabel(selectedPath)
@@ -566,7 +571,6 @@ internal fun FileDropdown(
 					label = { Text(label) },
 					trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
 					modifier = Modifier
-						.then(fieldModifier)
 						.dpadFieldFocusIndicator()
 						.dpadArrowsMoveFocus()
 						.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
@@ -628,19 +632,12 @@ internal fun FloppyDriveRow(
 	driveType: Int,
 	onSelect: (String) -> Unit,
 	onClear: () -> Unit,
-	onTypeChange: (Int) -> Unit,
-	context: android.content.Context,
-	importGuard: ImportInFlightGuard,
-	importInProgress: Boolean,
-	onImportResult: (FileManager.ImportResult) -> Unit
+	onTypeChange: (Int) -> Unit
 ) {
-	val scope = rememberCoroutineScope()
-
 	Column(modifier = Modifier.fillMaxWidth()) {
 		Text(label, style = MaterialTheme.typography.labelMedium)
 		Spacer(modifier = Modifier.height(4.dp))
 
-		// Every drive type the emulator has, by the layer's labels.
 		SchemaChoiceRow(
 			id = "floppy${index}type",
 			value = driveType.toString(),
@@ -649,57 +646,36 @@ internal fun FloppyDriveRow(
 
 		if (driveType >= 0) {
 			Spacer(modifier = Modifier.height(8.dp))
-
-			FileDropdown(
+			MediaSlot(
 				label = stringResource(R.string.settings_storage_disk_label),
+				kind = StorageMediaKind.Floppy,
 				files = files,
-				selectedPath = selectedPath,
-				onSelect = onSelect,
-				onClear = onClear
+				path = selectedPath,
+				onSelect = { onSelect(it.path) },
+				onEject = onClear
 			)
-
-			val importPicker = rememberImportPicker(
-				mimeTypes = FilePickerFilters.mimeTypesFor(FileCategory.FLOPPIES),
-				extensions = FileCategory.FLOPPIES.extensions
-			) { uris ->
-				uris.first().let {
-					scope.launchImportGuarded(importGuard) {
-						val result = withContext(Dispatchers.IO) {
-							FileManager.importFileWithResult(context, it, FileCategory.FLOPPIES).also { importResult ->
-								if (importResult is FileManager.ImportResult.Imported) {
-									FileRepository.getInstance(context).rescanCategory(FileCategory.FLOPPIES)
-								}
-							}
-						}
-						if (result is FileManager.ImportResult.Imported) onSelect(result.path)
-						onImportResult(result)
-					}
-				}
-			}
-			TextButton(
-				onClick = importPicker::pickFiles,
-				enabled = !importInProgress,
-				// Full width so D-pad Up/Down reach it: the focus search weighs the distance
-				// between centres, and a short left-aligned button between two full-width
-				// fields lost to the next field. The trailing spacer keeps the text left-aligned.
-				modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-			) {
-				if (importInProgress) {
-					CircularProgressIndicator(
-						modifier = Modifier.size(16.dp),
-						strokeWidth = 2.dp
-					)
-					Spacer(modifier = Modifier.width(4.dp))
-				}
-				Text(
-					stringResource(
-						if (importInProgress) R.string.action_importing else R.string.settings_storage_import_disk_image
-					)
-				)
-				Spacer(modifier = Modifier.weight(1f))
-			}
 		}
 	}
+}
+
+@Composable
+internal fun CdImageSlot(viewModel: SettingsViewModel, label: String = stringResource(R.string.storage_editor_cd_disc)) {
+	val cds by viewModel.availableCds.collectAsState()
+	MediaSlot(
+		label = label,
+		kind = StorageMediaKind.Cd,
+		files = cds,
+		path = cdImageFilePath(viewModel.settings.cdImage),
+		onSelect = { selection -> viewModel.updateSettings { it.copy(cdImage = selection.path) } },
+		onEject = { viewModel.updateSettings { it.copy(cdImage = EMPTY_CD_DRIVE) } }
+	)
+}
+
+private enum class MountSource(val kind: MountKind, val mediaKind: StorageMediaKind) {
+	Hardfile(MountKind.Hardfile, StorageMediaKind.Hardfile),
+	Directory(MountKind.Directory, StorageMediaKind.Directory),
+	Archive(MountKind.Directory, StorageMediaKind.Archive),
+	Tape(MountKind.Tape, StorageMediaKind.Tape)
 }
 
 private fun List<MountEntry>.updatedAt(index: Int, transform: (MountEntry) -> MountEntry): List<MountEntry> =
@@ -708,7 +684,11 @@ private fun List<MountEntry>.updatedAt(index: Int, transform: (MountEntry) -> Mo
 private fun List<MountEntry>.removedAt(index: Int): List<MountEntry> =
 	filterIndexed { i, _ -> i != index }
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal fun MountEntry.withMedia(selection: MediaSelection): MountEntry {
+	val changed = MountDefaults.withPath(this, selection.path, selection.hardfileGeometry)
+	return if (selection.readOnly && !changed.readOnly) changed.copy(readOnly = true) else changed
+}
+
 @Composable
 private fun MountRow(
 	settings: EmulatorSettings,
@@ -716,160 +696,156 @@ private fun MountRow(
 	index: Int,
 	drive: MountEntry,
 	files: List<AmigaFile>,
-	onPathChange: (String) -> Unit,
-	onReadOnlyChange: (Boolean) -> Unit,
-	onBootPriorityChange: (Int) -> Unit,
-	onMountChange: (MountEntry) -> Unit,
+	expanded: Boolean,
+	onToggle: () -> Unit,
+	onEdit: ((MountEntry) -> MountEntry) -> Unit,
 	onRemove: () -> Unit,
-	fieldFocus: FocusRequester?,
-	context: android.content.Context,
-	importGuard: ImportInFlightGuard,
-	importInProgress: Boolean,
-	onImportResult: (FileManager.ImportResult) -> Unit
+	modifier: Modifier = Modifier
 ) {
-	val scope = rememberCoroutineScope()
-	val deleteFocus = remember { FocusRequester() }
-
+	val mediaKind = when (drive.kind) {
+		MountKind.Hardfile -> StorageMediaKind.Hardfile
+		MountKind.Directory -> StorageMediaKind.DirectoryOrArchive
+		MountKind.Tape -> StorageMediaKind.Tape
+		MountKind.Cd -> null
+	}
+	val expandedState = stringResource(if (expanded) R.string.storage_editor_expanded else R.string.storage_editor_collapsed)
 	Column(modifier = Modifier.fillMaxWidth()) {
 		Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-			Text(
-				"${stringResource(R.string.settings_storage_hard_drive_label, index)} — ${mountKindLabel(drive.kind)}",
-				style = MaterialTheme.typography.labelMedium,
-				modifier = Modifier.weight(1f)
-			)
-			IconButton(
-				onClick = onRemove,
-				modifier = Modifier.focusRequester(deleteFocus).dpadFocusIndicator()
+			TextButton(
+				onClick = onToggle,
+				modifier = modifier.weight(1f).semantics { stateDescription = expandedState }.dpadFocusIndicator()
 			) {
+				Text(
+					"${stringResource(R.string.settings_storage_hard_drive_label, index)} — ${mountKindLabel(drive.kind)}",
+					modifier = Modifier.weight(1f)
+				)
+				Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+			}
+			IconButton(onClick = onRemove, modifier = Modifier.dpadFocusIndicator()) {
 				Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.settings_storage_remove_hard_drive))
 			}
 		}
 
-		when (drive.kind) {
-			MountKind.Hardfile -> {
-				FileDropdown(
-					label = stringResource(R.string.settings_storage_hardfile_label),
-					files = files,
-					selectedPath = drive.path,
-					onSelect = onPathChange,
-					onClear = { onPathChange("") },
-					fieldModifier = Modifier
-						.focusProperties { up = deleteFocus }
-						.then(if (fieldFocus != null) Modifier.focusRequester(fieldFocus) else Modifier)
-				)
-				val importPicker = rememberImportPicker(
-					mimeTypes = FilePickerFilters.mimeTypesFor(FileCategory.HARD_DRIVES),
-					extensions = FileCategory.HARD_DRIVES.extensions
-				) { uris ->
-					uris.firstOrNull()?.let {
-						scope.launchImportGuarded(importGuard) {
-							val result = withContext(Dispatchers.IO) {
-								FileManager.importFileWithResult(context, it, FileCategory.HARD_DRIVES).also { importResult ->
-									if (importResult is FileManager.ImportResult.Imported) FileRepository.getInstance(context).rescanCategory(FileCategory.HARD_DRIVES)
-								}
-							}
-							if (result is FileManager.ImportResult.Imported) onPathChange(result.path)
-							onImportResult(result)
-						}
-					}
-				}
-				TextButton(
-					onClick = importPicker::pickFiles,
-					enabled = !importInProgress,
-					modifier = Modifier.fillMaxWidth().dpadFocusIndicator()
-				) {
-					if (importInProgress) {
-						CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-						Spacer(modifier = Modifier.width(4.dp))
-					}
-					Text(stringResource(if (importInProgress) R.string.action_importing else R.string.settings_storage_import_hardfile))
-					Spacer(modifier = Modifier.weight(1f))
-				}
-			}
-			MountKind.Directory, MountKind.Tape -> MountTextField(
-				stringResource(R.string.settings_storage_path),
-				drive.path,
-				modifier = if (fieldFocus != null) Modifier.focusRequester(fieldFocus) else Modifier,
-				onValueChange = onPathChange
+		if (mediaKind != null) {
+			MediaSlot(
+				label = stringResource(
+					if (drive.kind == MountKind.Hardfile) R.string.settings_storage_hardfile_label else R.string.settings_storage_path
+				),
+				kind = mediaKind,
+				files = files,
+				path = drive.path,
+				onSelect = { selection -> onEdit { it.withMedia(selection) } },
+				onEject = { onEdit { it.copy(path = "") } }
 			)
-			MountKind.Cd -> Unit
 		}
 
-		if (drive.kind == MountKind.Directory || drive.kind == MountKind.Hardfile) {
-			// The core refuses a device name in use (add_filesys_config), so
-			// the second drive would vanish when the machine starts.
-			val usedNames = settings.hardDrives.filterIndexed { i, other ->
-				i != index && (other.kind == MountKind.Directory || other.kind == MountKind.Hardfile)
-			}.map { it.device.lowercase() }.filter { it.isNotEmpty() }.toSet()
-			val inUse = stringResource(R.string.settings_storage_device_in_use)
-			MountTextField(stringResource(R.string.settings_storage_device_name), drive.device,
-				allowed = { MountNames.allowed(it, device = true) },
-				refusal = { name -> if (name.lowercase() in usedNames) inUse else null }) {
-				onMountChange(drive.copy(device = it))
+		if (expanded) {
+			Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+				MountSettings(settings, schema, index, drive, onEdit)
 			}
 		}
-		if (drive.kind == MountKind.Directory) {
-			MountTextField(stringResource(R.string.settings_storage_volume_label), drive.volume,
-				allowed = { MountNames.allowed(it, device = false) }) {
-				onMountChange(drive.copy(volume = it))
-			}
-		}
-		if (drive.kind != MountKind.Directory) {
-			MountControllerControls(
-				schema = schema,
-				settings = settings,
-				kind = drive.kind,
-				controller = drive.controller,
-				// A CD drive has no path field: its controller takes the
-				// focus a newly added drive gets.
-				focus = if (drive.kind == MountKind.Cd) fieldFocus else null,
-				onControllerChange = { onMountChange(drive.copy(controller = it)) }
-			)
-		}
-		if (drive.kind == MountKind.Hardfile) {
-			Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-				MountTextField(stringResource(R.string.settings_storage_sectors), drive.sectors.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
-					it.toIntOrNull()?.let { value -> onMountChange(drive.copy(sectors = value)) }
-				}
-				MountTextField(stringResource(R.string.settings_storage_surfaces), drive.surfaces.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
-					it.toIntOrNull()?.let { value -> onMountChange(drive.copy(surfaces = value)) }
-				}
-			}
-			Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-				MountTextField(stringResource(R.string.settings_storage_reserved), drive.reserved.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
-					it.toIntOrNull()?.let { value -> onMountChange(drive.copy(reserved = value)) }
-				}
-				MountTextField(stringResource(R.string.settings_storage_block_size), drive.blockSize.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
-					it.toIntOrNull()?.let { value -> onMountChange(drive.copy(blockSize = value)) }
-				}
-			}
-			Text(stringResource(R.string.settings_storage_rdb_geometry), style = MaterialTheme.typography.bodySmall)
-		}
+	}
+}
 
-		if (drive.kind == MountKind.Directory || drive.kind == MountKind.Hardfile) {
-			SettingSwitchRow(
-				label = stringResource(R.string.settings_storage_hard_drive_read_only),
-				checked = drive.readOnly,
-				onCheckedChange = onReadOnlyChange
-			)
-			val bootable = drive.bootPriority > MountEntry.BOOTPRI_NOAUTOBOOT
-			SettingSwitchRow(
-				label = stringResource(R.string.settings_storage_bootable),
-				checked = bootable,
-				onCheckedChange = { enabled ->
-					onBootPriorityChange(if (enabled) 0 else MountEntry.BOOTPRI_NOAUTOBOOT)
+@Composable
+private fun MountSettings(
+	settings: EmulatorSettings,
+	schema: SettingsSchema?,
+	index: Int,
+	drive: MountEntry,
+	onEdit: ((MountEntry) -> MountEntry) -> Unit
+) {
+	if (drive.kind == MountKind.Directory || drive.kind == MountKind.Hardfile) {
+		// The core refuses a device name in use (add_filesys_config).
+		val inUse = stringResource(R.string.settings_storage_device_in_use)
+		MountTextField(
+			label = stringResource(R.string.settings_storage_device_name),
+			value = drive.device,
+			allowed = { MountNames.allowed(it, device = true) },
+			refusal = { name ->
+				inUse.takeIf {
+					name.isNotEmpty() && settings.hardDrives.withIndex().any { (i, other) ->
+						i != index && (other.kind == MountKind.Directory || other.kind == MountKind.Hardfile) &&
+							name.equals(other.device, ignoreCase = true)
+					}
 				}
-			)
-			MountTextField(
-				label = stringResource(R.string.settings_storage_boot_priority),
-				value = drive.bootPriority.toString(),
-				keyboardType = KeyboardType.Number,
-				enabled = bootable,
-				onValueChange = { input ->
-					input.toIntOrNull()?.takeIf { it in MountEntry.BOOTPRI_NOAUTOMOUNT..127 }?.let(onBootPriorityChange)
-				}
-			)
+			}
+		) { device -> onEdit { it.copy(device = device) } }
+	}
+	if (drive.kind == MountKind.Directory) {
+		MountTextField(
+			label = stringResource(R.string.settings_storage_volume_label),
+			value = drive.volume,
+			allowed = { MountNames.allowed(it, device = false) }
+		) { volume -> onEdit { it.copy(volume = volume) } }
+	}
+	if (drive.kind != MountKind.Directory) {
+		MountControllerControls(
+			schema = schema,
+			settings = settings,
+			kind = drive.kind,
+			controller = drive.controller,
+			onControllerChange = { controller -> onEdit { it.copy(controller = controller) } }
+		)
+	}
+	if (drive.kind == MountKind.Hardfile) {
+		Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+			MountTextField(stringResource(R.string.settings_storage_sectors), drive.sectors.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
+				it.toIntOrNull()?.let { value -> onEdit { it.copy(sectors = value) } }
+			}
+			MountTextField(stringResource(R.string.settings_storage_surfaces), drive.surfaces.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
+				it.toIntOrNull()?.let { value -> onEdit { it.copy(surfaces = value) } }
+			}
 		}
+		Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+			MountTextField(stringResource(R.string.settings_storage_reserved), drive.reserved.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
+				it.toIntOrNull()?.let { value -> onEdit { it.copy(reserved = value) } }
+			}
+			MountTextField(stringResource(R.string.settings_storage_block_size), drive.blockSize.toString(), KeyboardType.Number, Modifier.weight(1f), allowed = Char::isDigit) {
+				it.toIntOrNull()?.let { value -> onEdit { it.copy(blockSize = value) } }
+			}
+		}
+		Text(stringResource(R.string.settings_storage_rdb_geometry), style = MaterialTheme.typography.bodySmall)
+	}
+
+	if (drive.kind == MountKind.Directory || drive.kind == MountKind.Hardfile) {
+		val context = LocalContext.current
+		val writable by key(drive.path, drive.kind) {
+			produceState<Boolean?>(null, context) {
+				value = withContext(Dispatchers.IO) {
+					drive.path.isNotEmpty() &&
+						(drive.kind != MountKind.Directory || File(drive.path).isDirectory) &&
+						SharedMedia.canWrite(context, drive.path)
+				}
+			}
+		}
+		val sourceReadOnly = writable == false && drive.path.isNotEmpty()
+		SettingSwitchRow(
+			label = stringResource(R.string.settings_storage_hard_drive_read_only),
+			checked = drive.readOnly || sourceReadOnly,
+			enabled = writable == true,
+			reason = if (sourceReadOnly) stringResource(R.string.storage_editor_source_read_only) else null,
+			onCheckedChange = { readOnly -> onEdit { it.copy(readOnly = readOnly) } }
+		)
+		val bootable = drive.bootPriority > MountEntry.BOOTPRI_NOAUTOBOOT
+		SettingSwitchRow(
+			label = stringResource(R.string.settings_storage_bootable),
+			checked = bootable,
+			onCheckedChange = { enabled ->
+				onEdit { it.copy(bootPriority = if (enabled) 0 else MountEntry.BOOTPRI_NOAUTOBOOT) }
+			}
+		)
+		MountTextField(
+			label = stringResource(R.string.settings_storage_boot_priority),
+			value = drive.bootPriority.toString(),
+			keyboardType = KeyboardType.Number,
+			enabled = bootable,
+			onValueChange = { input ->
+				input.toIntOrNull()?.takeIf { it in MountEntry.BOOTPRI_NOAUTOMOUNT..127 }?.let { priority ->
+					onEdit { it.copy(bootPriority = priority) }
+				}
+			}
+		)
 	}
 }
 
@@ -888,7 +864,6 @@ private fun MountControllerControls(
 	settings: EmulatorSettings,
 	kind: MountKind,
 	controller: String,
-	focus: FocusRequester? = null,
 	onControllerChange: (String) -> Unit
 ) {
 	val controllers = schema?.mountControllersFor(kind, settings, controller).orEmpty()
@@ -900,7 +875,6 @@ private fun MountControllerControls(
 	}
 	MountChoiceDropdown(
 		label = stringResource(R.string.settings_storage_controller),
-		focus = focus,
 		selected = selected?.label ?: controller,
 		choices = controllerChoices,
 		onSelect = { id ->
@@ -931,7 +905,6 @@ private fun MountChoiceDropdown(
 	label: String,
 	selected: String,
 	choices: List<Pair<String, String>>,
-	focus: FocusRequester? = null,
 	onSelect: (String) -> Unit
 ) {
 	var expanded by remember { mutableStateOf(false) }
@@ -943,7 +916,6 @@ private fun MountChoiceDropdown(
 			label = { Text(label) },
 			trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
 			modifier = Modifier
-				.then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
 				.dpadFieldFocusIndicator()
 				.dpadArrowsMoveFocus()
 				.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
@@ -975,6 +947,7 @@ private fun controllerValue(template: String, unit: Int): String = template.repl
 @Composable
 private fun HardfileCreateDialog(
 	error: Int?,
+	busy: Boolean,
 	onDismiss: () -> Unit,
 	onCreate: (String, Int, Boolean) -> Unit
 ) {
@@ -983,44 +956,48 @@ private fun HardfileCreateDialog(
 	var dynamic by remember { mutableStateOf(false) }
 	val size = sizeText.toIntOrNull()?.takeIf { it >= 1 }
 	AlertDialog(
-		onDismissRequest = onDismiss,
+		onDismissRequest = { if (!busy) onDismiss() },
 		title = { Text(stringResource(R.string.settings_storage_create_hardfile)) },
 		text = {
 			Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-				OutlinedTextField(
+				MountTextField(
+					label = stringResource(R.string.storage_editor_hardfile_name),
 					value = name,
-					onValueChange = { name = it },
-					label = { Text(stringResource(R.string.settings_storage_hardfile_label)) },
-					singleLine = true,
-					modifier = Modifier.fillMaxWidth().dpadVerticalMovesFocus()
+					enabled = !busy,
+					allowed = { it !in "/\\:,\";\r\n" },
+					onValueChange = { name = it }
 				)
-				OutlinedTextField(
+				MountTextField(
+					label = stringResource(R.string.settings_storage_hardfile_size_mb),
 					value = sizeText,
-					onValueChange = { sizeText = it },
-					label = { Text(stringResource(R.string.settings_storage_hardfile_size_mb)) },
-					singleLine = true,
-					keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-					modifier = Modifier.fillMaxWidth().dpadVerticalMovesFocus()
+					keyboardType = KeyboardType.Number,
+					enabled = !busy,
+					allowed = Char::isDigit,
+					onValueChange = { sizeText = it }
 				)
 				if (sizeText.isNotBlank() && size == null) {
 					Text(stringResource(R.string.settings_storage_size_minimum), color = MaterialTheme.colorScheme.error)
 				}
 				error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-				Row(verticalAlignment = Alignment.CenterVertically) {
-					Text(stringResource(R.string.settings_storage_dynamic_vhd), modifier = Modifier.weight(1f))
-					Switch(checked = dynamic, onCheckedChange = { dynamic = it })
-				}
+				SettingSwitchRow(
+					label = stringResource(R.string.settings_storage_dynamic_vhd),
+					checked = dynamic,
+					enabled = !busy,
+					onCheckedChange = { dynamic = it }
+				)
 			}
 		},
 		confirmButton = {
 			TextButton(
-				onClick = { onCreate(name, size!!, dynamic) },
-				enabled = name.isNotBlank() && size != null,
+				onClick = { if (size != null) onCreate(name.trim(), size, dynamic) },
+				enabled = !busy && name.isNotBlank() && size != null,
 				modifier = Modifier.dpadFocusIndicator()
-			) { Text(stringResource(R.string.action_create)) }
+			) {
+				Text(stringResource(if (busy) R.string.storage_editor_creating_hardfile else R.string.action_create))
+			}
 		},
 		dismissButton = {
-			TextButton(onClick = onDismiss, modifier = Modifier.dpadFocusIndicator()) {
+			TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.dpadFocusIndicator()) {
 				Text(stringResource(R.string.action_cancel))
 			}
 		}

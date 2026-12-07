@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,7 +31,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
-import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.Gamepad
 import androidx.compose.material.icons.filled.History
@@ -84,7 +82,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.blitterstudio.amiberry.R
+import com.blitterstudio.amiberry.data.StorageMediaKind
 import com.blitterstudio.amiberry.data.model.SettingsSchema
+import com.blitterstudio.amiberry.ui.components.MediaChooser
 import com.blitterstudio.amiberry.ui.components.settings.SchemaChoiceRow
 import com.blitterstudio.amiberry.ui.components.settings.SchemaLevelRow
 import com.blitterstudio.amiberry.ui.components.settings.SchemaNumberRow
@@ -134,7 +134,9 @@ fun OverlayScreen(viewModel: OverlayViewModel) {
 					LaunchedEffect(viewModel.menu, viewModel.openings) {
 						// Once the page has laid out, so its items' requesters are attached.
 						withFrameNanos { }
-						if (inputMode.inputMode != InputMode.Touch) focus.request(viewModel.menu.focus)
+						if (viewModel.menu.page !is OverlayPage.Picker && inputMode.inputMode != InputMode.Touch) {
+							focus.request(viewModel.menu.focus)
+						}
 					}
 				}
 				// Over the page's foot, so the page never moves under a finger or the focus.
@@ -246,7 +248,10 @@ private fun PageContent(viewModel: OverlayViewModel, focus: FocusTargets) {
 	when (val page = viewModel.menu.page) {
 		OverlayPage.Home -> ScrollingPage { HomePage(viewModel, focus) }
 		OverlayPage.Media -> ScrollingPage { MediaPage(viewModel, focus) }
-		is OverlayPage.Picker -> PickerPage(viewModel, page.target, focus)
+		is OverlayPage.Picker -> {
+			ScrollingPage { MediaPage(viewModel, focus) }
+			PickerPage(viewModel, page)
+		}
 		OverlayPage.States -> ScrollingPage { StatesPage(viewModel, focus) }
 		OverlayPage.Controls -> ScrollingPage { ControlsPage(viewModel, focus) }
 		OverlayPage.Settings -> ScrollingPage { SettingsPage(viewModel, focus) }
@@ -496,58 +501,15 @@ private fun DriveRow(
 }
 
 @Composable
-private fun PickerPage(viewModel: OverlayViewModel, target: MediaTarget, focus: FocusTargets) {
-	val files by (if (target == MediaTarget.Cd) viewModel.cdImages else viewModel.floppies).collectAsState()
-	val scanning by viewModel.scanning.collectAsState()
-	// The emulator process starts with no scan: the list fills after the page
-	// opened, when its default focus found nothing to focus.
-	val inputMode = LocalInputModeManager.current
-	val hasFiles = files.isNotEmpty()
-	LaunchedEffect(hasFiles) {
-		if (!hasFiles || inputMode.inputMode == InputMode.Touch) return@LaunchedEffect
-		withFrameNanos { }
-		focus.request(null)
-	}
-	if (files.isEmpty()) {
-		Text(
-			text = stringResource(
-				when {
-					scanning -> R.string.overlay_picker_scanning
-					target == MediaTarget.Cd -> R.string.overlay_picker_empty_cd
-					else -> R.string.overlay_picker_empty_floppy
-				}
-			),
-			style = MaterialTheme.typography.bodyMedium,
-			modifier = Modifier.padding(24.dp)
-		)
-		return
-	}
-	LazyColumn(
-		modifier = Modifier
-			.fillMaxWidth()
-			.heightIn(max = 480.dp)
-			.padding(horizontal = 16.dp, vertical = 8.dp)
-	) {
-		itemsIndexed(files, key = { _, file -> file.path }) { index, file ->
-			Row(
-				verticalAlignment = Alignment.CenterVertically,
-				modifier = Modifier
-					.fillMaxWidth()
-					.heightIn(min = 52.dp)
-					// Only the first file: the page's default focus, always composed.
-					.then(if (index == 0) Modifier.focusRequester(focus.requester("file_first")) else Modifier)
-					.dpadFocusIndicator()
-					.clickable { viewModel.insert(target, file.path) }
-					.padding(horizontal = 12.dp, vertical = 8.dp)
-			) {
-				Icon(if (target == MediaTarget.Cd) Icons.Filled.Album else Icons.Filled.Save, contentDescription = null)
-				Spacer(modifier = Modifier.width(16.dp))
-				Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-				Spacer(modifier = Modifier.width(8.dp))
-				Text(file.sizeDisplay, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-			}
-		}
-	}
+private fun PickerPage(viewModel: OverlayViewModel, picker: OverlayPage.Picker) {
+	val cd = picker.target == MediaTarget.Cd
+	val files by (if (cd) viewModel.cdImages else viewModel.floppies).collectAsState()
+	MediaChooser(
+		kind = if (cd) StorageMediaKind.Cd else StorageMediaKind.Floppy,
+		files = files,
+		onDismiss = viewModel::back,
+		onSelect = { viewModel.insert(picker, it.path) }
+	)
 }
 
 @Composable

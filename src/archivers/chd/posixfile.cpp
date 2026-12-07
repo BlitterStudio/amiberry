@@ -46,6 +46,9 @@
 #include "posixfile.h"
 #include "osdcore.h"
 #include "unicode.h"
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+#include "android_shared_media.h"
+#endif
 
 #include <cassert>
 #include <cerrno>
@@ -253,22 +256,33 @@ std::error_condition osd_file::open(std::string const& path, std::uint32_t openf
 	access |= O_BINARY;
 #endif
 
-	// convert the path into something compatible
-	dst = path;
-#if defined(_WIN32)
-	for (auto it = dst.begin(); it != dst.end(); ++it)
-		*it = (INVPATHSEPCH == *it) ? PATHSEPCH : *it;
-#endif
-	try { osd_subst_env(dst, dst); }
-	catch (...) { return std::errc::not_enough_memory; }
-
-	// attempt to open the file
 	int fd = -1;
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__HAIKU__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__bsdi__) || defined(__DragonFly__) || defined(__HAIKU__) || defined(_WIN32) || defined(SDLMAME_NO64BITIO) || defined(__ANDROID__)
-	fd = ::open(dst.c_str(), access, 0666);
-#else
-	fd = ::open64(dst.c_str(), access, 0666);
+#if defined(__ANDROID__) && !defined(LIBRETRO)
+	if (android_shared_media::is_path(path.c_str()))
+	{
+		fd = android_shared_media::open(path.c_str(), access);
+		if (fd < 0)
+			return std::error_condition(errno, std::generic_category());
+	}
+	else
 #endif
+	{
+		// convert the path into something compatible
+		dst = path;
+#if defined(_WIN32)
+		for (auto it = dst.begin(); it != dst.end(); ++it)
+			*it = (INVPATHSEPCH == *it) ? PATHSEPCH : *it;
+#endif
+		try { osd_subst_env(dst, dst); }
+		catch (...) { return std::errc::not_enough_memory; }
+
+		// attempt to open the file
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__HAIKU__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__bsdi__) || defined(__DragonFly__) || defined(__HAIKU__) || defined(_WIN32) || defined(SDLMAME_NO64BITIO) || defined(__ANDROID__)
+		fd = ::open(dst.c_str(), access, 0666);
+#else
+		fd = ::open64(dst.c_str(), access, 0666);
+#endif
+	}
 
 	if (fd < 0)
 	{

@@ -94,6 +94,9 @@ void listen_local(int port)
 bool gdb_server_connected() { return session != nullptr; }
 bool gdb_server_halted() { return session && session->stopped(); }
 bool gdb_server_listening() { return listener != invalid_socket; }
+// True when the server is on and its listener could not be opened, so the
+// poll will not retry until the port changes or the server is turned off.
+bool gdb_server_listen_failed() { return configured_port > 0 && listener == invalid_socket; }
 
 void gdb_server_close()
 {

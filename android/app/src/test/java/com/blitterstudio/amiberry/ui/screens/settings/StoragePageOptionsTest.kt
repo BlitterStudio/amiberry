@@ -1,9 +1,13 @@
 package com.blitterstudio.amiberry.ui.screens.settings
 
+import com.blitterstudio.amiberry.data.MediaSelection
 import com.blitterstudio.amiberry.data.model.AmigaFile
 import com.blitterstudio.amiberry.data.model.EmulatorSettings
 import com.blitterstudio.amiberry.data.model.FileCategory
 import com.blitterstudio.amiberry.data.model.ModelRomAvailability
+import com.blitterstudio.amiberry.data.model.MountDefaults
+import com.blitterstudio.amiberry.data.model.MountEntry
+import com.blitterstudio.amiberry.data.model.MountKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,8 +27,8 @@ class StoragePageOptionsTest {
 	private fun romFile(name: String) = rom.copy(path = "/roms/$name", name = name)
 
 	@Test
-	fun `the Kickstart list leaves out the AROS files, which do not boot as a Kickstart`() {
-		val roms = listOf(rom, romFile("aros-rom.bin"), romFile("AROS-EXT.BIN"))
+	fun `the Kickstart list offers unknown images but not the AROS files or ROM key`() {
+		val roms = listOf(rom, romFile("aros-rom.bin"), romFile("AROS-EXT.BIN"), romFile("ROM.KEY"))
 
 		assertEquals(listOf(rom), kickstartRomFiles(roms))
 	}
@@ -67,5 +71,50 @@ class StoragePageOptionsTest {
 
 		// Writing one drive leaves the others alone.
 		assertEquals("df0.adf", settings.withDrivePath(3, "x.adf").drivePath(0))
+	}
+
+	@Test
+	fun `the CD editor shows a disc only when the drive value names an image`() {
+		for (empty in listOf("", "empty", "empty,delay", ".", "autodetect", ",image")) {
+			assertEquals("", cdImageFilePath(empty))
+		}
+		assertEquals("/library/My, disc.iso", cdImageFilePath("/library/My, disc.iso"))
+		assertEquals("/library/My, disc.iso", cdImageFilePath("\"/library/My, disc.iso\",delay:image"))
+		assertEquals("/library/Boot.cue", cdImageFilePath("/library/Boot.cue,image"))
+	}
+
+	@Test
+	fun `changing to a read only RDB updates geometry without replacing the mount`() {
+		val mount = MountEntry(
+			kind = MountKind.Hardfile, path = "/library/disk.hdf", device = "DH2",
+			controller = "ide1", bootPriority = 4, filesystem = "FastFileSystem", sectors = 63
+		)
+		val selection = MediaSelection(
+			path = "/amiberry-document/uri/replacement.hdf",
+			readOnly = true,
+			category = FileCategory.HARD_DRIVES,
+			hardfileGeometry = MountDefaults.Geometry(0, 0, 0, 4096)
+		)
+
+		assertEquals(
+			mount.copy(path = selection.path, readOnly = true, sectors = 0, surfaces = 0, reserved = 0, blockSize = 4096),
+			mount.withMedia(selection)
+		)
+	}
+
+	@Test
+	fun `changing to a non RDB hardfile keeps custom geometry and read only settings`() {
+		val mount = MountEntry(
+			kind = MountKind.Hardfile, path = "/library/disk.hdf", readOnly = true,
+			sectors = 63, surfaces = 4, reserved = 4, blockSize = 1024
+		)
+		val selection = MediaSelection(
+			path = "/amiberry-document/uri/plain.hdf",
+			readOnly = false,
+			category = FileCategory.HARD_DRIVES,
+			hardfileGeometry = MountDefaults.Geometry(32, 1, 2, 512)
+		)
+
+		assertEquals(mount.copy(path = selection.path), mount.withMedia(selection))
 	}
 }
