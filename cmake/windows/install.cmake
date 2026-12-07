@@ -99,13 +99,18 @@ endif()
 # directly for both layouts.
 cmake_policy(SET CMP0087 NEW)
 
+if(IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}")
+    set(_AMIBERRY_WINDOWS_INSTALL_BINDIR "${CMAKE_INSTALL_BINDIR}")
+else()
+    set(_AMIBERRY_WINDOWS_INSTALL_BINDIR
+        "\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}")
+endif()
+
 z_vcpkg_set_powershell_path()
 
 set(_AMIBERRY_VCPKG_APPLOCAL "${Z_VCPKG_TOOLCHAIN_DIR}/msbuild/applocal.ps1")
-set(_AMIBERRY_VCPKG_INSTALLED_BIN "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    set(_AMIBERRY_VCPKG_INSTALLED_BIN "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/debug/bin")
-endif()
+set(_AMIBERRY_VCPKG_INSTALLED_BIN
+    "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}$<$<CONFIG:Debug>:/debug>/bin")
 
 if(EXISTS "${_AMIBERRY_VCPKG_APPLOCAL}")
     add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
@@ -117,7 +122,7 @@ if(EXISTS "${_AMIBERRY_VCPKG_APPLOCAL}")
 endif()
 install(CODE "
     set(_applocal \"${Z_VCPKG_TOOLCHAIN_DIR}/msbuild/applocal.ps1\")
-    set(_target \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}>\")
+    set(_target \"${_AMIBERRY_WINDOWS_INSTALL_BINDIR}/$<TARGET_FILE_NAME:${PROJECT_NAME}>\")
     set(_installed_bin \"${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}$<$<CONFIG:Debug>:/debug>/bin\")
     if(EXISTS \"\${_applocal}\")
         message(STATUS \"Installing vcpkg runtime DLLs for ${PROJECT_NAME}...\")
@@ -145,7 +150,7 @@ install(CODE "
         if(EXISTS \"${_MINGW_BIN_DIR}/\${_dll}\")
             message(STATUS \"Installing llvm-mingw runtime: \${_dll}\")
             file(INSTALL \"${_MINGW_BIN_DIR}/\${_dll}\"
-                 DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}\")
+                 DESTINATION \"${_AMIBERRY_WINDOWS_INSTALL_BINDIR}\")
         endif()
     endforeach()
 ")
