@@ -99,8 +99,10 @@ import com.blitterstudio.amiberry.data.EmulatorLauncher
 import com.blitterstudio.amiberry.data.FileManager
 import com.blitterstudio.amiberry.data.FilePickerFilters
 import com.blitterstudio.amiberry.data.FileRepository
+import com.blitterstudio.amiberry.data.ImportBatchFeedback
 import com.blitterstudio.amiberry.data.ImportFeedback
 import com.blitterstudio.amiberry.data.model.FileCategory
+import com.blitterstudio.amiberry.data.model.ModelRomAvailability
 import com.blitterstudio.amiberry.data.model.SettingsAdjustmentNotice
 import com.blitterstudio.amiberry.data.model.SettingsChange
 import com.blitterstudio.amiberry.data.model.SettingsIntentPreset
@@ -148,7 +150,9 @@ fun SettingsScreen(
 	val importInProgress = importGuard.isImporting
 	var selectedPage by rememberSaveable { mutableIntStateOf(0) }
 	// On a phone, whether a page is open over the list of pages; Back returns to the list.
-	var pageOpen by rememberSaveable { mutableStateOf(false) }
+	val newEditor = rememberSaveable { viewModel.currentConfigName == null }
+	var setupOpen by rememberSaveable { mutableStateOf(newEditor) }
+	var pageOpen by rememberSaveable { mutableStateOf(newEditor) }
 	val searchState = rememberSaveableStateHolder()
 	var searchLink by remember { mutableStateOf<SettingsSearchLink?>(null) }
 	// The name the Save dialog opens with; null while it is closed.
@@ -159,7 +163,14 @@ fun SettingsScreen(
 	var showRevertDialog by remember { mutableStateOf(false) }
 	var showQuickSetups by remember { mutableStateOf(false) }
 	val availableRoms by viewModel.availableRoms.collectAsState()
-	val canStart = viewModel.settings.romFile.isNotBlank() || availableRoms.isNotEmpty()
+	val settings = viewModel.settings
+	val setupRomPath = if (!newEditor) "" else when {
+		settings.romFile.isNotBlank() && !ModelRomAvailability.isBuiltInArosRom(settings.romFile) -> settings.romFile
+		ModelRomAvailability.canBootAros(settings.baseModel) && ModelRomAvailability.hasBuiltInAros(availableRoms) ->
+			ModelRomAvailability.arosRomFile
+		else -> ""
+	}
+	val canStart = if (newEditor) setupRomPath.isNotEmpty() else settings.romFile.isNotBlank() || availableRoms.isNotEmpty()
 	val startGuard = LocalStartGuard.current
 	// Up from Start returns to the control last focused in the page; the 2D search
 	// would jump over the scrolled page to the controls above it.
@@ -171,9 +182,10 @@ fun SettingsScreen(
 	val pages = SettingsPages.all
 	val page = SettingsPages.pageFor(selectedPage)
 	fun selectPage(index: Int) {
+		setupOpen = false
 		searchLink = null
 		selectedPage = index
-		if (!wide) pageOpen = true
+		pageOpen = true
 	}
 	// The sidebar's marks (the Apple app's): an existing machine's edits,
 	// page by page. All Settings lists them all, so it is not marked.
@@ -191,25 +203,61 @@ fun SettingsScreen(
 		mimeTypes = FilePickerFilters.mimeTypesFor(FileCategory.ROMS),
 		extensions = FileCategory.ROMS.extensions,
 		acceptsFileName = FileCategory.ROMS::acceptsFileName,
+		multiple = newEditor
 	) { uris ->
-		uris.first().let {
-			scope.launchImportGuarded(importGuard) {
-				val result = withContext(Dispatchers.IO) {
-					FileManager.importFileWithResult(context, it, FileCategory.ROMS).also { importResult ->
-						if (importResult is FileManager.ImportResult.Imported) {
-							FileRepository.getInstance(context).rescanCategory(FileCategory.ROMS)
-						}
+		scope.launchImportGuarded(importGuard) {
+			val results = withContext(Dispatchers.IO) {
+				uris.map { FileManager.importFileWithResult(context, it, FileCategory.ROMS) }.also { imported ->
+					if (imported.any { it is FileManager.ImportResult.Imported }) {
+						FileRepository.getInstance(context).rescanCategory(FileCategory.ROMS)
 					}
 				}
-				if (result is FileManager.ImportResult.Imported && !result.isRomKey) {
-					viewModel.updateSettings { s -> s.copy(romFile = result.path) }
-				}
-				snackbarHostState.showSnackbar(importResultMessage(result))
 			}
+			if (newEditor) {
+				ModelRomAvailability.withInstalledKickstart(viewModel.settings, viewModel.availableRoms.value)?.let { updated ->
+					viewModel.updateSettings { updated }
+				}
+			} else {
+				val imported = results.single() as? FileManager.ImportResult.Imported
+				if (imported != null && !imported.isRomKey) {
+					viewModel.updateSettings { s -> s.copy(romFile = imported.path) }
+				}
+			}
+			val message = if (results.size == 1) {
+				importResultMessage(results.single())
+			} else {
+				val feedback = ImportBatchFeedback.messageFor(results)
+				context.getString(feedback.stringRes, *feedback.args.toTypedArray())
+			}
+			snackbarHostState.showSnackbar(message)
 		}
 	}
 
 	val validSelectedPage = SettingsPages.validSelectedIndex(selectedPage)
+	val categoryOffset = if (newEditor) 1 else 0
+	val entries = buildList {
+		if (newEditor) add(SidePaneEntry(label = stringResource(R.string.settings_setup_title)))
+		pages.forEach { entry ->
+			add(SidePaneEntry(
+				label = stringResource(entry.titleRes),
+				badge = if (entry in editedPages && entry != SettingsPage.AllSettings) EDITED_DOT else null,
+				testTag = entry.testTag
+			))
+		}
+	}
+	fun openCategory(index: Int) {
+		if (index < categoryOffset) {
+			searchLink = null
+			setupOpen = true
+			pageOpen = true
+			if (!wide && keyboardMode) scope.launch {
+				withFrameNanos { }
+				pageContentFocus.requestFocus()
+			}
+		} else {
+			selectPage(index - categoryOffset)
+		}
+	}
 	val romRequiredMessage = stringResource(R.string.msg_rom_required_before_start)
 	val configWriteFailedMessage = stringResource(R.string.msg_failed_save_config)
 	val launchFailedMessage = stringResource(R.string.msg_failed_launch_config)
@@ -236,21 +284,15 @@ fun SettingsScreen(
 		}
 	}
 
-	// Another screen switched here with a button (the Library's Edit or New), whose
-	// focus is gone with it: D-pad focus starts on the page list or the side list
-	// instead of falling back to the navigation rail. Entering starts at the list —
-	// the category focus is attached to the phone's page list or the side list, and
-	// a page left open would leave it attached nowhere (a page's content focus is
-	// only requested once composed; every other requestFocus target in this screen
-	// — the overflow button, the dialogs' buttons, the hard-drive rows' — is
-	// composed before its effect can run).
+	// Library's focused button leaves composition when the editor opens. On a
+	// new machine, enter setup; otherwise return focus to the settings categories.
 	LaunchedEffect(viewModel.focusOnEntry) {
 		if (!viewModel.focusOnEntry) return@LaunchedEffect
 		viewModel.focusOnEntry = false
 		if (keyboardMode) {
-			pageOpen = false
+			if (!setupOpen) pageOpen = false
 			withFrameNanos { }
-			categoryFocus.requestFocus()
+			if (setupOpen) pageContentFocus.requestFocus() else categoryFocus.requestFocus()
 		}
 	}
 
@@ -268,6 +310,7 @@ fun SettingsScreen(
 
 	// Both Back controls close the page, not the editor or its unsaved draft.
 	fun closePage() {
+		setupOpen = false
 		searchLink = null
 		pageOpen = false
 		if (keyboardMode) {
@@ -278,6 +321,35 @@ fun SettingsScreen(
 		}
 	}
 	BackHandler(enabled = !wide && pageOpen, onBack = ::closePage)
+
+	fun start() {
+		if (launchInProgress) return
+		if (!canStart) {
+			scope.launch { snackbarHostState.showSnackbar(romRequiredMessage) }
+			return
+		}
+		startGuard.confirmStart {
+			val launchSettings = viewModel.settings
+				.let { if (newEditor && it.romFile.isBlank()) it.copy(romFile = setupRomPath) else it }
+			val launchUnknownLines = viewModel.currentUnknownLines
+			scope.launchGuarded(launchGuard) {
+				val configFile = try {
+					withContext(Dispatchers.IO) {
+						viewModel.writeSettingsConfig(launchSettings, ".current_settings.uae", launchUnknownLines)
+					}
+				} catch (_: Exception) {
+					snackbarHostState.showSnackbar(configWriteFailedMessage)
+					return@launchGuarded
+				}
+				runCatching {
+					EmulatorLauncher.launchSettingsConfig(context, configFile.absolutePath)
+				}.onFailure {
+					snackbarHostState.showSnackbar(launchFailedMessage)
+				}
+			}
+		}
+	}
+	val startLabel = stringResource(if (launchInProgress) R.string.action_launching else R.string.action_start)
 
 	Scaffold(
 		snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -298,7 +370,7 @@ fun SettingsScreen(
 						Text(viewModel.currentConfigName ?: stringResource(R.string.settings_new_configuration))
 						if (wide || pageOpen) {
 							Text(
-								text = stringResource(page.titleRes),
+								text = stringResource(if (setupOpen) R.string.settings_setup_title else page.titleRes),
 								style = MaterialTheme.typography.labelSmall,
 								color = MaterialTheme.colorScheme.onSurfaceVariant
 							)
@@ -376,42 +448,25 @@ fun SettingsScreen(
 				}
 			)
 		},
+		bottomBar = {
+			if (setupOpen) {
+				Row(
+					modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+					horizontalArrangement = Arrangement.End
+				) {
+					Button(
+						onClick = ::start,
+						enabled = !launchInProgress,
+						modifier = Modifier.focusProperties { up = pageContentFocus }.dpadFocusIndicator()
+					) {
+						Text(startLabel)
+					}
+				}
+			}
+		},
 		floatingActionButton = {
-			ExtendedFloatingActionButton(
-				onClick = {
-					if (launchInProgress) {
-						return@ExtendedFloatingActionButton
-					}
-					if (!canStart) {
-						scope.launch {
-							snackbarHostState.showSnackbar(romRequiredMessage)
-						}
-						return@ExtendedFloatingActionButton
-					}
-					startGuard.confirmStart {
-						val launchSettings = viewModel.settings
-						val launchUnknownLines = viewModel.currentUnknownLines
-						scope.launchGuarded(launchGuard) {
-							val configFile = try {
-								withContext(Dispatchers.IO) {
-									viewModel.writeSettingsConfig(
-										launchSettings,
-										".current_settings.uae",
-										launchUnknownLines
-									)
-								}
-							} catch (_: Exception) {
-								snackbarHostState.showSnackbar(configWriteFailedMessage)
-								return@launchGuarded
-							}
-							runCatching {
-								EmulatorLauncher.launchSettingsConfig(context, configFile.absolutePath)
-							}.onFailure {
-								snackbarHostState.showSnackbar(launchFailedMessage)
-							}
-						}
-					}
-				},
+			if (!setupOpen) ExtendedFloatingActionButton(
+				onClick = ::start,
 				modifier = Modifier
 					// With the phone's page list showing, Up lands on the list, not
 					// on a page that is not composed.
@@ -427,13 +482,7 @@ fun SettingsScreen(
 						Icon(Icons.Default.PlayArrow, contentDescription = null)
 					}
 				},
-				text = {
-					Text(
-						stringResource(
-							if (launchInProgress) R.string.action_launching else R.string.action_start
-						)
-					)
-				}
+				text = { Text(startLabel) }
 			)
 		}
 	) { innerPadding ->
@@ -444,9 +493,8 @@ fun SettingsScreen(
 		}
 		if (!wide && !pageOpen) {
 			PageList(
-				pages = pages,
-				editedPages = editedPages,
-				onOpen = ::selectPage,
+				entries = entries,
+				onOpen = ::openCategory,
 				modifier = Modifier
 					.fillMaxSize()
 					.padding(innerPadding)
@@ -457,15 +505,9 @@ fun SettingsScreen(
 			Row(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
 				if (wide) {
 					SidePaneList(
-						entries = pages.map { entry ->
-							SidePaneEntry(
-								label = stringResource(entry.titleRes),
-								badge = if (entry in editedPages && entry != SettingsPage.AllSettings) EDITED_DOT else null,
-								testTag = entry.testTag
-							)
-						},
-						selectedIndex = validSelectedPage,
-						onSelect = ::selectPage,
+						entries = entries,
+						selectedIndex = if (setupOpen) 0 else validSelectedPage + categoryOffset,
+						onSelect = ::openCategory,
 						modifier = Modifier.focusRequester(categoryFocus).contentEntryFocus(),
 						contentFocus = pageContentFocus,
 						selectOnFocus = true
@@ -476,6 +518,31 @@ fun SettingsScreen(
 					SettingsEditorPage(
 						viewModel = viewModel,
 						page = page,
+						setupContent = if (setupOpen) {
+							{
+								MachineSetupPage(
+									viewModel = viewModel,
+									bootRomLabel = setupRomPath.takeIf(String::isNotEmpty)?.let { romPathLabel(it, availableRoms) },
+									romImport = {
+										TextButton(
+											onClick = onImportRom,
+											enabled = !importInProgress,
+											modifier = Modifier.dpadFocusIndicator()
+										) {
+											Text(stringResource(if (importInProgress) R.string.action_importing else R.string.action_import_roms))
+										}
+									},
+									onMoreSettings = if (wide) null else ::closePage,
+									onOpenStorage = {
+										selectPage(pages.indexOf(SettingsPage.Storage))
+										if (keyboardMode) scope.launch {
+											withFrameNanos { }
+											pageContentFocus.requestFocus()
+										}
+									}
+								)
+							}
+						} else null,
 						canStart = canStart,
 						importInProgress = importInProgress,
 						onImportRom = onImportRom,
@@ -643,8 +710,7 @@ private const val EDITED_DOT = "•"
  */
 @Composable
 private fun PageList(
-	pages: List<SettingsPage>,
-	editedPages: Set<SettingsPage>,
+	entries: List<SidePaneEntry>,
 	onOpen: (Int) -> Unit,
 	modifier: Modifier = Modifier
 ) {
@@ -658,9 +724,7 @@ private fun PageList(
 			.padding(horizontal = 16.dp, vertical = 8.dp),
 		verticalArrangement = Arrangement.spacedBy(4.dp)
 	) {
-		pages.forEachIndexed { index, page ->
-			// All Settings lists every changed option, so it is not marked.
-			val edited = page in editedPages && page != SettingsPage.AllSettings
+		entries.forEachIndexed { index, entry ->
 			Row(
 				verticalAlignment = Alignment.CenterVertically,
 				modifier = Modifier
@@ -670,14 +734,14 @@ private fun PageList(
 					.dpadFocusIndicator()
 					.clickable(role = Role.Button) { onOpen(index) }
 					.padding(vertical = 12.dp)
-					.testTag(page.testTag)
+					.then(entry.testTag?.let { Modifier.testTag(it) } ?: Modifier)
 			) {
 				Text(
-					stringResource(page.titleRes),
+					entry.label,
 					style = MaterialTheme.typography.titleMedium,
 					modifier = Modifier.weight(1f)
 				)
-				if (edited) {
+				if (entry.badge != null) {
 					Box(
 						modifier = Modifier
 							.padding(start = 8.dp)
@@ -701,6 +765,7 @@ private fun PageList(
 private fun ColumnScope.SettingsEditorPage(
 	viewModel: SettingsViewModel,
 	page: SettingsPage,
+	setupContent: (@Composable () -> Unit)?,
 	canStart: Boolean,
 	importInProgress: Boolean,
 	onImportRom: () -> Unit,
@@ -716,7 +781,7 @@ private fun ColumnScope.SettingsEditorPage(
 		onDismiss = viewModel::clearAdjustmentNotices
 	)
 
-	if (!canStart) {
+	if (!canStart && setupContent == null) {
 		Card(
 			modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
 			colors = CardDefaults.cardColors(
@@ -770,10 +835,10 @@ private fun ColumnScope.SettingsEditorPage(
 	val clearOfStart = with(LocalDensity.current) { START_BUTTON_CLEARANCE.toPx() }
 	val platformSpec = LocalBringIntoViewSpec.current
 	val tv = isTvDevice()
-	val bringIntoViewSpec = remember(clearOfStart, tv, platformSpec) {
-		if (tv) platformSpec else ClearOfBottomBringIntoViewSpec(clearOfStart, platformSpec)
+	val bringIntoViewSpec = remember(clearOfStart, tv, platformSpec, setupContent != null) {
+		if (tv || setupContent != null) platformSpec else ClearOfBottomBringIntoViewSpec(clearOfStart, platformSpec)
 	}
-	if (page == SettingsPage.AllSettings) {
+	if (setupContent == null && page == SettingsPage.AllSettings) {
 		// The page's list carries the focus itself (a LazyColumn is its own focus group).
 		CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
 			searchState.SaveableStateProvider(SettingsPage.AllSettings.name) {
@@ -789,6 +854,10 @@ private fun ColumnScope.SettingsEditorPage(
 				.focusRestorer()
 		) {
 			CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
+				if (setupContent != null) {
+					setupContent()
+					return@CompositionLocalProvider
+				}
 				when (page) {
 					SettingsPage.Overview -> OverviewPage(
 						viewModel = viewModel,

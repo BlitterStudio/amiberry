@@ -34,10 +34,9 @@ class AndroidAppSmokeTest {
 
 	@Test
 	fun onScreenJoystickCanOnlyBeAssignedToJoystickPort() {
-		waitForText("Quick Start")
-
-		composeRule.onNodeWithText("Settings").performClick()
-		// The phone's editor lists its pages; Input is the fourth.
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		text(R.string.settings_setup_more_settings).performClick()
 		composeRule.onNodeWithTag("settings-page-3").performScrollTo().performClick()
 
 		composeRule.onNodeWithTag("input-port0-dropdown").performClick()
@@ -52,9 +51,8 @@ class AndroidAppSmokeTest {
 	fun cancellingEitherAddHardfileFlowDoesNotLeaveAMount() {
 		waitForText("Amiga 500")
 		composeRule.onNodeWithText("Amiga 500").performClick()
-		composeRule.onNodeWithTag("settings-page-4").performScrollTo().performClick()
+		text(R.string.settings_setup_storage_settings).performClick()
 
-		fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))
 		fun countMounts() = composeRule.onAllNodesWithContentDescription(
 			composeRule.activity.getString(R.string.settings_storage_remove_hard_drive)
 		).fetchSemanticsNodes().size
@@ -77,7 +75,7 @@ class AndroidAppSmokeTest {
 	fun searchOpensFolderChooserAndBackKeepsTheQuery() {
 		waitForText("Amiga 500")
 		composeRule.onNodeWithText("Amiga 500").performClick()
-		fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))
+		text(R.string.settings_setup_more_settings).performClick()
 		fun allSettings() = composeRule.onNodeWithTag("settings-page-6").performScrollTo().performClick()
 
 		allSettings()
@@ -99,6 +97,38 @@ class AndroidAppSmokeTest {
 		back.performClick()
 		waitForText("Amiga 500")
 	}
+
+	@Test
+	fun newA500ShowsFloppyAndInputBeforeFullSettings() {
+		waitForText("Amiga 500")
+		composeRule.onNodeWithText("Amiga 500").performClick()
+		text(R.string.settings_storage_kickstart_rom_title).assertIsDisplayed()
+		text(R.string.settings_storage_drive_df0).assertIsDisplayed()
+		text(R.string.action_save).assertIsDisplayed()
+		text(R.string.action_start).assertIsDisplayed()
+		text(R.string.media_insert).performClick()
+		text(R.string.media_choose_floppy).assertIsDisplayed()
+		text(android.R.string.cancel).performClick()
+		composeRule.onNodeWithTag("input-port1-dropdown").performScrollTo().assertIsDisplayed()
+
+		text(R.string.settings_setup_more_settings).performScrollTo().performClick()
+		composeRule.onNodeWithTag("settings-page-6").performScrollTo().assertIsDisplayed()
+		text(R.string.settings_setup_title).performScrollTo().performClick()
+		text(R.string.settings_storage_drive_df0).assertIsDisplayed()
+	}
+
+	@Test
+	fun newCD32OpensCDChooserRatherThanFloppyChooser() {
+		waitForText("CD32")
+		composeRule.onNodeWithText("CD32").performClick()
+		text(R.string.settings_storage_cd_image_title).assertIsDisplayed()
+		text(R.string.settings_storage_drive_df0).assertDoesNotExist()
+		text(R.string.media_insert).performClick()
+		text(R.string.media_choose_cd).assertIsDisplayed()
+		text(android.R.string.cancel).performClick()
+	}
+
+	private fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))
 
 	private fun waitForText(text: String) {
 		composeRule.waitUntil(timeoutMillis = 10_000) {

@@ -27,8 +27,8 @@ class StoragePageOptionsTest {
 	private fun romFile(name: String) = rom.copy(path = "/roms/$name", name = name)
 
 	@Test
-	fun `the Kickstart list leaves out the AROS files, which do not boot as a Kickstart`() {
-		val roms = listOf(rom, romFile("aros-rom.bin"), romFile("AROS-EXT.BIN"))
+	fun `the Kickstart list offers unknown images but not the AROS files or ROM key`() {
+		val roms = listOf(rom, romFile("aros-rom.bin"), romFile("AROS-EXT.BIN"), romFile("ROM.KEY"))
 
 		assertEquals(listOf(rom), kickstartRomFiles(roms))
 	}

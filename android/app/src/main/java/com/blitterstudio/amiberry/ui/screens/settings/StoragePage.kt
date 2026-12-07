@@ -128,7 +128,6 @@ internal fun StoragePage(
 	val mountSchema = settingsSchema()
 	val settings = viewModel.settings
 	val floppies by viewModel.availableFloppies.collectAsState()
-	val cds by viewModel.availableCds.collectAsState()
 	val hardDrives by viewModel.availableHardDrives.collectAsState()
 	val libraryArchives by mediaRepository.whdloadGames.collectAsState()
 	val scope = rememberCoroutineScope()
@@ -298,14 +297,7 @@ internal fun StoragePage(
 			Column(modifier = Modifier.padding(16.dp)) {
 				StorageHeading(Icons.Default.Album, stringResource(R.string.settings_storage_cd_image_title))
 				Spacer(modifier = Modifier.height(8.dp))
-				MediaSlot(
-					label = stringResource(R.string.storage_editor_cd_disc),
-					kind = StorageMediaKind.Cd,
-					files = cds,
-					path = cdImageFilePath(settings.cdImage),
-					onSelect = { selection -> viewModel.updateSettings { it.copy(cdImage = selection.path) } },
-					onEject = { viewModel.updateSettings { it.copy(cdImage = EMPTY_CD_DRIVE) } }
-				)
+				CdImageSlot(viewModel)
 				SchemaGroupInlineRows("cd", viewModel)
 			}
 		}
@@ -458,7 +450,7 @@ private val DISK_SWAPPER_IDS = List(DISK_SWAPPER_SLOTS) { "diskimage$it" }
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun KickstartRomRow(viewModel: SettingsViewModel) {
+internal fun KickstartRomRow(viewModel: SettingsViewModel, allowAros: Boolean = true) {
 	val roms by viewModel.availableRoms.collectAsState()
 	val settings = viewModel.settings
 	if (!shouldShowStorageFileDropdown(roms, settings.romFile)) {
@@ -475,7 +467,7 @@ internal fun KickstartRomRow(viewModel: SettingsViewModel) {
 			onSelect = { path -> viewModel.updateSettings { s -> s.withKickstartRom(path) } },
 			onClear = { viewModel.updateSettings { s -> s.copy(romFile = "") } },
 			emptyLabel = stringResource(R.string.settings_storage_rom_automatic),
-			extraPaths = if (ModelRomAvailability.hasBuiltInAros(roms)) {
+			extraPaths = if (allowAros && ModelRomAvailability.hasBuiltInAros(roms)) {
 				listOf(ModelRomAvailability.arosRomFile)
 			} else {
 				emptyList()
@@ -496,7 +488,9 @@ internal fun shouldShowStorageFileDropdown(files: List<AmigaFile>, selectedPath:
  * once as [ModelRomAvailability.arosRomFile] instead.
  */
 internal fun kickstartRomFiles(roms: List<AmigaFile>): List<AmigaFile> =
-	roms.filter { ModelRomAvailability.romIdentity(it) !is RomIdentity.BuiltInAros }
+	roms.filter { rom ->
+		!FileCategory.isRomKeyFileName(rom.name) && ModelRomAvailability.romIdentity(rom) !is RomIdentity.BuiltInAros
+	}
 
 /**
  * [path] as the Kickstart. AROS brings its own extension ROM, so picking it
@@ -647,6 +641,19 @@ internal fun FloppyDriveRow(
 			)
 		}
 	}
+}
+
+@Composable
+internal fun CdImageSlot(viewModel: SettingsViewModel, label: String = stringResource(R.string.storage_editor_cd_disc)) {
+	val cds by viewModel.availableCds.collectAsState()
+	MediaSlot(
+		label = label,
+		kind = StorageMediaKind.Cd,
+		files = cds,
+		path = cdImageFilePath(viewModel.settings.cdImage),
+		onSelect = { selection -> viewModel.updateSettings { it.copy(cdImage = selection.path) } },
+		onEject = { viewModel.updateSettings { it.copy(cdImage = EMPTY_CD_DRIVE) } }
+	)
 }
 
 private enum class MountSource(val kind: MountKind, val mediaKind: StorageMediaKind) {

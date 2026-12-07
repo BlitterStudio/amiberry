@@ -27,6 +27,10 @@ The launcher writes the whole machine a Quick Start model builds into its config
 
 Changing the model keeps the inserted disks and CD. A medium the new model has no drive for (floppies on a CD32, a CD on an A500) is ejected, and a message offers Undo. Quick Start opens in **Recent** once something was launched, in **WHDLoad** when games are installed, and in **Disk** otherwise.
 
+New machines open on **Machine setup**, with the selected model, Kickstart status, boot media and joystick port. Insert a floppy in DF0 or, on a CD model, insert a CD image. Choose **Storage settings** for hardfiles and other drives. **More settings** opens the full editor on phones; on wider screens its pages are in the sidebar. **Save** and **Start** are available from either view.
+
+If an imported Kickstart is not selected automatically, such as a patched or encrypted image, use **Choose ROMs…** to select the main ROM and, if needed, the extended ROM.
+
 To return to an unfinished machine from the Library, choose **Continue editing draft**. If opening a different machine would replace the draft, choose **Continue editing** to return without saving or discarding it.
 
 ### Settings coverage
