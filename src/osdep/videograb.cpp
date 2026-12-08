@@ -1349,18 +1349,53 @@ static bool init_ffmpeg_videograb(const TCHAR *filename)
 #endif
 
 #ifdef USE_SDL3
-static bool init_camera_videograb(void)
+// Starts the SDL camera subsystem if needed and lists its cameras; the caller frees the list.
+static SDL_CameraID *list_cameras(int *count)
 {
+    *count = 0;
     if (!(SDL_WasInit(SDL_INIT_CAMERA) & SDL_INIT_CAMERA)) {
         if (!SDL_InitSubSystem(SDL_INIT_CAMERA)) {
             write_log(_T("VIDEOGRAB: SDL camera init failed: %s\n"), SDL_GetError());
-            return false;
+            return NULL;
         }
         camera_sdl_initialized = true;
     }
+    return SDL_GetCameras(count);
+}
 
+static SDL_CameraID *find_cameras(int *count)
+{
+#ifdef __linux__
+    // A sandbox (Flatpak, Snap) may not expose /dev/video*. SDL's PipeWire driver asks
+    // the Camera portal for access, but SDL tries v4l2 first and that driver always
+    // starts. So try PipeWire first here, and v4l2 when PipeWire finds no camera.
+    if (SDL_GetSandbox() != SDL_SANDBOX_NONE && !SDL_GetHint(SDL_HINT_CAMERA_DRIVER)
+        && !(SDL_WasInit(SDL_INIT_CAMERA) & SDL_INIT_CAMERA)) {
+        SDL_CameraID *cameras = NULL;
+        for (const char *driver : {"pipewire", "v4l2"}) {
+            SDL_SetHint(SDL_HINT_CAMERA_DRIVER, driver);
+            cameras = list_cameras(count);
+            if (cameras && *count > 0) {
+                break;
+            }
+            SDL_free(cameras);
+            cameras = NULL;
+            if (camera_sdl_initialized) {
+                SDL_QuitSubSystem(SDL_INIT_CAMERA);
+                camera_sdl_initialized = false;
+            }
+        }
+        SDL_ResetHint(SDL_HINT_CAMERA_DRIVER);
+        return cameras;
+    }
+#endif
+    return list_cameras(count);
+}
+
+static bool init_camera_videograb(void)
+{
     int count = 0;
-    SDL_CameraID *cameras = SDL_GetCameras(&count);
+    SDL_CameraID *cameras = find_cameras(&count);
     if (!cameras || count <= 0) {
         write_log(_T("VIDEOGRAB: no SDL camera devices found: %s\n"), SDL_GetError());
         if (cameras) {
@@ -1384,8 +1419,10 @@ static bool init_camera_videograb(void)
     current_frame = 0;
     loaded_frame = -1;
     camera_permission_denied_logged = false;
-    write_log(_T("VIDEOGRAB: opened camera '%s'\n"),
-        camera_name ? camera_name : _T("<unknown>"));
+    const char *camera_driver = SDL_GetCurrentCameraDriver();
+    write_log(_T("VIDEOGRAB: opened camera '%s' (%s)\n"),
+        camera_name ? camera_name : _T("<unknown>"),
+        camera_driver ? camera_driver : _T("<unknown>"));
     return true;
 }
 
