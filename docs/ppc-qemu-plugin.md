@@ -11,7 +11,7 @@ Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.4
 
 ## Plugin Source
 
-The plugin is built and released from https://github.com/BlitterStudio/amiberry-qemu-uae, which applies its ordered patch deck to the official QEMU 11.1.4 release archive and publishes per-platform plugin artifacts. Amiberry CI and the AppImage build download a pinned release tag from that repository.
+The [QEMU-UAE plugin repository](https://github.com/BlitterStudio/amiberry-qemu-uae) applies its PPC patch deck to the official QEMU 11.1.4 source. Amiberry CI and AppImage builds use [v11.1.4-amiberry.2](https://github.com/BlitterStudio/amiberry-qemu-uae/releases/tag/v11.1.4-amiberry.2), which includes the WinUAE PPC optimizations and fixes a hang when the guest reboots while Amiberry is trying to pause it.
 
 The patch deck descends from:
 
