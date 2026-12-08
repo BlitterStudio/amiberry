@@ -115,7 +115,7 @@ int main() {
 }
 """)
 
-    def test_aga_collision_sampling_precedes_host_decimation(self):
+    def test_denise_collision_sampling_and_unaligned_borderblank(self):
         text = source("src/drawing.cpp")
         run_cpp(r"""
 #define RES_SUPERHIRES 2
@@ -164,9 +164,25 @@ void denise_collide_sprites(uae_u8 p, uae_u32 sv) {
 }
 uae_u8 denise_sprite_colour(uae_u8 p, uae_u32) { return p; }
 uae_u32 filter_pixel(uae_u32 p, uae_u32) { return p; }
+int denise_hstrt_lores = -1, denise_hstop_lores = -1, bplcon1_shift[2], bplcon1_shift_mask;
+bool exthblankon_ecsonly, denise_csync_blanken, denise_csync_blanken2, denise_vblank_active;
+bool decode_specials;
+uae_u32 sprite_pixdata;
+void do_hstrt_ecs(int) {} void do_hstop_ecs(int) {}
+void burst_enable() {} void burst_disable() {}
+void do_exthblankon_ecs() {} void hstart_new() {} void matchsprites(int) {}
+void do_ecs_unaligned1() {} void do_ecs_unaligned() {}
+void shiftbpl6() {} void shiftbpl6e() {} void shiftbpl6o() {}
+void copybpl6() {} void copybpl6e() {} void copybpl6o() {}
+uae_u8 getbpl6() { return 0; }
+uae_u8 decode_denise_specials(uae_u8 p) { return p; }
+uae_u32 decode_pixel(uae_u8 p) { return p; }
+uae_u32 denise_render_sprites() { return 0; }
+uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
 """ + function(text, "static bool aga_subpixel_collisions(") +
                 function(text, "static uae_u8 denise_render_sprites_aga(") +
-                function(text, "static void lts_unaligned_aga(int cnt,") + r"""
+                function(text, "static void lts_unaligned_aga(int cnt,") +
+                function(text, "static void lts_unaligned_ecs(int cnt,") + r"""
 int main() {
     for (hresolution = 0; hresolution <= 2; ++hresolution)
         for (denise_res = 0; denise_res <= 2; ++denise_res) {
@@ -201,6 +217,29 @@ int main() {
     assert(aga_subpixel_collisions());
     aga_mode = false;
     assert(!aga_subpixel_collisions());
+
+    // At the last border subpixel, neither chipset previews COLOR00
+    // unless the guest or DMA has written BPL1DAT.
+    hresolution = RES_SUPERHIRES;
+    hresolution_inv = 0;
+    hresolution_add = 4;
+    denise_res = RES_SUPERHIRES;
+    denise_res_size = 4;
+    denise_hdiw = false;
+    denise_hstrt = 81;
+    denise_brdstop = 80;
+    bordercolor = 0x00112233;
+    denise_colors.acolors[0] = 0x00445566;
+    for (auto render : {lts_unaligned_aga, lts_unaligned_ecs}) {
+        aga_mode = render == lts_unaligned_aga;
+        for (bool fetched : {false, true}) {
+            bpl1dat_trigger = fetched;
+            samples = 0;
+            buf1 = output1; buf2 = output2;
+            render(20, 21, 0);
+            assert(output1[0] == (fetched ? 0x00445566u : 0x00112233u));
+        }
+    }
 }
 """)
 
@@ -241,6 +280,38 @@ int main() {
         }
         assert(denise_spr_nr_armeds == 0);
         assert(denise_render_sprites_ecs_shres() == 0);
+    }
+}
+""")
+
+    def test_restored_long_field_keeps_nominal_line_count(self):
+        run_cpp(r"""
+constexpr int BEAMCON0_PAL = 0x20, BEAMCON0_LOLDIS = 0x800;
+constexpr int MAXVPOS_NTSC = 262, MAXVPOS_PAL = 312;
+constexpr int MAXHPOS_NTSC = 227, MAXHPOS_PAL = 227;
+constexpr int VBLANK_ENDLINE_NTSC = 20, VBLANK_ENDLINE_PAL = 25;
+struct { bool ntscmode; } currprefs;
+int lol, new_beamcon0, lof_store, minfirstline, vsync_startline;
+int linear_vpos, linear_hpos, linear_vpos_prev[3], linear_hpos_prev[3];
+int current_linear_vpos, current_linear_vpos_nom, current_linear_vpos_temp;
+int current_linear_hpos, current_linear_hpos_short, current_linear_hpos_temp;
+int linear_vpos_vblank_lines, current_linear_vblank_lines;
+int linear_vpos_vb_start, current_linear_vpos_vb_start;
+int linear_vpos_vb_end, current_linear_vpos_vb_end;
+int linear_vpos_vblank_vsync, current_linear_vpos_vb_vsync;
+int current_linear_hblen, current_linear_hblen_temp, current_linear_temp_change;
+int hsync_ccks, vsync_lines, vsync_linecnt;
+bool linetoggle, vb_end_detect;
+""" + function(source("src/custom.cpp"), "static void init_hz_reset(") + r"""
+int main() {
+    for (bool ntsc : {false, true}) {
+        currprefs.ntscmode = ntsc;
+        const int lines = ntsc ? 262 : 312;
+        for (lof_store = 0; lof_store < 2; ++lof_store) {
+            init_hz_reset();
+            assert(current_linear_vpos_nom == lines);
+            assert(current_linear_vpos == lines + lof_store);
+        }
     }
 }
 """)
