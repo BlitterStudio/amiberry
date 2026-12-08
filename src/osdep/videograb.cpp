@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #ifdef AMIBERRY_WITH_FFMPEG
@@ -89,7 +92,6 @@ static bool audio_muted;
 
 #ifdef USE_SDL3
 static SDL_Camera *camera;
-static bool camera_sdl_initialized;
 static bool camera_permission_denied_logged;
 #endif
 
@@ -1349,81 +1351,127 @@ static bool init_ffmpeg_videograb(const TCHAR *filename)
 #endif
 
 #ifdef USE_SDL3
-// Starts the SDL camera subsystem if needed and lists its cameras; the caller frees the list.
-static SDL_CameraID *list_cameras(int *count)
+// Starts the SDL camera subsystem and opens its first camera. The subsystem stays up
+// only while a camera is open.
+static SDL_Camera *open_first_camera(void)
 {
-    *count = 0;
-    if (!(SDL_WasInit(SDL_INIT_CAMERA) & SDL_INIT_CAMERA)) {
-        if (!SDL_InitSubSystem(SDL_INIT_CAMERA)) {
-            write_log(_T("VIDEOGRAB: SDL camera init failed: %s\n"), SDL_GetError());
-            return NULL;
-        }
-        camera_sdl_initialized = true;
+    if (!SDL_InitSubSystem(SDL_INIT_CAMERA)) {
+        write_log(_T("VIDEOGRAB: SDL camera init failed: %s\n"), SDL_GetError());
+        return NULL;
     }
-    return SDL_GetCameras(count);
+
+    int count = 0;
+    SDL_CameraID *cameras = SDL_GetCameras(&count);
+    SDL_Camera *opened = NULL;
+    if (!cameras || count <= 0) {
+        write_log(_T("VIDEOGRAB: no SDL camera devices found: %s\n"), SDL_GetError());
+    } else {
+        const char *camera_name = SDL_GetCameraName(cameras[0]);
+        const char *camera_driver = SDL_GetCurrentCameraDriver();
+        opened = SDL_OpenCamera(cameras[0], NULL);
+        if (opened) {
+            write_log(_T("VIDEOGRAB: opened camera '%s' (%s)\n"),
+                camera_name ? camera_name : _T("<unknown>"),
+                camera_driver ? camera_driver : _T("<unknown>"));
+        } else {
+            write_log(_T("VIDEOGRAB: SDL_OpenCamera failed: %s\n"), SDL_GetError());
+        }
+    }
+    SDL_free(cameras);
+    if (!opened) {
+        SDL_QuitSubSystem(SDL_INIT_CAMERA);
+    }
+    return opened;
 }
 
-static SDL_CameraID *find_cameras(int *count)
-{
 #ifdef __linux__
-    // A sandbox (Flatpak, Snap) may not expose /dev/video*. SDL's PipeWire driver asks
-    // the Camera portal for access, but SDL tries v4l2 first and that driver always
-    // starts. So try PipeWire first here, and v4l2 when PipeWire finds no camera.
-    if (SDL_GetSandbox() != SDL_SANDBOX_NONE && !SDL_GetHint(SDL_HINT_CAMERA_DRIVER)
-        && !(SDL_WasInit(SDL_INIT_CAMERA) & SDL_INIT_CAMERA)) {
-        SDL_CameraID *cameras = NULL;
-        for (const char *driver : {"pipewire", "v4l2"}) {
-            SDL_SetHint(SDL_HINT_CAMERA_DRIVER, driver);
-            cameras = list_cameras(count);
-            if (cameras && *count > 0) {
-                break;
-            }
-            SDL_free(cameras);
-            cameras = NULL;
-            if (camera_sdl_initialized) {
-                SDL_QuitSubSystem(SDL_INIT_CAMERA);
-                camera_sdl_initialized = false;
-            }
+// A sandbox (Flatpak, Snap) may not expose /dev/video*. SDL's PipeWire driver asks the
+// Camera portal for access, but SDL tries v4l2 first and that driver always starts. So
+// in a sandbox PipeWire is tried first, and v4l2 when PipeWire opens no camera.
+// This runs on its own thread: the portal waits for the user's answer, and SDL's
+// PipeWire start waits without a timeout when no session manager is running.
+struct CameraProbe {
+    std::mutex lock;
+    bool finished = false;
+    bool abandoned = false;
+    SDL_Camera *camera = NULL;
+};
+static std::shared_ptr<CameraProbe> camera_probe;
+
+static void run_camera_probe(std::shared_ptr<CameraProbe> probe)
+{
+    SDL_Camera *opened = NULL;
+    for (const char *driver : {"pipewire", "v4l2"}) {
+        SDL_SetHint(SDL_HINT_CAMERA_DRIVER, driver);
+        opened = open_first_camera();
+        if (opened) {
+            break;
         }
-        SDL_ResetHint(SDL_HINT_CAMERA_DRIVER);
-        return cameras;
     }
-#endif
-    return list_cameras(count);
+    SDL_ResetHint(SDL_HINT_CAMERA_DRIVER);
+
+    std::lock_guard<std::mutex> guard(probe->lock);
+    if (probe->abandoned && opened) {
+        SDL_CloseCamera(opened);
+        SDL_QuitSubSystem(SDL_INIT_CAMERA);
+        opened = NULL;
+    }
+    probe->camera = opened;
+    probe->finished = true;
 }
+
+// Starts a probe, or takes over one that an earlier init left running.
+static bool start_camera_probe(void)
+{
+    if (camera_probe) {
+        std::lock_guard<std::mutex> guard(camera_probe->lock);
+        if (!camera_probe->finished) {
+            camera_probe->abandoned = false;
+            return true;
+        }
+    } else if (SDL_GetSandbox() == SDL_SANDBOX_NONE || SDL_GetHint(SDL_HINT_CAMERA_DRIVER)) {
+        return false;
+    }
+    camera_probe = std::make_shared<CameraProbe>();
+    std::thread(run_camera_probe, camera_probe).detach();
+    return true;
+}
+
+// Takes the camera of a finished probe; with abandon set, a running probe is told to
+// close what it opens. Returns false while the probe is still running.
+static bool collect_camera_probe(bool abandon)
+{
+    if (!camera_probe) {
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> guard(camera_probe->lock);
+        if (!camera_probe->finished) {
+            camera_probe->abandoned = abandon;
+            return false;
+        }
+        camera = camera_probe->camera;
+    }
+    camera_probe.reset();
+    return true;
+}
+#endif
 
 static bool init_camera_videograb(void)
 {
-    int count = 0;
-    SDL_CameraID *cameras = find_cameras(&count);
-    if (!cameras || count <= 0) {
-        write_log(_T("VIDEOGRAB: no SDL camera devices found: %s\n"), SDL_GetError());
-        if (cameras) {
-            SDL_free(cameras);
-        }
-        return false;
-    }
-
-    const SDL_CameraID camera_id = cameras[0];
-    const char *camera_name = SDL_GetCameraName(camera_id);
-    camera = SDL_OpenCamera(camera_id, NULL);
-    SDL_free(cameras);
-    if (!camera) {
-        write_log(_T("VIDEOGRAB: SDL_OpenCamera failed: %s\n"), SDL_GetError());
-        return false;
-    }
-
     video_width = 0;
     video_height = 0;
     video_paused = 0;
     current_frame = 0;
     loaded_frame = -1;
     camera_permission_denied_logged = false;
-    const char *camera_driver = SDL_GetCurrentCameraDriver();
-    write_log(_T("VIDEOGRAB: opened camera '%s' (%s)\n"),
-        camera_name ? camera_name : _T("<unknown>"),
-        camera_driver ? camera_driver : _T("<unknown>"));
-    return true;
+#ifdef __linux__
+    if (start_camera_probe()) {
+        return true;
+    }
+#endif
+    camera = open_first_camera();
+    return camera != NULL;
 }
 
 static bool copy_camera_surface(SDL_Surface *surface)
@@ -1460,6 +1508,11 @@ static bool copy_camera_surface(SDL_Surface *surface)
 
 static bool get_camera_videograb(long **buffer, int *width, int *height)
 {
+#ifdef __linux__
+    if (!collect_camera_probe(false)) {
+        return false;
+    }
+#endif
     if (!camera) {
         return false;
     }
@@ -1520,13 +1573,13 @@ void uninitvideograb(void)
     uninit_ffmpeg_videograb();
 #endif
 #ifdef USE_SDL3
+#ifdef __linux__
+    collect_camera_probe(true);
+#endif
     if (camera) {
         SDL_CloseCamera(camera);
         camera = NULL;
-    }
-    if (camera_sdl_initialized) {
         SDL_QuitSubSystem(SDL_INIT_CAMERA);
-        camera_sdl_initialized = false;
     }
 #endif
     if (avi_file) {
