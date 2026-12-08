@@ -6466,6 +6466,8 @@ void target_default_options(uae_prefs* p, const int type)
 	p->multithreaded_denise = amiberry_options.default_multithreaded_denise;
 #endif
 
+	p->slirp_ftp_active = false;
+
 	p->kbd_led_num = -1; // No status on numlock
 	p->kbd_led_scr = -1; // No status on scrollock
 	p->kbd_led_cap = -1;
@@ -6770,6 +6772,7 @@ void target_save_options(zfile* f, uae_prefs* p)
 	// Written either way: a global default would otherwise turn it back on
 	// for a configuration without it.
 	cfgfile_target_write_bool(f, _T("multithreaded_denise"), p->multithreaded_denise);
+	cfgfile_target_write_bool(f, _T("slirp_ftp_active"), p->slirp_ftp_active);
 	if (!p->gfx_auto_crop && p->gfx_manual_crop)
 	{
 		cfgfile_target_dwrite_bool(f, _T("gfx_manual_crop"), p->gfx_manual_crop);
@@ -6941,6 +6944,7 @@ static int target_parse_option_host(uae_prefs *p, const TCHAR *option, const TCH
 		|| cfgfile_yesno(option, value, _T("gfx_auto_crop"), &p->gfx_auto_crop)
 		|| cfgfile_yesno(option, value, _T("gfx_manual_crop"), &p->gfx_manual_crop)
 		|| cfgfile_yesno(option, value, _T("multithreaded_denise"), &p->multithreaded_denise)
+		|| cfgfile_yesno(option, value, _T("slirp_ftp_active"), &p->slirp_ftp_active)
 		|| cfgfile_intval(option, value, "gfx_correct_aspect", &p->gfx_correct_aspect, 1)
 		|| cfgfile_intval(option, value, "scaling_method", &p->scaling_method, 1)
 		|| cfgfile_string(option, value, "open_gui", p->open_gui, sizeof p->open_gui)

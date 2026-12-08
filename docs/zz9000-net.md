@@ -25,6 +25,11 @@ SLIRP supports one emulated network card at a time. If another card already
 uses it, the ZZ9000 host backend stays disconnected. Choose TAP or pcap for
 one card, or disable the other card, to use ZZ9000Net through SLIRP.
 
+Active FTP is off by default. To enable it for outbound plain FTP connections
+to TCP port 21 through Amiberry's built-in SLIRP, set
+`amiberry.slirp_ftp_active=true` in the `.uae` file and restart emulation.
+This setting does not change passive FTP.
+
 The interface uses board offsets `0x2000` for the current RX frame and
 `0x8000` for TX staging. Writing a frame length to register `0x80` transmits
 the staged frame and reading it returns the send status. The RX window starts

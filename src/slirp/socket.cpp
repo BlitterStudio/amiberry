@@ -20,6 +20,49 @@
 #define IS_EAGAIN(e) ((e) == EAGAIN)
 #endif
 
+bool slirp_ftp_active = false;
+
+static constexpr int FTP_PORT_LINE_MAX = sizeof("PORT 255,255,255,255,255,255\r\n") - 1;
+
+struct ftp_control {
+	struct socket *listener;
+	struct in_addr peer;
+	int wait_bytes;
+	int original_len;
+	int line_len;
+	int offset;
+	bool passthrough;
+	char line[FTP_PORT_LINE_MAX + 1];
+};
+
+static struct socket *solisten_on(u_int port, u_int32_t laddr, u_int lport,
+	int flags, u_int32_t bind_addr);
+
+void so_ftp_enable(struct socket *so)
+{
+	if (slirp_ftp_active && so->so_fport == htons(21))
+		so->ftp = (struct ftp_control *)calloc(1, sizeof(struct ftp_control));
+}
+
+bool so_ftp_can_write(const struct socket *so)
+{
+	return so->so_rcv.sb_cc &&
+		(!so->ftp || so->ftp->wait_bytes != so->so_rcv.sb_cc ||
+		 so->so_urgc || (so->so_state & SS_FWDRAIN));
+}
+
+bool so_ftp_accept(struct socket *listener, struct in_addr peer)
+{
+	struct ftp_control *ftp = listener->ftp;
+	if (!ftp)
+		return true;
+	if (ftp->peer.s_addr != peer.s_addr)
+		return false;
+	ftp->listener = NULL;
+	listener->ftp = NULL;
+	return true;
+}
+
 void so_init()
 {
 	/* Nothing yet */
@@ -86,6 +129,16 @@ void sofree(struct socket *so)
   if (so->so_emu==EMU_RSH && so->extra) {
 	sofree((struct socket*)so->extra);
 	so->extra=NULL;
+  }
+  if (struct ftp_control *ftp = so->ftp) {
+	if (ftp->listener == so) {
+		ftp->listener = NULL;
+	} else {
+		// The listener was inserted after this control socket and precedes it in tcb.
+		if (ftp->listener)
+			tcp_close(sototcpcb(ftp->listener));
+		free(ftp);
+	}
   }
   soqfree(so, &if_fastq);
   soqfree(so, &if_batchq);
@@ -324,76 +377,188 @@ int sosendoob(struct socket *so)
 	return n;
 }
 
+static int sowrite_buffer(struct socket *so)
+{
+	struct sbuf *sb = &so->so_rcv;
+	u_int len = sb->sb_cc;
+	int n = 1;
+	struct iovec iov[2];
+	iov[0].iov_base = sb->sb_rptr;
+	iov[0].iov_len = sb->sb_rptr < sb->sb_wptr
+		? sb->sb_wptr - sb->sb_rptr : sb->sb_data + sb->sb_datalen - sb->sb_rptr;
+	if (iov[0].iov_len > len)
+		iov[0].iov_len = len;
+	len -= (int)iov[0].iov_len;
+	if (len) {
+		iov[1].iov_base = sb->sb_data;
+		iov[1].iov_len = sb->sb_wptr - sb->sb_data;
+		if (iov[1].iov_len > len)
+			iov[1].iov_len = len;
+		n = 2;
+	}
+
+#ifdef HAVE_READV
+	return writev(so->s, iov, n);
+#else
+	int nn = send(so->s, iov[0].iov_base, (int)iov[0].iov_len, 0);
+	if (n == 2 && nn == iov[0].iov_len) {
+		int ret = send(so->s, iov[1].iov_base, (int)iov[1].iov_len, 0);
+		if (ret > 0)
+			nn += ret;
+	}
+	return nn;
+#endif
+}
+
+static bool ftp_stage_port(struct socket *so, const char *args, const char *end)
+{
+	if (end - args < 2 || end[-2] != '\r')
+		return false;
+	end -= 2; // The command must end in CRLF.
+	unsigned tuple[6];
+	for (int i = 0; i < 6; ++i) {
+		unsigned value = 0;
+		int digits = 0;
+		while (args != end && *args >= '0' && *args <= '9') {
+			value = value * 10 + (*args++ - '0');
+			if (++digits > 3 || value > 255)
+				return false;
+		}
+		if (!digits)
+			return false;
+		tuple[i] = value;
+		if (i < 5 && (args == end || *args++ != ','))
+			return false;
+	}
+	if (args != end)
+		return false;
+	const u_int32_t guest_addr = htonl(
+		(tuple[0] << 24) | (tuple[1] << 16) | (tuple[2] << 8) | tuple[3]);
+	const u_int guest_port = (tuple[4] << 8) | tuple[5];
+	if (guest_addr != so->so_laddr.s_addr || !guest_port)
+		return false;
+
+	struct sockaddr_in local, peer;
+	socklen_t local_len = sizeof(local), peer_len = sizeof(peer);
+	if (getsockname(so->s, (struct sockaddr *)&local, &local_len) < 0 ||
+	    getpeername(so->s, (struct sockaddr *)&peer, &peer_len) < 0)
+		return false;
+
+	struct ftp_control *ftp = so->ftp;
+	if (ftp->listener)
+		tcp_close(sototcpcb(ftp->listener));
+	struct socket *listener = solisten_on(0, guest_addr, htons(guest_port),
+		SS_FACCEPTONCE, local.sin_addr.s_addr);
+	if (!listener)
+		return false;
+	ftp->listener = listener;
+	ftp->peer = peer.sin_addr;
+	listener->ftp = ftp;
+
+	// Advertise the address the server sees, including loopback for 10.0.2.2.
+	const u_int32_t addr = ntohl(local.sin_addr.s_addr);
+	const unsigned port = ntohs(listener->so_fport);
+	ftp->line_len = snprintf(ftp->line, sizeof(ftp->line), "PORT %u,%u,%u,%u,%u,%u\r\n",
+		(unsigned)(addr >> 24), (unsigned)((addr >> 16) & 255),
+		(unsigned)((addr >> 8) & 255), (unsigned)(addr & 255), port >> 8, port & 255);
+	ftp->offset = 0;
+	return true;
+}
+
+// Inspect the ordered receive stream, not individual guest TCP segments.
+// Retire the original bytes only once the entire replacement has been sent.
+static int sowrite_ftp(struct socket *so)
+{
+	struct ftp_control *ftp = so->ftp;
+	struct sbuf *sb = &so->so_rcv;
+	ftp->wait_bytes = 0;
+	if (!ftp->original_len && !ftp->passthrough &&
+	    (*sb->sb_rptr == 'P' || *sb->sb_rptr == 'p')) {
+		const char prefix[] = "PORT ";
+		const int prefix_len = sizeof(prefix) - 1;
+		char line[FTP_PORT_LINE_MAX];
+		const int len = sb->sb_cc < FTP_PORT_LINE_MAX ? sb->sb_cc : FTP_PORT_LINE_MAX;
+		sbcopy(sb, 0, len, line);
+		int i = 0;
+		for (; i < len && i < prefix_len; ++i) {
+			const char c = line[i] >= 'a' && line[i] <= 'z'
+				? line[i] - 'a' + 'A' : line[i];
+			if (c != prefix[i])
+				break;
+		}
+		if (i == len || i == prefix_len) {
+			const char *nl = (const char *)memchr(line, '\n', len);
+			if (nl) {
+				if (i == prefix_len && ftp_stage_port(so, line + i, nl + 1))
+					ftp->original_len = (int)(nl + 1 - line);
+			} else if (len < FTP_PORT_LINE_MAX && !(so->so_state & SS_FWDRAIN)) {
+				ftp->wait_bytes = sb->sb_cc;
+				return 0;
+			}
+		}
+	}
+	if (ftp->original_len) {
+		const int n = send(so->s, ftp->line + ftp->offset, ftp->line_len - ftp->offset, 0);
+		if (n <= 0)
+			return n;
+		ftp->offset += n;
+		if (ftp->offset != ftp->line_len)
+			return 0;
+		const int consumed = ftp->original_len;
+		ftp->original_len = 0;
+		so->so_urgc -= so->so_urgc < consumed ? so->so_urgc : consumed;
+		return consumed;
+	}
+
+	int len = (int)(sb->sb_data + sb->sb_datalen - sb->sb_rptr);
+	if (len > sb->sb_cc)
+		len = sb->sb_cc;
+	const char *nl = (const char *)memchr(sb->sb_rptr, '\n', len);
+	if (nl)
+		len = (int)(nl + 1 - sb->sb_rptr);
+	const int n = send(so->s, sb->sb_rptr, len, 0);
+	if (n > 0)
+		ftp->passthrough = !nl || n != len;
+	return n;
+}
+
 /*
- * Write data from so_rcv to so's socket, 
- * updating all sbuf field as necessary
+ * Write data from so_rcv to so's socket, updating its read pointer.
  */
 int sowrite(struct socket *so)
 {
-	int  n,nn, noob = 0;
+	int noob = 0;
 	struct sbuf *sb = &so->so_rcv;
-	u_int len = sb->sb_cc;
-	struct iovec iov[2];
-	
+
 	DEBUG_CALL("sowrite");
 	DEBUG_ARG("so = %p", so);
-	
-	if (so->so_urgc) {
+
+	if (so->so_urgc && (!so->ftp || !so->ftp->original_len)) {
+		if (so->ftp) {
+			so->ftp->wait_bytes = 0;
+			so->ftp->passthrough = true;
+		}
 		int expected = so->so_urgc;
 		noob = sosendoob(so);
 		if (noob < 0) {
 			/* let the normal write below deal with the error */
 			noob = 0;
+		} else if (sb->sb_cc == 0) {
+			if (so->so_state & SS_FWDRAIN)
+				sofcantsendmore(so);
+			return noob;
 		} else if (noob < expected) {
-			/*
-			 * Short write: either we have not yet received all
-			 * urgent data, or the socket buffers are full. Leave
-			 * it for later when we have data or have room.
-			 */
+			/* Let the remaining urgent bytes drain before normal data. */
 			return noob;
 		}
-		if (sb->sb_cc == 0)
-			return noob;
 	}
 
-	/*
-	 * No need to check if there's something to write,
-	 * sowrite wouldn't have been called otherwise
-	 */
-	
-        len = sb->sb_cc;
-	
-	iov[0].iov_base = sb->sb_rptr;
-	if (sb->sb_rptr < sb->sb_wptr) {
-		iov[0].iov_len = sb->sb_wptr - sb->sb_rptr;
-		/* Should never succeed, but... */
-		if (iov[0].iov_len > len) iov[0].iov_len = len;
-		n = 1;
-	} else {
-		iov[0].iov_len = (sb->sb_data + sb->sb_datalen) - sb->sb_rptr;
-		if (iov[0].iov_len > len) iov[0].iov_len = len;
-		len -= (int)iov[0].iov_len;
-		if (len) {
-			iov[1].iov_base = sb->sb_data;
-			iov[1].iov_len = sb->sb_wptr - sb->sb_data;
-			if (iov[1].iov_len > len) iov[1].iov_len = len;
-			n = 2;
-		} else
-			n = 1;
-	}
-	/* Check if there's urgent data to send, and if so, send it */
-
-#ifdef HAVE_READV
-	nn = writev(so->s, (const struct iovec *)iov, n);
-	
-	DEBUG_MISC(("  ... wrote nn = %d bytes\n", nn));
-#else
-	nn = send(so->s, iov[0].iov_base, (int)iov[0].iov_len,0);
-#endif
-	/* This should never happen, but people tell me it does *shrug* */
+	const int nn = so->ftp ? sowrite_ftp(so) : sowrite_buffer(so);
+	if (nn == 0 && so->ftp)
+		return noob; // Waiting for the rest of the line or a short write.
 	if (nn < 0) {
 		int error = WSAGetLastError();
-		if (IS_EAGAIN(error))
+		if (IS_EAGAIN(error) || (so->ftp && error == WSAEWOULDBLOCK))
 			return noob;
 	}
 
@@ -404,30 +569,10 @@ int sowrite(struct socket *so)
 		tcp_sockclosed(sototcpcb(so));
 		return -1;
 	}
-	
-#ifndef HAVE_READV
-	if (n == 2 && nn == iov[0].iov_len) {
-            int ret;
-            ret = send(so->s, iov[1].iov_base, (int)iov[1].iov_len,0);
-            if (ret > 0)
-                nn += ret;
-        }
-        DEBUG_MISC(("  ... wrote nn = %d bytes\n", nn));
-#endif
-	
-	/* Update sbuf */
-	sb->sb_cc -= nn;
-	sb->sb_rptr += nn;
-	if (sb->sb_rptr >= (sb->sb_data + sb->sb_datalen))
-		sb->sb_rptr -= sb->sb_datalen;
-	
-	/*
-	 * If in DRAIN mode, and there's no more data, set
-	 * it CANTSENDMORE
-	 */
+
+	sbdrop(sb, nn);
 	if ((so->so_state & SS_FWDRAIN) && sb->sb_cc == 0)
 		sofcantsendmore(so);
-	
 	return noob + nn;
 }
 
@@ -591,13 +736,19 @@ int sosendto(struct socket *so, struct mbuf *m)
 /*
  * XXX This should really be tcp_listen
  */
-struct socket *solisten(u_int port, u_int32_t laddr, u_int lport, int flags)
+static struct socket *solisten_on(u_int port, u_int32_t laddr, u_int lport,
+	int flags, u_int32_t bind_addr)
 {
 	struct sockaddr_in addr;
 	struct socket *so;
 	SLIRP_SOCKET s;
 	socklen_t addrlen = sizeof(addr);
 	int opt = 1;
+	int reuse_opt = SO_REUSEADDR;
+#ifdef _WIN32
+	if (bind_addr != htonl(INADDR_ANY))
+		reuse_opt = SO_EXCLUSIVEADDRUSE;
+#endif
 
 	DEBUG_CALL("solisten");
 	DEBUG_ARG("port = %d", port);
@@ -629,13 +780,17 @@ struct socket *solisten(u_int port, u_int32_t laddr, u_int lport, int flags)
 	
 	memset(&addr, 0, sizeof(struct sockaddr_in));
 	addr.sin_family = AF_INET;
-	addr.sin_addr.s_addr = INADDR_ANY;
+	addr.sin_addr.s_addr = bind_addr;
 	addr.sin_port = port;
 	
 	if (((s = socket(AF_INET,SOCK_STREAM,0)) < 0) ||
-	    (setsockopt(s,SOL_SOCKET,SO_REUSEADDR,(char *)&opt,sizeof(int)) < 0) ||
+#ifndef _WIN32
+	    (bind_addr != htonl(INADDR_ANY) && s >= FD_SETSIZE) ||
+#endif
+	    (setsockopt(s,SOL_SOCKET,reuse_opt,(char *)&opt,sizeof(opt)) < 0) ||
 	    (::bind(s,(struct sockaddr *)&addr, sizeof(addr)) < 0) ||
-	    (listen(s,1) < 0)) {
+	    (listen(s,1) < 0) ||
+	    (getsockname(s,(struct sockaddr *)&addr,&addrlen) < 0)) {
 		int error = WSAGetLastError(); /* Don't clobber the real reason we failed */
 		
 		closesocket(s);
@@ -646,7 +801,8 @@ struct socket *solisten(u_int port, u_int32_t laddr, u_int lport, int flags)
 	}
 	setsockopt(s,SOL_SOCKET,SO_OOBINLINE,(char *)&opt,sizeof(int));
 	
-	getsockname(s,(struct sockaddr *)&addr,&addrlen);
+	if (bind_addr != htonl(INADDR_ANY))
+		fd_nonblock(s);
 	so->so_fport = addr.sin_port;
 	if (addr.sin_addr.s_addr == 0 || addr.sin_addr.s_addr == loopback_addr.s_addr)
 	   so->so_faddr = alias_addr;
@@ -655,6 +811,11 @@ struct socket *solisten(u_int port, u_int32_t laddr, u_int lport, int flags)
 
 	so->s = s;
 	return so;
+}
+
+struct socket *solisten(u_int port, u_int32_t laddr, u_int lport, int flags)
+{
+	return solisten_on(port, laddr, lport, flags, htonl(INADDR_ANY));
 }
 
 /* 

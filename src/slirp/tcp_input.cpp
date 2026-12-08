@@ -408,6 +408,7 @@ findso:
 		
 		if ((so->so_iptos = tcp_tos(so)) == 0)
 			so->so_iptos = ((struct ip *)ti)->ip_tos;
+		so_ftp_enable(so);
 		
 		tp = sototcpcb(so);
 		tp->t_state = TCPS_LISTEN;
