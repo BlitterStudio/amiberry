@@ -66,6 +66,7 @@ int uae_slirp_init(void)
 #endif
 #ifdef WITH_BUILTIN_SLIRP
 	if (impl == BUILTIN_IMPLEMENTATION) {
+		slirp_ftp_active = currprefs.slirp_ftp_active;
 		return slirp_init();
 	}
 #endif

@@ -51,6 +51,7 @@ struct socket {
   struct sbuf so_rcv;		/* Receive buffer */
   struct sbuf so_snd;		/* Send buffer */
   void * extra;			/* Extra pointer */
+  struct ftp_control *ftp;	       /* Active FTP control or its pending callback */
 };
 
 
@@ -92,6 +93,9 @@ int sowrite(struct socket *);
 void sorecvfrom(struct socket *);
 int sosendto(struct socket *, struct mbuf *);
 struct socket * solisten(u_int, u_int32_t, u_int, int);
+void so_ftp_enable(struct socket *);
+bool so_ftp_can_write(const struct socket *);
+bool so_ftp_accept(struct socket *, struct in_addr);
 void sorwakeup(struct socket *);
 void sowwakeup(struct socket *);
 void soisfconnecting(struct socket *);

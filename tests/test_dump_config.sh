@@ -81,6 +81,23 @@ fi
 "$bin" --dump-config > "$work/def.txt" 2> "$work/def_err.txt"
 check "$work/def.txt" '^; --dump-config: resolved configuration'
 check "$work/def.txt" '^; configuration file: (built-in defaults)$'
+check "$work/def.txt" '^amiberry\.slirp_ftp_active=false$'
+
+# The active FTP opt-in must survive loading and saving a .uae config.
+printf 'amiberry.slirp_ftp_active=true\n' > "$work/slirp-ftp-active.uae"
+"$bin" --dump-config -f "$work/slirp-ftp-active.uae" > "$work/slirp-ftp-active.txt" 2>/dev/null
+check "$work/slirp-ftp-active.txt" '^amiberry\.slirp_ftp_active=true$'
+if grep -q '^amiberry\.slirp_ftp_active=false$' "$work/slirp-ftp-active.txt"; then
+	echo "active FTP opt-in was echoed without replacing the default" >&2
+	exit 1
+fi
+
+"$bin" --dump-config -f "$work/slirp-ftp-active.uae" -s amiberry.slirp_ftp_active=false > "$work/slirp-ftp-disabled.txt" 2>/dev/null
+check "$work/slirp-ftp-disabled.txt" '^amiberry\.slirp_ftp_active=false$'
+if grep -q '^amiberry\.slirp_ftp_active=true$' "$work/slirp-ftp-disabled.txt"; then
+	echo "active FTP opt-in was retained after an explicit disable" >&2
+	exit 1
+fi
 
 # The target option is parsed from a config and from -s, then the same
 # serialization path a saved .uae uses retains its explicit false value.

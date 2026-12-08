@@ -65,6 +65,7 @@ struct emu_t {
 
 extern struct emu_t *tcpemu;
 extern int slirp_enable_emu;
+extern bool slirp_ftp_active;
 
 extern int x_port, x_server, x_display;
 

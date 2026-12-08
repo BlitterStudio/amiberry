@@ -78,6 +78,13 @@ void sbappend(struct socket *so, struct mbuf *m)
 		m_free(m);
 		return;
 	}
+
+	/* Active FTP control bytes must reach the stream rewriter before send(). */
+	if (so->ftp) {
+		sbappendsb(&so->so_rcv, m);
+		m_free(m);
+		return;
+	}
 	
 	/*
 	 * If there is urgent data, call sosendoob

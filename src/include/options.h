@@ -684,6 +684,7 @@ struct uae_prefs {
 	TCHAR ghostscript_parameters[256];
 	bool use_gfxlib;
 	bool socket_emu;
+	bool slirp_ftp_active;
 
 	bool start_debugger;
 	int debugging_features;
