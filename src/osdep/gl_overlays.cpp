@@ -112,25 +112,25 @@ void update_leds(const int monid)
 		color_tables_initialized = true;
 	}
 
-	const amigadisplay* ad = &adisplays[monid];
-	const int m = statusline_get_multiplier(monid) / 100;
-	const int led_height = TD_TOTAL_HEIGHT * m;
 	// WinUAE parity: the status line surface spans the full output width and
 	// the LED content is right-aligned inside it (TD_RIGHT), so it appears at
-	// the right edge of the screen at native size.
+	// the right edge of the screen at native size. Every renderer places it
+	// in output pixels, in chipset and RTG modes alike.
 	int led_width = 0;
-	if (ad->picasso_on) {
-		led_width = amiga_surface ? amiga_surface->w : mon->currentmode.native_width;
-	} else if (mon->amiga_window) {
-		int win_h = 0;
+	int win_h = 0;
+	float pixel_density = 1.0f;
+	if (mon->amiga_window) {
 		SDL_GetWindowSizeInPixels(mon->amiga_window, &led_width, &win_h);
+		pixel_density = SDL_GetWindowPixelDensity(mon->amiga_window);
 	}
 	if (led_width <= 0)
 		led_width = 640;
+	const int m = statusline_set_multiplier(monid, led_width, win_h, pixel_density) / 100;
+	const int led_height = TD_TOTAL_HEIGHT * m;
 
-	// Calculate message area height (use at least 2x scale for readability)
+	// Message area above the LED bar
 	const TCHAR* msg_text = statusline_fetch();
-	const int msg_m = m < 2 ? 2 : m;
+	const int msg_m = statusline_get_message_multiplier(monid) / 100;
 	const int msg_line_height = (LDP_CHAR_HEIGHT + 4) * msg_m;
 	const int msg_height = msg_text ? msg_line_height : 0;
 	const int total_height = led_height + msg_height;
@@ -178,8 +178,8 @@ void update_leds(const int monid)
 		}
 	}
 
-	if (g_renderer)
-		g_renderer->sync_osd_texture(monid, led_width, total_height);
+	if (IRenderer* renderer = get_renderer(monid))
+		renderer->sync_osd_texture(monid, led_width, total_height);
 }
 
 #endif // AMIBERRY
