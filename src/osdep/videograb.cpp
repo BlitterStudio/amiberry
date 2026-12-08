@@ -1841,3 +1841,20 @@ void isvideograb_status(void)
         setchflagsvideograb(audio_chflags, audio_muted);
     }
 }
+
+bool shutdownvideograb(void)
+{
+    uninitvideograb();
+#if defined(USE_SDL3) && defined(__linux__)
+    // A probe makes its last SDL call before it reports finished, so SDL may only be
+    // shut down after that. A probe stuck in the portal or in PipeWire never does.
+    for (int waited = 0; !collect_camera_probe(true); waited += 10) {
+        if (waited >= 2000) {
+            write_log(_T("VIDEOGRAB: camera probe still running at shutdown\n"));
+            return false;
+        }
+        SDL_Delay(10);
+    }
+#endif
+    return true;
+}
