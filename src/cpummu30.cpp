@@ -2753,6 +2753,11 @@ uaecptr debug_mmu030_translate(uaecptr addr, int fc, bool write, struct mmu_debu
 	return mmu030_get_addr_atc(addr, mmu030_logical_is_in_atc(addr, fc, write), fc, write);
 }
 
+bool mmu030_translation_enabled(void)
+{
+	return mmu030.enabled;
+}
+
 uaecptr mmu030_translate(uaecptr addr, bool super, bool data, bool write)
 {
 	int fc = (super ? 4 : 0) | (data ? 1 : 2);

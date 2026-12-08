@@ -86,6 +86,7 @@ bool mmu030_decode_rp(uae_u64 RP);
 void mmu030_flush_atc_all(void);
 void mmu030_reset(int hardreset);
 void mmu030_set_funcs(void);
+bool mmu030_translation_enabled(void);
 uaecptr mmu030_translate(uaecptr addr, bool super, bool data, bool write);
 bool mmu030_is_super_access(bool read);
 
