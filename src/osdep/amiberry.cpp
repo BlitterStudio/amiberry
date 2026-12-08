@@ -56,6 +56,9 @@
 #include "disk.h"
 #include "savestate.h"
 #include "zfile.h"
+#ifdef VIDEOGRAB
+#include "videograb.h"
+#endif
 #ifdef AMIBERRY_NATIVE_WINDOWS_UI
 #include "windows/settings_bridge.h"
 #endif
@@ -14792,7 +14795,10 @@ int amiberry_main(int argc, char* argv[])
 	free_keyring();
 	rp9_cleanup();
 
-	osdep_platform_shutdown_sdl();
+#ifdef VIDEOGRAB
+	if (shutdownvideograb())
+#endif
+		osdep_platform_shutdown_sdl();
 
 	if (host_poweroff)
 		target_shutdown();
