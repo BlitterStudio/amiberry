@@ -27,6 +27,7 @@
 #include "amiberry_gfx.h"
 #include "inputdevice.h"
 #include "amiberry_input.h"
+#include "target.h"
 #include "sounddep/sound.h"
 
 #include "settings/amiberry_settings.h"
@@ -3043,41 +3044,16 @@ void check_config_text()
 	reset_prefs(p);
 }
 
-// A hotkey value read the way get_hotkey_from_config() (amiberry.cpp) reads
-// it: modifier tokens before the last '+', then a key name for SDL, a
-// modifier token alone naming that modifier key.
-struct read_hotkey {
-	unsigned int modifiers;
-	SDL_Scancode scancode;
-};
-
-read_hotkey read_like_core(const std::string& value)
+unsigned int hotkey_modifier_mask(const hotkey_modifiers& m)
 {
-	static const struct {
-		const char* token;
-		unsigned int bit;
-		const char* key;
-	} modifiers[] = {
-		{"LCtrl", AMIBERRY_HOTKEY_LCTRL, "Left Ctrl"}, {"RCtrl", AMIBERRY_HOTKEY_RCTRL, "Right Ctrl"},
-		{"LShift", AMIBERRY_HOTKEY_LSHIFT, "Left Shift"}, {"RShift", AMIBERRY_HOTKEY_RSHIFT, "Right Shift"},
-		{"LAlt", AMIBERRY_HOTKEY_LALT, "Left Alt"}, {"RAlt", AMIBERRY_HOTKEY_RALT, "Right Alt"},
-		{"LGUI", AMIBERRY_HOTKEY_LGUI, "Left GUI"}, {"RGUI", AMIBERRY_HOTKEY_RGUI, "Right GUI"},
-	};
-	read_hotkey out{0, SDL_SCANCODE_UNKNOWN};
-	size_t start = 0;
-	for (size_t plus; (plus = value.find('+', start)) != std::string::npos; start = plus + 1) {
-		for (const auto& m : modifiers) {
-			if (value.compare(start, plus - start, m.token) == 0)
-				out.modifiers |= m.bit;
-		}
-	}
-	std::string key = value.substr(start);
-	for (const auto& m : modifiers) {
-		if (key == m.token)
-			key = m.key;
-	}
-	out.scancode = SDL_GetScancodeFromName(key.c_str());
-	return out;
+	return (m.lctrl ? AMIBERRY_HOTKEY_LCTRL : 0)
+		| (m.rctrl ? AMIBERRY_HOTKEY_RCTRL : 0)
+		| (m.lshift ? AMIBERRY_HOTKEY_LSHIFT : 0)
+		| (m.rshift ? AMIBERRY_HOTKEY_RSHIFT : 0)
+		| (m.lalt ? AMIBERRY_HOTKEY_LALT : 0)
+		| (m.ralt ? AMIBERRY_HOTKEY_RALT : 0)
+		| (m.lgui ? AMIBERRY_HOTKEY_LGUI : 0)
+		| (m.rgui ? AMIBERRY_HOTKEY_RGUI : 0);
 }
 
 // Volumes the configuration stores as attenuation read as volumes: they are
@@ -3309,6 +3285,30 @@ void check_hotkeys()
 	CHECK(!amiberry_settings_hotkey_format(SDL_SCANCODE_F12, AMIBERRY_HOTKEY_LCTRL, value, 9)); // "LCtrl+F12"
 	CHECK(!std::strcmp(value, "kept"));
 
+	// Desktop capture writes ImGui key names, not SDL's spaced names.
+	const struct {
+		const char* name;
+		SDL_Scancode scancode;
+	} keypad[] = {
+		{"Keypad0", SDL_SCANCODE_KP_0}, {"Keypad1", SDL_SCANCODE_KP_1},
+		{"Keypad2", SDL_SCANCODE_KP_2}, {"Keypad3", SDL_SCANCODE_KP_3},
+		{"Keypad4", SDL_SCANCODE_KP_4}, {"Keypad5", SDL_SCANCODE_KP_5},
+		{"Keypad6", SDL_SCANCODE_KP_6}, {"Keypad7", SDL_SCANCODE_KP_7},
+		{"Keypad8", SDL_SCANCODE_KP_8}, {"Keypad9", SDL_SCANCODE_KP_9},
+		{"KeypadDecimal", SDL_SCANCODE_KP_PERIOD}, {"KeypadDivide", SDL_SCANCODE_KP_DIVIDE},
+		{"KeypadMultiply", SDL_SCANCODE_KP_MULTIPLY}, {"KeypadSubtract", SDL_SCANCODE_KP_MINUS},
+		{"KeypadAdd", SDL_SCANCODE_KP_PLUS}, {"KeypadEnter", SDL_SCANCODE_KP_ENTER},
+		{"KeypadEqual", SDL_SCANCODE_KP_EQUALS},
+	};
+	for (const auto& k : keypad)
+		CHECK(get_hotkey_from_config(k.name).scancode == k.scancode);
+	const auto keypad_chord = get_hotkey_from_config("LCtrl+RShift+KeypadAdd");
+	CHECK(keypad_chord.scancode == SDL_SCANCODE_KP_PLUS);
+	CHECK(hotkey_modifier_mask(keypad_chord.modifiers) == (AMIBERRY_HOTKEY_LCTRL | AMIBERRY_HOTKEY_RSHIFT));
+
+	CHECK(get_hotkey_from_config("Keypad *").scancode == SDL_SCANCODE_KP_MULTIPLY);
+	CHECK(get_hotkey_from_config("Keypad /").scancode == SDL_SCANCODE_KP_DIVIDE);
+
 	// Every key it spells reads back as the key (or one SDL names alike,
 	// Return2 as Return) with the modifiers held.
 	const unsigned int held[] = {0, AMIBERRY_HOTKEY_LCTRL | AMIBERRY_HOTKEY_RALT,
@@ -3319,10 +3319,11 @@ void check_hotkeys()
 			if (!amiberry_settings_hotkey_format(usage, modifiers, value, sizeof value))
 				continue;
 			spelled++;
-			const read_hotkey read = read_like_core(value);
-			CHECK(read.modifiers == modifiers);
-			CHECK(read.scancode == static_cast<SDL_Scancode>(usage) || !std::strcmp(SDL_GetScancodeName(read.scancode),
-				SDL_GetScancodeName(static_cast<SDL_Scancode>(usage))));
+			const auto read = get_hotkey_from_config(value);
+			CHECK(hotkey_modifier_mask(read.modifiers) == modifiers);
+			CHECK(read.scancode == static_cast<SDL_Scancode>(usage)
+				|| !std::strcmp(SDL_GetScancodeName(static_cast<SDL_Scancode>(read.scancode)),
+					SDL_GetScancodeName(static_cast<SDL_Scancode>(usage))));
 		}
 	}
 	CHECK(spelled > 3 * 100);
@@ -3338,8 +3339,8 @@ void check_hotkeys()
 	};
 	for (const auto& m : alone) {
 		CHECK(amiberry_settings_hotkey_format(0, m.bit, value, sizeof value));
-		const read_hotkey read = read_like_core(value);
-		CHECK(read.modifiers == 0 && read.scancode == m.key);
+		const auto read = get_hotkey_from_config(value);
+		CHECK(hotkey_modifier_mask(read.modifiers) == 0 && read.scancode == m.key);
 	}
 
 	// The controller buttons are SDL's, which the emulator reads back.
