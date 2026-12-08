@@ -1837,6 +1837,38 @@ static void mmu030fixupmod(uae_u8 data, int dir, int idx, uae_u16 sr)
 #endif
 }
 
+#if MMU030_REG_FIXUP
+// Reverse mmu030fixupmod(data, 0, idx): the fault it was made for is not taken.
+static void mmu030fixupundo(uae_u8 data, int idx)
+{
+	if (!data)
+		return;
+	int reg = data & 7;
+	int adj = (data & (1 << 5)) ? -1 : 1;
+	adj <<= (data >> 3) & 3;
+	m68k_areg(regs, reg) -= adj;
+	mmufixup[idx].value -= adj;
+}
+#endif
+
+// The prefetch pipeline (fill_icache030()) holds an instruction fetch fault
+// back instead of taking it. The instruction that was prefetching goes on,
+// and the fault is raised later, if at all, by do_access_or_bus_error(),
+// which calls mmu030_page_fault() again for the instruction it aborts.
+// Undo the address register adjustments the held back call made, or the
+// running instruction keeps them: one extra (An)+ or -(An) step.
+void mmu030_page_fault_held(void)
+{
+#if MMU030_REG_FIXUP
+	if (!mmu_debugger) {
+		mmu030fixupundo(regs.wb3_status, 1);
+		mmu030fixupundo(regs.wb2_status, 0);
+	}
+#endif
+	regs.wb2_status = 0;
+	regs.wb3_status = 0;
+}
+
 void mmu030_page_fault(uaecptr addr, bool read, int flags, uae_u32 fc)
 {
 	if (flags < 0) {

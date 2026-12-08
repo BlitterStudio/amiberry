@@ -11248,6 +11248,8 @@ static NOINLINE void fill_icache030_miss(uae_u32 addr, struct cache030 *c, uae_u
 		}
 	} CATCH (prb2) {
 		// Bus error/MMU access fault: Delayed exception.
+		if (currprefs.mmu_model == 68030)
+			mmu030_page_fault_held();
 		regs.cacheholdingdata_valid = 0;
 		regs.cacheholdingaddr020 = 0xffffffff;
 		regs.cacheholdingdata020 = 0xffffffff;
