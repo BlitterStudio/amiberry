@@ -47,10 +47,6 @@ class Connection(IpcConnection):
             raise RuntimeError(f"GET_CPU_REGS response missing D1 or PC: {reply}")
         return int(d1.group(1), 16), int(pc.group(1), 16)
 
-    def read_d1(self):
-        d1, _ = self.cpu_regs()
-        return d1
-
 
 def wait_for(predicate, timeout, description):
     deadline = time.monotonic() + timeout
@@ -149,15 +145,20 @@ def main():
                     wait_for_cpu_text(output, "CPU emulation runs on the main thread.",
                                       main_before + 1, 5)
 
-                before = control.read_d1()
+                before_d1, before_pc = control.cpu_regs()
                 time.sleep(0.5)
-                after = control.read_d1()
-                if after == before:
+                after_d1, after_pc = control.cpu_regs()
+                if not all(LOOP_START <= pc < LOOP_START + LOOP_SIZE
+                           for pc in (before_pc, after_pc)):
+                    raise RuntimeError(
+                        f"PC left logical loop after cpu_threaded={target} handoff "
+                        f"(PCs={before_pc:#x}, {after_pc:#x})")
+                if after_d1 == before_d1:
                     regs = "\t".join(control.request("GET_CPU_REGS"))
                     status = "\t".join(control.request("GET_STATUS"))
                     raise RuntimeError(
                         f"CPU stopped after cpu_threaded={target} handoff "
-                        f"(D1={before:#x}, {regs}, {status}):\n"
+                        f"(D1={before_d1:#x}, {regs}, {status}):\n"
                         + "".join(output[-80:]))
         finally:
             try:
