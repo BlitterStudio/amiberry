@@ -1,6 +1,6 @@
 # QEMU-UAE PPC Plugin
 
-Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.3 plus the UAE PPC patch deck. The plugin is loaded at runtime, so Amiberry can keep the emulator core and the QEMU-derived code in separate build and release pipelines.
+Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.4 plus the UAE PPC patch deck. The plugin is loaded at runtime, so Amiberry can keep the emulator core and the QEMU-derived code in separate build and release pipelines.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.3
 
 ## Plugin Source
 
-The plugin is built and released from https://github.com/BlitterStudio/amiberry-qemu-uae, which applies its ordered patch deck to the official QEMU 11.1.3 release archive and publishes per-platform plugin artifacts. Amiberry CI and the AppImage build download a pinned release tag from that repository.
+The plugin is built and released from https://github.com/BlitterStudio/amiberry-qemu-uae, which applies its ordered patch deck to the official QEMU 11.1.4 release archive and publishes per-platform plugin artifacts. Amiberry CI and the AppImage build download a pinned release tag from that repository.
 
 The patch deck descends from:
 
