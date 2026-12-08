@@ -1469,7 +1469,7 @@ static uae_u32 uaelib_demux_common(TrapContext *ctx, uae_u32 ARG0, uae_u32 ARG1,
 #ifdef AMIBERRY
 	if (ARG0 != SERVICE_TRANSPORT_TRAP)
 		write_log("%ld\n", ARG0);
-	if (!currprefs.native_code && ARG0 == SERVICE_TRANSPORT_TRAP)
+	if (!currprefs.native_code && ARG0 == SERVICE_TRANSPORT_TRAP && ARG1 != SERVICE_TRANSPORT_HOST_CLOCK)
 		return service_transport_native_code_denied_result(ARG1);
 	if (!currprefs.native_code && uaelib_host_trap_requires_native_code(ARG0))
 		return uaelib_host_trap_denied_result(ARG0);

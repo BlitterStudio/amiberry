@@ -21,6 +21,12 @@ constexpr uae_u32 SERVICE_TRANSPORT_MAX_TRANSFER_BYTES = 64u * 1024u * 1024u;
 // directly addressable; written RTG memory is marked dirty for the display).
 // Requests: arg2=handle, arg3=request pointer, arg4=request length,
 // arg5=guest pointer to {reply pointer, reply length}, two big-endian u32s.
+// Host clock (7), available without native-code access or a renderer:
+// arg2 is the MGLC cookie; arg3=0 returns that cookie, arg3=1 returns
+// monotonic microseconds modulo 2^31. Bit 31 is reserved for errors.
+// Subtract samples modulo 2^31; intervals must be shorter than one wrap.
+constexpr uae_u32 SERVICE_TRANSPORT_HOST_CLOCK = 7;
+constexpr uae_u32 SERVICE_TRANSPORT_HOST_CLOCK_MAGIC = 0x4d474c43u;
 
 // Generic trap entry point
 uae_u32 service_transport_uaelib(TrapContext* ctx, uae_u32 operation, uae_u32 arg2,

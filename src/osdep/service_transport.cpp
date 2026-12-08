@@ -3,6 +3,7 @@
  * and transfer bounds only. */
 #include "sysdeps.h"
 #include "uae/dlopen.h"
+#include "uae/time.h"
 #include "service_transport.h"
 #include "minigl_display.h"
 #include "options.h"
@@ -240,6 +241,14 @@ static uae_u32 commit_output(TrapContext* ctx, uae_u32 generation, uaecptr addre
 uae_u32 service_transport_uaelib(TrapContext* ctx, uae_u32 operation, uae_u32 arg2,
 	uae_u32 arg3, uae_u32 arg4, uae_u32 arg5)
 {
+	if (operation == SERVICE_TRANSPORT_HOST_CLOCK) {
+		if (arg2 != SERVICE_TRANSPORT_HOST_CLOCK_MAGIC || arg3 > 1)
+			return SERVICE_TRANSPORT_ERROR_INVALID;
+		if (arg3 == 0)
+			return SERVICE_TRANSPORT_HOST_CLOCK_MAGIC;
+		return static_cast<uae_u32>(uae_time() / 1000) & 0x7fffffffu;
+	}
+
 	uae_u32 generation;
 	{
 		const std::lock_guard<std::mutex> lock(g_plugin_mutex);
