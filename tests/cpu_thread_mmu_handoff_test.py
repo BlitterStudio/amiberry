@@ -17,6 +17,8 @@ from ipc_actions_test import Connection as IpcConnection, HEADLESS_SDL_ENV
 
 ROM_CODE = Path(__file__).resolve().parent / "data/mmu030/cpu_thread_handoff.bin"
 ROM_SIZE = 512 * 1024
+LOOP_START = 0x80030000
+LOOP_SIZE = 10
 
 
 def make_rom(path):
@@ -123,7 +125,7 @@ def main():
                 return
 
             wait_for(
-                lambda: (pair if (pair := control.cpu_regs())[1] & 0xFFFFFFFC == 0x80030000
+                lambda: (pair if LOOP_START <= (pair := control.cpu_regs())[1] < LOOP_START + LOOP_SIZE
                          else None),
                 10, "ROM to reach translated loop")
             wait_for_cpu_text(output, "CPU emulation runs on the CPU thread.", 1, 5)
