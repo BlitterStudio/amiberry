@@ -1867,8 +1867,9 @@ static void handle_drop_file_event(const SDL_Event& event)
 
 	if (strcasecmp(ext.c_str(), ".uae") == 0 || strcasecmp(ext.c_str(), ".rp9") == 0)
 	{
-		// Load configuration or self-contained RP9 package
-		uae_restart(&currprefs, -1, dropped_file);
+		// Load configuration or self-contained RP9 package; the loaded
+		// configuration's start_gui decides whether the GUI opens again.
+		uae_restart(&currprefs, 1, dropped_file);
 		gui_running = false;
 	}
 	else if (strcasecmp(ext.c_str(), ".adf") == 0 || strcasecmp(ext.c_str(), ".adz") == 0 || strcasecmp(ext.c_str(), ".dms") == 0 || strcasecmp(ext.c_str(), ".ipf") == 0 || strcasecmp(ext.c_str(), ".zip") == 0 || strcasecmp(ext.c_str(), ".7z") == 0)
