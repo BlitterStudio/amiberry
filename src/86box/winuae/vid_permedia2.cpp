@@ -215,20 +215,9 @@ typedef struct permedia2_t
 
 static void permedia2_updatemapping(permedia2_t *permedia2);
 
-static int permedia2_vsync_enabled(permedia2_t *permedia2)
-{
-	if (permedia2->intena & 0x10) {
-		return 1;
-	}
-	return 0;
-}
-
 static void permedia2_update_irqs(permedia2_t *permedia2)
 {
-	if (permedia2->vblank_irq > 0 && permedia2_vsync_enabled(permedia2)) {
-		permedia2->intreq |= 0x10;
-		pci_set_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
-	} else if (permedia2->intreq & permedia2->intena & 0x02) {
+	if (permedia2->intreq & permedia2->intena & 0x12) {
 		pci_set_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
 	} else {
 		pci_clear_irq(permedia2->pci_slot, PCI_INTA, &permedia2->irq_state);
@@ -248,6 +237,7 @@ static void permedia2_vblank_start(svga_t *svga)
 	permedia2_t *permedia2 = (permedia2_t *)svga->priv;
 	if (permedia2->vblank_irq >= 0) {
 		permedia2->vblank_irq = 1;
+		permedia2->intreq |= 0x10;
 		permedia2_update_irqs(permedia2);
 	}
 }
@@ -351,6 +341,25 @@ static uint8_t permedia2_in(uint16_t addr, void *p)
 			return svga->crtc[svga->crtcreg];
 	}
 	return svga_in(addr, svga);
+}
+
+/* Pel panning (AR13) as in the PCem version: the 15/16 bit modes pan by one
+   pixel, the 24 bit modes by bytes. */
+static void permedia2_adjust_panning(svga_t *svga)
+{
+	int pan = svga->attrregs[0x13] & 7;
+
+	switch (svga->bpp)
+	{
+		case 15:
+		case 16:
+			svga->scrollcache = (pan & 4) ? 1 : 0;
+			break;
+		case 24:
+			svga->scrollcache = 0;
+			svga->panning_src = pan >> 1;
+			break;
+	}
 }
 
 static void permedia2_recalctimings(svga_t *svga)
@@ -484,7 +493,7 @@ static void permedia2_hwcursor_draw(svga_t *svga, int displine)
 		dat[0] = permedia2->ramdac_cram[(addr + addradd) & 1023];
 		dat[1] = permedia2->ramdac_cram[(addr + 0x200 + addradd) & 1023];
 		for (int xx = 0; xx < 8; xx++) {
-			if (offset >= 0 && svga->x_add + offset < width) {
+			if (offset >= 0 && svga->x_add + offset >= 0 && svga->x_add + offset < width) {
 				int cidx = 0;
 				int comp = 0;
 				int cval = ((dat[1] & 0x80) ? 2 : 0) | ((dat[0] & 0x80) ? 1 : 0);
@@ -1429,8 +1438,8 @@ static void permedia2_blit(permedia2_t *permedia2)
 	}
 
 	permedia2->gp_dst = (permedia2->gp_regs[REG_FBWINDOWBASE >> 3] + gp_pixeloffset) * permedia2->gp_bpp;
-	/* FBSourceDelta already includes FBSourceBase - FBWindowBase. */
-	permedia2->gp_src = (permedia2->gp_regs[REG_FBWINDOWBASE >> 3] + gp_pixeloffset + gp_srcoffset - gp_packedlimitrel) * permedia2->gp_bpp;
+	/* FBSourceOffset is only the XY delta; the copy source base is FBSourceBase. */
+	permedia2->gp_src = (permedia2->gp_regs[REG_FBSOURCEBASE >> 3] + gp_pixeloffset + gp_srcoffset - gp_packedlimitrel) * permedia2->gp_bpp;
 
 	permedia2->gp_srcbytesperline = permedia2->gp_pitch * permedia2->gp_bpp;
 	/* FBReadMode is copied into FBWriteConfig; a later write overrides the pitch. */
@@ -1638,10 +1647,7 @@ static void permedia2_mmio_write_l(uint32_t addr, uint32_t val, void *p)
 		} else if (reg == REG_FBSOURCEDELTA) {
 			int x = TOSIGN12(val >> 0);
 			int y = TOSIGN12(val >> 16);
-			int offset = y * permedia2->gp_pitch + x;
-			offset += permedia2->gp_regs[REG_FBSOURCEBASE >> 3] & 0xffffff;
-			offset -= permedia2->gp_regs[REG_FBWINDOWBASE >> 3] & 0xffffff;
-			permedia2->gp_regs[REG_FBSOURCEOFFSET >> 3] = offset;
+			permedia2->gp_regs[REG_FBSOURCEOFFSET >> 3] = y * permedia2->gp_pitch + x;
 		} else if (reg == REG_FBWINDOWBASE) {
 			permedia2->gp_regs[REG_FBSOURCEBASE >> 3] = val & 0xffffff;
 		} else if (reg == REG_CONFIG) {
@@ -1753,6 +1759,7 @@ static void permedia2_mmio_write_l(uint32_t addr, uint32_t val, void *p)
 		{
 			case 0x08:
 				permedia2->intena = val;
+				permedia2_update_irqs(permedia2);
 				break;
 			case 0x10:
 				if (val & 0x10) {
@@ -1812,10 +1819,22 @@ static uint32_t permedia2_mmio_readl(uint32_t addr, void *p)
 				v = permedia2->intreq;
 				break;
 			case 0x18:
-				v = 0x100;
+				/* InFIFOSpace: the real card reads 0x102 when idle. */
+				v = 0x102;
 				break;
 			case 0x20:
-				v = permedia2->gp_outfifocnt;
+				/* The output FIFO is 8 words deep. On the real card a Sync that
+				 * finds it full waits and its words enter as the host reads (5 Syncs
+				 * give 2 4 6 8 8 words, then 10 are read). Here the words beyond 8
+				 * wait in gp_outfifo and only the count is limited.
+				 */
+				v = permedia2->gp_outfifocnt < 8 ? permedia2->gp_outfifocnt : 8;
+			break;
+			case 0x50:
+				v = permedia2->linear_byte_control[0];
+				break;
+			case 0x58:
+				v = permedia2->linear_byte_control[1];
 				break;
 		}
 		//pclog("control read %08x = %08x\n", addr, v);
@@ -1851,7 +1870,13 @@ static uint8_t permedia2_mmio_read(uint32_t addr, void *p)
 static uint8_t permedia2_read_linear1(uint32_t addr, void *p)
 {
 	svga_t *svga = (svga_t*)p;
+	permedia2_t *permedia2 = (permedia2_t*)svga->priv;
 
+	if (permedia2->linear_byte_control[0] == 1) {
+		addr ^= 3;
+	} else if (permedia2->linear_byte_control[0] == 2) {
+		addr ^= 1;
+	}
 	uint8_t *fbp = (uint8_t*)(&svga->vram[addr & svga->vram_mask]);
 	uint8_t v = *fbp;
 	return v;
@@ -1861,10 +1886,14 @@ static uint16_t permedia2_readw_linear1(uint32_t addr, void *p)
 	svga_t *svga = (svga_t*)p;
 	permedia2_t *permedia2 = (permedia2_t*)svga->priv;
 
+	/* Mode 1 reverses the dword: the word is in the other half, bytes swapped. */
+	if (permedia2->linear_byte_control[0] == 1) {
+		addr ^= 2;
+	}
 	uint16_t *fbp = (uint16_t*)(&svga->vram[addr & svga->vram_mask]);
 	uint16_t v = *fbp;
 
-	if (permedia2->linear_byte_control[0] == 2) {
+	if (permedia2->linear_byte_control[0] == 1 || permedia2->linear_byte_control[0] == 2) {
 		v = (v >> 8) | (v << 8);
 	}
 
@@ -1891,7 +1920,13 @@ static uint32_t permedia2_readl_linear1(uint32_t addr, void *p)
 static uint8_t permedia2_read_linear2(uint32_t addr, void *p)
 {
 	svga_t *svga = (svga_t *)p;
+	permedia2_t *permedia2 = (permedia2_t *)svga->priv;
 
+	if (permedia2->linear_byte_control[1] == 1) {
+		addr ^= 3;
+	} else if (permedia2->linear_byte_control[1] == 2) {
+		addr ^= 1;
+	}
 	uint8_t *fbp = (uint8_t *)(&svga->vram[addr & svga->vram_mask]);
 	uint8_t v = *fbp;
 	return v;
@@ -1901,10 +1936,14 @@ static uint16_t permedia2_readw_linear2(uint32_t addr, void *p)
 	svga_t *svga = (svga_t *)p;
 	permedia2_t *permedia2 = (permedia2_t *)svga->priv;
 
+	/* Mode 1 reverses the dword: the word is in the other half, bytes swapped. */
+	if (permedia2->linear_byte_control[1] == 1) {
+		addr ^= 2;
+	}
 	uint16_t *fbp = (uint16_t *)(&svga->vram[addr & svga->vram_mask]);
 	uint16_t v = *fbp;
 
-	if (permedia2->linear_byte_control[1] == 2) {
+	if (permedia2->linear_byte_control[1] == 1 || permedia2->linear_byte_control[1] == 2) {
 		v = (v >> 8) | (v << 8);
 	}
 
@@ -1931,7 +1970,13 @@ static uint32_t permedia2_readl_linear2(uint32_t addr, void *p)
 static void permedia2_write_linear1(uint32_t addr, uint8_t val, void *p)
 {
 	svga_t *svga = (svga_t*)p;
+	permedia2_t *permedia2 = (permedia2_t*)svga->priv;
 
+	if (permedia2->linear_byte_control[0] == 1) {
+		addr ^= 3;
+	} else if (permedia2->linear_byte_control[0] == 2) {
+		addr ^= 1;
+	}
 	addr &= svga->vram_mask;
 	uint8_t *fbp = (uint8_t*)(&svga->vram[addr]);
 	*fbp = val;
@@ -1942,7 +1987,11 @@ static void permedia2_writew_linear1(uint32_t addr, uint16_t val, void *p)
 	svga_t *svga = (svga_t*)p;
 	permedia2_t *permedia2 = (permedia2_t*)svga->priv;
 
-	if (permedia2->linear_byte_control[0] == 2) {
+	/* Mode 1 reverses the dword: the word is in the other half, bytes swapped. */
+	if (permedia2->linear_byte_control[0] == 1) {
+		addr ^= 2;
+	}
+	if (permedia2->linear_byte_control[0] == 1 || permedia2->linear_byte_control[0] == 2) {
 		val = (val >> 8) | (val << 8);
 	}
 
@@ -1972,7 +2021,13 @@ static void permedia2_writel_linear1(uint32_t addr, uint32_t val, void *p)
 static void permedia2_write_linear2(uint32_t addr, uint8_t val, void *p)
 {
 	svga_t *svga = (svga_t *)p;
+	permedia2_t *permedia2 = (permedia2_t *)svga->priv;
 
+	if (permedia2->linear_byte_control[1] == 1) {
+		addr ^= 3;
+	} else if (permedia2->linear_byte_control[1] == 2) {
+		addr ^= 1;
+	}
 	addr &= svga->vram_mask;
 	uint8_t *fbp = (uint8_t *)(&svga->vram[addr]);
 	*fbp = val;
@@ -1983,7 +2038,11 @@ static void permedia2_writew_linear2(uint32_t addr, uint16_t val, void *p)
 	svga_t *svga = (svga_t *)p;
 	permedia2_t *permedia2 = (permedia2_t *)svga->priv;
 
-	if (permedia2->linear_byte_control[1] == 2) {
+	/* Mode 1 reverses the dword: the word is in the other half, bytes swapped. */
+	if (permedia2->linear_byte_control[1] == 1) {
+		addr ^= 2;
+	}
+	if (permedia2->linear_byte_control[1] == 1 || permedia2->linear_byte_control[1] == 2) {
 		val = (val >> 8) | (val << 8);
 	}
 
@@ -2204,6 +2263,7 @@ static void *permedia2_init(const device_t *info)
 	permedia2->pci_regs[0x3f] = 0xff;
 
 	svga->vsync_callback = permedia2_vblank_start;
+	svga->adjust_panning = permedia2_adjust_panning;
 	/* 0x3c6 is the SDAC's command register, the pixel mask stays open */
 	svga->dac_mask = 0xff;
 

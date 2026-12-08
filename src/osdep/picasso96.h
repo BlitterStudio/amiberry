@@ -680,6 +680,7 @@ struct picasso_vidbuf_description {
 	int ohost_mode, orgbformat;
 	int full_refresh;
 	int set_panning_called;
+	int setsplitposition_called;
 	int rtg_clear_flag;
 	bool picasso_active;
 	bool picasso_changed;

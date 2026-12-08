@@ -649,6 +649,7 @@ banshee_recalctimings(svga_t *svga)
 #endif
 
     svga->interlace = 0;
+    svga->adv_flags &= ~FLAG_NO_SHIFT3;
 
 #ifdef UAE
     /* WinUAE: use the desktop pixel format whenever the video processor
@@ -684,11 +685,14 @@ banshee_recalctimings(svga_t *svga)
             svga->rowcount = 1;
         else
             svga->rowcount = 0;
+
+        svga->adv_flags |= FLAG_NO_SHIFT3;
         if (banshee->vidProcCfg & VIDPROCCFG_DESKTOP_TILE)
-            svga->rowoffset = ((banshee->vidDesktopOverlayStride & 0x3fff) * 128) >> 3;
+            svga->rowoffset = ((banshee->vidDesktopOverlayStride & 0x3fff) * 128) >> 0;
         else
-            svga->rowoffset = (banshee->vidDesktopOverlayStride & 0x3fff) >> 3;
-        svga->memaddr_latch                = banshee->vidDesktopStartAddr >> 2;
+            svga->rowoffset = (banshee->vidDesktopOverlayStride & 0x3fff) >> 0;
+        svga->memaddr_latch = banshee->vidDesktopStartAddr;
+
         banshee->desktop_stride_tiled = (banshee->vidDesktopOverlayStride & 0x3fff) * 128 * 32;
 #if 0
         banshee_log("Extended shift out %i rowoffset=%i %02x\n", VIDPROCCFG_DESKTOP_PIX_FORMAT, svga->rowoffset, svga->crtc[1]);

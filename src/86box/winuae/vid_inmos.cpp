@@ -90,7 +90,7 @@ static void inmos_hwcursor_draw(svga_t *svga, int displine)
 	for (int x = 0; x < 8; x++) {
 		uint16_t dat = inmos->regs[0x200 + ((addr + x) & 0x1ff)];
 		for (int xx = 0; xx < 8; xx++) {
-			if (offset >= 0 && svga->x_add + offset < width) {
+			if (offset >= 0 && svga->x_add + offset >= 0 && svga->x_add + offset < width) {
 				int cidx = ((dat & 0x0002) ? 2 : 0) | ((dat & 0x0001) ? 1 : 0);
 				if (cidx > 0) {
 					p[svga->x_add + offset] = inmos->hwcursor_col[cidx];

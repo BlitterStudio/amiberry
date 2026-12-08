@@ -647,6 +647,17 @@ get_et4000_addr(uint32_t addr, void *priv)
     return addr;
 }
 
+#ifdef UAE
+/* WinUAE: AR13 pans by whole pixels in the 256 colour packed pixel modes,
+   which Picasso96 uses for horizontal scrolling. */
+static void
+et4000_adjust_panning(svga_t *svga)
+{
+    if ((svga->bpp == 8) && ((svga->gdcreg[5] & 0x60) >= 0x40))
+        svga->scrollcache = svga->attrregs[0x13] & 7;
+}
+#endif
+
 static void
 et4000_recalctimings(svga_t *svga)
 {
@@ -972,6 +983,8 @@ et4000_init(const device_t *info)
     dev->svga.adv_flags    |= FLAG_EXT_AR;
 
 #ifdef UAE
+    dev->svga.adjust_panning = et4000_adjust_panning;
+
     /* Domino and oMniBus: gfxboard.cpp accesses the VRAM through this
        linear mapping, at offset 0x800000 that the decode mask removes. */
     mem_mapping_add(&dev->linear_mapping, 0, dev->vram_size,

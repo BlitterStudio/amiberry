@@ -834,7 +834,12 @@ svga_render_indexed_gfx(svga_t *svga, bool highres, bool combine8bits)
     if (!(svga->changedvram[changed_offset] || svga->changedvram[changed_offset + 1] || svga->fullchange))
         return;
     p = &svga->monitor->target_buffer->line[svga->displine + svga->y_add][svga->x_add];
+#ifdef UAE
+    // The target bitmap reserves a left guard for panned scanlines.
+    if (p < svga->monitor->target_buffer->dat)
+#else
     if (p < svga->monitor->target_buffer->line[0])
+#endif
         return;
 
     if (svga->render_line_offset) {
@@ -1256,9 +1261,9 @@ svga_render_8bpp_clone_highres(svga_t *svga)
 }
 
 // TODO: Integrate more of this into the generic paletted renderer --GM
-#if 0
+#if 1
 void
-svga_render_8bpp_lowres(svga_t *svga)
+svga_render_8bpp_lowres_fb(svga_t *svga)
 {
     int       x;
     uint32_t *p;
@@ -1330,7 +1335,7 @@ svga_render_8bpp_lowres(svga_t *svga)
 }
 
 void
-svga_render_8bpp_highres(svga_t *svga)
+svga_render_8bpp_highres_fb(svga_t *svga)
 {
     int       x;
     uint32_t *p;

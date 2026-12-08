@@ -598,6 +598,28 @@ et4000w32p_in(uint16_t addr, void *priv)
     return svga_in(addr, svga);
 }
 
+#ifdef UAE
+/* WinUAE: AR13 pans by dot clocks in the packed pixel modes. That's whole
+   pixels in 8 bit and half pixels in 15/16 bit modes; 24/32 bit modes pan
+   by bytes. Picasso96 scrolls with it. */
+static void
+et4000w32p_adjust_panning(svga_t *svga)
+{
+    int pan = svga->attrregs[0x13] & 7;
+
+    if ((svga->gdcreg[5] & 0x60) < 0x40)
+        return;
+    if (svga->bpp == 8) {
+        svga->scrollcache = pan;
+    } else if ((svga->bpp == 15) || (svga->bpp == 16)) {
+        svga->scrollcache = pan >> 1;
+    } else if ((svga->bpp == 24) || (svga->bpp == 32)) {
+        svga->scrollcache = 0;
+        svga->panning_src = pan & 3;
+    }
+}
+#endif
+
 static void
 et4000w32p_recalctimings(svga_t *svga)
 {
@@ -730,10 +752,19 @@ et4000w32p_recalctimings(svga_t *svga)
                 switch (svga->bpp) {
                     case 8:
                         svga->map8 = svga->pallook;
+#ifdef UAE
+                        /* The VRAM is packed: show it as a frame buffer, the
+                           VGA shifter emulation breaks pel panning. */
+                        if (svga->lowres)
+                            svga->render = svga_render_8bpp_lowres_fb;
+                        else
+                            svga->render = svga_render_8bpp_highres_fb;
+#else
                         if (svga->lowres)
                             svga->render = svga_render_8bpp_lowres;
                         else
                             svga->render = svga_render_8bpp_highres;
+#endif
                         break;
                     case 15:
                         if (svga->lowres || (svga->seqregs[1] & 8))
@@ -3058,6 +3089,9 @@ et4000w32p_init(const device_t *info)
 
     et4000->vram_mask        = (et4000->vram_size << 20) - 1;
     et4000->svga.decode_mask = (et4000->vram_size << 20) - 1;
+#ifdef UAE
+    et4000->svga.adjust_panning = et4000w32p_adjust_panning;
+#endif
 
     et4000->ramdac_type = BUILT_IN;
     et4000->svga.crtc[0x31] = 0x40;

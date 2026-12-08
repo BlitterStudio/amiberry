@@ -969,6 +969,26 @@ s3_virge_in(uint16_t addr, void *priv)
     return ret;
 }
 
+#ifdef UAE
+/* WinUAE: Picasso96 pans with AR13, two steps per pixel as in VGA 256 colour
+   mode, in the 8/15/16 bit modes. When the streams processor shows the screen
+   its primary start address is a byte address, which pans the 15/16/24 bit
+   modes, and AR13 only pans the 8 bit modes. */
+static void
+s3_virge_adjust_panning(svga_t *svga)
+{
+    const virge_t *virge   = (virge_t *) svga->priv;
+    const int      streams = ((svga->crtc[0x67] & 0x0c) == 0x0c) && (virge->chip < S3_VIRGEGX2);
+
+    if ((svga->bpp == 8) || (!streams && ((svga->bpp == 15) || (svga->bpp == 16))))
+        svga->scrollcache = (svga->attrregs[0x13] & 7) >> 1;
+    else
+        svga->scrollcache = 0;
+    if (streams)
+        svga->panning_src = ((virge->streams.buffer_ctrl & 1) ? virge->streams.pri_fb1 : virge->streams.pri_fb0) & 3;
+}
+#endif
+
 static void
 s3_virge_recalctimings(svga_t *svga)
 {
@@ -6273,6 +6293,9 @@ s3_virge_init(const device_t *info)
               s3_virge_overlay_draw);
     virge->svga.hwcursor.cur_ysize = 64;
     virge->svga.conv_16to32        = tvp3026_conv_16to32;
+#ifdef UAE
+    virge->svga.adjust_panning = s3_virge_adjust_panning;
+#endif
 
     if (bios_fn != NULL) {
         if (virge->type == S3_VIRGE_GX2)

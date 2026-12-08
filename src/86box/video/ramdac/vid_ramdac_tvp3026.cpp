@@ -112,7 +112,7 @@ tvp3026_set_bpp(tvp3026_ramdac_t *ramdac, svga_t *svga)
         }
     }
 #ifdef UAE
-    gfxchip_video_rbswap(svga->swaprb);
+    gfxchip_video_rbswap(svga->swaprb && svga->bpp == 24);
 #endif
     svga_recalctimings(svga);
 }

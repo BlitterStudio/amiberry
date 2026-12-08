@@ -2032,6 +2032,27 @@ gd543x_recalc_mapping(gd54xx_t *gd54xx)
     }
 }
 
+#ifdef UAE
+/* WinUAE: in the extended modes AR13 pans by dot clocks. A dot clock carries
+   a byte in the 16 bit modes before the 5434 and in the 24 bit modes before
+   the 5446, a whole pixel otherwise. Picasso96 scrolls with it. */
+static void
+gd54xx_adjust_panning(svga_t *svga)
+{
+    int pan = svga->attrregs[0x13] & 7;
+
+    if (!(svga->seqregs[0x07] & CIRRUS_SR7_BPP_SVGA))
+        return;
+    if (((svga->bpp == 15) || (svga->bpp == 16)) && !gd54xx_is_5434(svga))
+        pan >>= 1;
+    if ((svga->bpp == 24) && (svga->crtc[0x27] < CIRRUS_ID_CLGD5446)) {
+        svga->panning_src = pan;
+        pan               = 0;
+    }
+    svga->scrollcache = pan;
+}
+#endif
+
 static void
 gd54xx_recalctimings(svga_t *svga)
 {
@@ -2122,9 +2143,9 @@ gd54xx_recalctimings(svga_t *svga)
     svga->map8 = svga->pallook;
     if (svga->seqregs[0x07] & CIRRUS_SR7_BPP_SVGA) {
         if (linedbl)
-            svga->render = svga_render_8bpp_lowres;
+            svga->render = svga_render_8bpp_lowres_fb;
         else
-            svga->render = svga_render_8bpp_highres;
+            svga->render = svga_render_8bpp_highres_fb;
     } else if (svga->gdcreg[5] & 0x40)
         svga->render = svga_render_8bpp_lowres;
 
@@ -2256,9 +2277,9 @@ gd54xx_recalctimings(svga_t *svga)
                         case CIRRUS_SR7_BPP_8:
                             svga->bpp = 8;
                             if (linedbl)
-                                svga->render = svga_render_8bpp_lowres;
+                                svga->render = svga_render_8bpp_lowres_fb;
                             else {
-                                svga->render = svga_render_8bpp_highres;
+                                svga->render = svga_render_8bpp_highres_fb;
                             }
                             break;
 
@@ -5671,6 +5692,7 @@ gd54xx_init(const device_t *info)
     /* Frame buffer only mode except in the VGA planar and text modes */
     svga->fb_only = -1;
     svga->fb_auto = 1;
+    svga->adjust_panning = gd54xx_adjust_panning;
     if (gd54xx->pci)
         gd54xx->int_line = 1;
 #endif

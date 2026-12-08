@@ -4468,6 +4468,7 @@ static uae_u32 REGPARAM2 picasso_SetSplitPosition(TrapContext *ctx)
 
 	auto pos = static_cast<uae_s16>(trap_get_dreg(ctx, 0));
 	trap_put_word(ctx, bi + PSSO_BoardInfo_YSplit, pos);
+	vidinfo->setsplitposition_called = 1;
 	pos--;
 	if (pos != vidinfo->splitypos) {
 		vidinfo->splitypos = pos;
@@ -4486,10 +4487,15 @@ static uae_u32 REGPARAM2 picasso_SetSplitPosition(TrapContext *ctx)
 
 // SetSplitPosition stores the split in BoardInfo, so this is the value
 // P96 expects to be shown. Used when the display is reopened and after
-// a state restore, both of which would otherwise drop the split.
+// a state restore, both of which would otherwise drop the split. P96
+// versions without screen dragging never call SetSplitPosition() and leave
+// BoardInfo YSplit undefined, so it is only valid once the call happened.
 int picasso_get_splitypos(int monid)
 {
 	if (monid != currprefs.rtgboards[0].monitor_id || !boardinfo) {
+		return -1;
+	}
+	if (!picasso_vidinfo[monid].setsplitposition_called) {
 		return -1;
 	}
 	if (!trap_valid_address(nullptr, boardinfo + PSSO_BoardInfo_YSplit, 2)) {
@@ -7976,6 +7982,7 @@ static void inituaegfxfuncs(TrapContext *ctx, uaecptr start, uaecptr ABI)
 static void picasso_reset2(int monid)
 {
 	struct picasso96_state_struct *state = &picasso96_state[monid];
+	struct picasso_vidbuf_description *vidinfo = &picasso_vidinfo[monid];
 	if (!monid && currprefs.rtg_multithread) {
 		if (!render_pipe) {
 			render_pipe = xmalloc(smp_comm_pipe, 1);
@@ -8015,6 +8022,9 @@ static void picasso_reset2(int monid)
 		resetpalette(state);
 		state->dualclut = false;
 		state->advDragging = false;
+		vidinfo->setsplitposition_called = 0;
+		vidinfo->set_panning_called = 0;
+		vidinfo->splitypos = -1;
 		InitPicasso96(monid);
 	}
 
@@ -8266,6 +8276,7 @@ void restore_p96_finish ()
 			setspriteimage(nullptr, boardinfo);
 		}
 		struct picasso_vidbuf_description *svidinfo = &picasso_vidinfo[currprefs.rtgboards[0].monitor_id];
+		svidinfo->setsplitposition_called = (p96_restored_flags & 256) != 0;
 		svidinfo->splitypos = picasso_get_splitypos(currprefs.rtgboards[0].monitor_id);
 		svidinfo->full_refresh = 1;
 
@@ -8371,7 +8382,8 @@ uae_u8 *save_p96 (size_t *len, uae_u8 *dstptr)
 		dstbak = dst = xmalloc (uae_u8, 2 * 3 * 256 + 1000);
 	save_u32 (2);
 	save_u32 ((ad->picasso_on ? 1 : 0) | (set_gc_called ? 2 : 0) | (vidinfo->set_panning_called ? 4 : 0) |
-		(hwsprite ? 8 : 0) | (cursorvisible ? 16 : 0) | (interrupt_enabled ? 32 : 0) | 64 | 128);
+		(hwsprite ? 8 : 0) | (cursorvisible ? 16 : 0) | (interrupt_enabled ? 32 : 0) | 64 | 128 |
+		(picasso_vidinfo[currprefs.rtgboards[0].monitor_id].setsplitposition_called ? 256 : 0));
 	save_u32 (currprefs.rtgboards[0].rtgmem_size);
 	save_u32 (state->Address);
 	save_u32 (state->RGBFormat);
