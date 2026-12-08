@@ -41,15 +41,17 @@ static int capture_init (void)
 	//HRESULT hr;
 	//DSCBUFFERDESC sound_buffer_rec;
 	//WAVEFORMATEX wavfmt;
-	TCHAR *name = nullptr;
+	const TCHAR *name = _T("default");
 	int samplerate = 44100;
 	SDL_AudioDeviceID device_id = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
 	if (currprefs.sampler_freq)
 		samplerate = currprefs.sampler_freq;
 
-	name = record_devices[currprefs.samplersoundcard]->name;
-	if (record_devices[currprefs.samplersoundcard] != nullptr)
-		device_id = static_cast<SDL_AudioDeviceID>(record_devices[currprefs.samplersoundcard]->id);
+	const int card = currprefs.samplersoundcard;
+	if (card >= 0 && card < MAX_SOUND_DEVICES && record_devices[card] != nullptr) {
+		name = record_devices[card]->name;
+		device_id = static_cast<SDL_AudioDeviceID>(record_devices[card]->id);
+	}
 	//wavfmt.wFormatTag = WAVE_FORMAT_PCM;
 	//wavfmt.nChannels = 2;
 	//wavfmt.nSamplesPerSec = samplerate;
