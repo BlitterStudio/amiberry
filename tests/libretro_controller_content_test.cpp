@@ -10,17 +10,18 @@
 //   (cd "$tmp/run" && env -u AMIBERRY_CONFIG_DIR AMIBERRY_HOME_DIR="$PWD" \
 //     HOME="$PWD" XDG_CONFIG_HOME="$PWD" XDG_DATA_HOME="$PWD" ../test)
 
-#include "libretro.h"
-#include "sysdeps.h"
-#include "options.h"
-#include "memory.h"
-
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+
+#include "libretro.h"
+#include "sysdeps.h"
+#include "options.h"
+#include "memory.h"
 
 namespace {
 
@@ -126,6 +127,60 @@ void expect_cd32_play(const char* message)
 	expect(port1_serial(), 0xff, "released CD32 Play and unchanged pad ID");
 }
 
+void check_savestate_preflight()
+{
+	constexpr unsigned address = 0x1000;
+	// The idle ROM leaves the boot ROM mapped over low addresses.
+	auto* chip_ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+	expect(chip_ram && retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) > address, true,
+		"the frontend can access the guest's chip RAM");
+	chip_ram[address] = 0x5a;
+	std::vector<uint8_t> state(retro_serialize_size());
+	expect(retro_serialize(state.data(), state.size()), true, "serialize a running guest");
+
+	// Strip the optional CONF and LOG chunks and keep the first END, as
+	// older tools did; a frontend can still hand back a padded buffer.
+	constexpr uint8_t end[] = {'E', 'N', 'D', ' ', 0, 0, 0, 8};
+	size_t first_end = 0;
+	for (size_t pos = 0; state.size() - pos >= sizeof end;) {
+		if (!std::memcmp(state.data() + pos, end, sizeof end)) {
+			first_end = pos + sizeof end;
+			break;
+		}
+		const auto* len = state.data() + pos + 4;
+		const auto size = (uint32_t(len[0]) << 24) | (uint32_t(len[1]) << 16)
+			| (uint32_t(len[2]) << 8) | uint32_t(len[3]);
+		const size_t chunk = size_t(size) + 4 - (size & 3);
+		if (size <= 12 || chunk > state.size() - pos)
+			break;
+		pos += chunk;
+	}
+	expect(first_end != 0, true, "find the first END in the saved state");
+	std::vector<uint8_t> stripped(state.begin(), state.begin() + first_end);
+	stripped.resize(first_end + 257);
+	chip_ram[address] = 0x83;
+	expect(retro_unserialize(stripped.data(), stripped.size()), true, "accept a padded first-END state");
+
+	constexpr char malformed[] = "ASF ";
+	expect(retro_unserialize(malformed, sizeof malformed - 1), false, "refuse an incomplete state");
+	std::vector<uint8_t> external(state.begin(), state.begin() + first_end);
+	constexpr char conf[] = "hardfile2=rw,DH0:/amiberry-ios-hdf/test/disk.hdf,32,1,2,512,0,,uae0\n";
+	constexpr uint8_t chunk_header[] = {'C', 'O', 'N', 'F', 0, 0, 0, 12 + sizeof conf, 0, 0, 0, 0};
+	external.insert(external.end(), chunk_header, chunk_header + sizeof chunk_header);
+	external.insert(external.end(), conf, conf + sizeof conf);
+	external.resize(external.size() + 257);
+	expect(retro_unserialize(external.data(), external.size()), false, "refuse external HDF metadata after the first END");
+
+	std::vector<uint8_t> pending(stripped.size());
+	expect(retro_serialize(pending.data(), pending.size()), true, "serialize the queued restore");
+	expect(pending == stripped, true, "both rejected loads left the original state queued");
+	for (int i = 0; i < 3; ++i)
+		retro_run();
+	chip_ram = static_cast<uint8_t*>(retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+	expect(chip_ram != nullptr, true, "the guest still exposes chip RAM after restore");
+	expect(chip_ram[address], 0x5a, "apply the original queued state to the guest");
+}
+
 } // namespace
 
 int main()
@@ -218,6 +273,7 @@ int main()
 	retro_set_controller_port_device(0, joystick_device);
 	retro_run();
 	expect(port1_serial(), 0x1ff, "explicit Joystick overrides the configured CD32 pad");
+	check_savestate_preflight();
 	retro_unload_game();
 	retro_deinit();
 	std::puts("Libretro controller and direct .UAE regression passed");

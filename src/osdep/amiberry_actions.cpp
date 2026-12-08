@@ -117,6 +117,11 @@ bool restore_blocked(std::string* error)
 	return state_operation_pending(error);
 }
 
+bool restore_reset_pending()
+{
+	return quit_program == -UAE_RESET_RESTORE || quit_program == UAE_RESET_RESTORE;
+}
+
 // A scheduled restore (STATE_DORESTORE) runs inside a reset: the emulation
 // loop's reset path restores the file. savestate_check() requests that
 // reset at the next vsync, but neither the settings GUI nor a paused
@@ -126,7 +131,7 @@ bool restore_blocked(std::string* error)
 // A reset that is already pending carries the restore with it.
 void begin_restore()
 {
-	uae_reset(0, 0);
+	uae_reset_for_restore();
 	emulation_requests++;
 }
 
@@ -153,7 +158,8 @@ bool apply_settings(int apply, std::string* error)
 	}
 	// First: a restart in progress also clears emulating, and what is
 	// committed now would not reach the emulation it starts.
-	const bool reset_pending = quit_program <= -UAE_RESET && quit_program >= -UAE_RESET_HARD;
+	const bool reset_pending = restore_reset_pending()
+		|| (quit_program <= -UAE_RESET && quit_program >= -UAE_RESET_HARD);
 	if (quit_program != 0 && !reset_pending) {
 		*error = "The emulator is quitting";
 		return false;
@@ -178,7 +184,7 @@ bool apply_settings(int apply, std::string* error)
 		// from the active mount list, and memory is rebuilt.
 		adopt_pending_mount_list();
 		memory_hardreset(2);
-		if (quit_program == 0)
+		if (quit_program == 0 || restore_reset_pending())
 			uae_reset(1, 1);
 		else
 			quit_program = -UAE_RESET_HARD;
@@ -232,7 +238,20 @@ bool load_config_file(const std::string& requested, std::string* error)
 	}
 	// As the GUI's Load: the file becomes the pending configuration
 	// (the floppies it names are inserted at once).
-	if (!target_cfgfile_load(&changed_prefs, path.c_str(), CONFIG_TYPE_DEFAULT, 0)) {
+	// The loader clears savestate_state and can rewrite savestate_fname
+	// while reading its own statefile options; it must not redirect an
+	// already queued restore of the running guest.
+	const int pending_restore = emulating && (savestate_state == STATE_DORESTORE || savestate_state == STATE_RESTORE)
+		? savestate_state : 0;
+	TCHAR pending_state_file[MAX_DPATH];
+	if (pending_restore)
+		_tcscpy(pending_state_file, savestate_fname);
+	const bool loaded = target_cfgfile_load(&changed_prefs, path.c_str(), CONFIG_TYPE_DEFAULT, 0);
+	if (pending_restore) {
+		savestate_state = pending_restore;
+		_tcscpy(savestate_fname, pending_state_file);
+	}
+	if (!loaded) {
 		*error = "Failed to load configuration: " + requested;
 		return false;
 	}
@@ -375,13 +394,12 @@ bool execute(const request& r, void*, std::string* error)
 		return true;
 
 	case kind::reset: {
-		// uae_reset() ignores a request while another reset or a quit is
-		// pending. Two resets in one drain combine into the stronger one
-		// (hard over keyboard over soft), which covers both requests; a
-		// reset behind a pending quit cannot happen and fails.
+		// An independent reset supersedes a restore-only reset. Two
+		// independent resets in one drain combine into the stronger one
+		// (hard over keyboard over soft).
 		const int requested = r.flag_a ? -UAE_RESET_HARD
 			: r.flag_b ? -UAE_RESET_KEYBOARD : -UAE_RESET;
-		if (quit_program == 0) {
+		if (quit_program == 0 || restore_reset_pending()) {
 			uae_reset(r.flag_a, r.flag_b);
 			emulation_requests++;
 			return true;

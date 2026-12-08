@@ -317,15 +317,15 @@ enum FilePanels {
 	}
 
 	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
-	static func chooseExternalHardfile(replacing path: String? = nil) async -> String? {
-		let title = path == nil ? "Attach Original Hardfile" : "Locate Original Hardfile"
+	static func chooseExternalHardfile(replacing original: (path: String, writable: Bool)? = nil) async -> String? {
+		let title = original == nil ? "Attach Original Hardfile" : "Locate Original Hardfile"
 		do {
-			if let path {
+			if let original {
 				try await Task.detached(priority: .userInitiated) {
-					try ExternalHardfiles.checkGrantRecord(path)
+					try ExternalHardfiles.checkGrantRecord(original.path)
 				}.value
 			}
-			let warning = path == nil
+			let warning = original == nil
 				? "Guest writes change the original. Use a disposable image for this trial. Save states are unavailable while it is attached."
 				: "Amiberry can only reconnect the same file."
 			guard !Task.isCancelled, Alerts.confirm(
@@ -337,12 +337,12 @@ enum FilePanels {
 			let type = UTType(filenameExtension: "hdf") ?? .data
 			guard let file = pick(types: [type], startingAt: "", many: false, directory: folder).first else { return nil }
 			let reference = try await Task.detached(priority: .userInitiated) {
-				try ExternalHardfiles.remember(folder: folder, file: file, replacing: path)
+				try ExternalHardfiles.remember(folder: folder, file: file, replacing: original)
 			}.value
 			return Task.isCancelled ? nil : reference
 		} catch {
 			if !Task.isCancelled {
-				let errorTitle = path == nil ? "Cannot Attach Original" : "Cannot Locate Original"
+				let errorTitle = original == nil ? "Cannot Attach Original" : "Cannot Locate Original"
 				Alerts.show(title: errorTitle, message: error.localizedDescription, buttons: ["OK"])
 			}
 			return nil

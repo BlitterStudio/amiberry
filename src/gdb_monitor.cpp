@@ -558,7 +558,7 @@ MonitorResult GdbMonitor::checkpoint_command(const std::string& command, std::st
 		debug_remote_hold();
 		gdb_server_begin_restore();
 		savestate_state = STATE_DORESTORE;
-		uae_reset(1, 0);
+		uae_reset_for_restore();
 		return MonitorResult::pending;
 	}
 	// A save that cannot open its file would be retried every frame.

@@ -6656,7 +6656,8 @@ static void hsync_handler_post(bool onvsync)
 	rethink_uae_int();
 
 	// check reset and process it immediately, don't wait for vsync
-	if (quit_program == -UAE_RESET || quit_program == -UAE_RESET_KEYBOARD || quit_program == -UAE_RESET_HARD) {
+	if (quit_program == -UAE_RESET || quit_program == -UAE_RESET_KEYBOARD
+		|| quit_program == -UAE_RESET_HARD || quit_program == -UAE_RESET_RESTORE) {
 		quit_program = -quit_program;
 		set_special(SPCFLAG_BRK | SPCFLAG_MODE_CHANGE);
 	}
@@ -6722,7 +6723,10 @@ static bool vsync_do(bool normal)
 	devices_vsync_pre();
 	if (normal) {
 		if (savestate_check()) {
-			uae_reset(0, 0);
+			if (savestate_state == STATE_RESTORE)
+				uae_reset_for_restore();
+			else
+				uae_reset(0, 0);
 			return true;
 		}
 	}
@@ -11392,7 +11396,10 @@ static void vsync_nosync(void)
 	virtual_vsync_check();
 	uae_quit_check();
 	if (savestate_check()) {
-		uae_reset(0, 0);
+		if (savestate_state == STATE_RESTORE)
+			uae_reset_for_restore();
+		else
+			uae_reset(0, 0);
 	}
 }
 

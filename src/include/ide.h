@@ -1,6 +1,7 @@
 #ifndef UAE_IDE_H
 #define UAE_IDE_H
 
+#include "threaddep/thread.h"
 #include "commpipe.h"
 #include "uae/types.h"
 
@@ -123,8 +124,9 @@ struct ide_thread_state
 {
 	struct ide_hdf **idetable;
 	int idetotal;
-	volatile int state;
-	smp_comm_pipe requests;	
+	uae_thread_id thread;
+	uae_sem_t drained;
+	smp_comm_pipe requests;
 };
 
 uae_u32 ide_read_reg (struct ide_hdf *ide, int ide_reg);
@@ -149,6 +151,7 @@ void ata_parse_identity(uae_u8 *out, struct uaedev_config_info *uci, bool *lba, 
 bool ata_get_identity(struct ini_data *ini, uae_u8 *out, bool overwrite);
 
 void start_ide_thread(struct ide_thread_state *its);
+void drain_ide_thread(struct ide_thread_state *its);
 void stop_ide_thread(struct ide_thread_state *its);
 
 uae_u16 adide_decode_word(uae_u16 w);

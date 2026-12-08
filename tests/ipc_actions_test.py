@@ -780,6 +780,7 @@ def check_external_hardfile_states(binary, env, work):
         external_config = os.path.join(work, "external.uae")
         with open(external_config, "w") as f:
             f.write("hardfile2=rw,DH0:/amiberry-ios-hdf/test/disk.hdf,32,1,2,512,0,,uae0\n")
+            f.write("statefile_name=unrelated.uss\n")
         check("stage the external hardfile config", control.request(f"LOAD_CONFIG\t{external_config}") == "OK")
         refused_cfg = os.path.join(work, "refused.uae")
         replies = control.pipeline([f"SAVESTATE\t{state}\t{refused_cfg}", f"LOADSTATE\t{state}", "QUICKSAVE\t0"])
@@ -800,10 +801,49 @@ def check_external_hardfile_states(binary, env, work):
         check("ordinary state is accepted", control.request(f"LOADSTATE\t{state}") == "OK")
         restored = f"STATERESTORE: '{state}'"
         deadline = time.monotonic() + 5
-        while restored not in log_text() and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            current = log_text()
+            if restored in current and current.count("hardreset, memory cleared") > reset_count:
+                break
             time.sleep(0.05)
         check("ordinary state reaches restore and emulation resumes",
-              restored in log_text() and control.request("GET_FPS").startswith("OK\t"))
+              restored in log_text() and log_text().count("hardreset, memory cleared") > reset_count
+              and control.request("GET_FPS").startswith("OK\t"))
+
+        # A config loaded after LOADSTATE can invalidate its policy check.
+        # A restore-only reset is dropped, but another reset in the batch
+        # still runs, whether it was requested before or after the load.
+        for label, commands, reset_log in (
+                ("restore alone", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}"], None),
+                ("reset first", ["RESET\tHARD", f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}"],
+                 "hardreset, memory cleared"),
+                ("reset last", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}", "RESET\tSOFT"],
+                 "Reset at "),
+                ("settings reset", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}", "SETTINGS_APPLY\treset"],
+                 "hardreset, memory cleared")):
+            offset = len(log_text())
+            replies = control.pipeline(commands)
+            check(f"batch acknowledges {label}", replies == ["OK"] * len(commands), replies)
+            refused = f"State restore refused for '{state}'"
+            deadline = time.monotonic() + 5
+            delta = log_text()[offset:]
+            while time.monotonic() < deadline:
+                delta = log_text()[offset:]
+                if refused in delta and (not reset_log or reset_log in delta):
+                    break
+                time.sleep(0.05)
+            check(f"{label} refuses the original state without starting restore",
+                  refused in delta and "STATERESTORE:" not in delta, delta[-800:])
+            if reset_log:
+                check(f"{label} still resets the emulation", reset_log in delta, delta[-800:])
+            else:
+                # The next main-thread request runs after the CPU has
+                # handled the refusal and any reset belonging to the batch.
+                control.request("GET_FPS")
+                check("the refused restore does not reset a running guest",
+                      "Reset at " not in log_text()[offset:])
+            check("clear the external config after the batch",
+                  control.request(f"LOAD_CONFIG\t{clean_config}") == "OK")
         check("state test quits", control.request("QUIT") == "OK")
         emu.proc.wait(10)
     finally:

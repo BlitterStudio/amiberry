@@ -69,6 +69,7 @@
 #include "xwin.h"
 #include "drawing.h"
 
+#include <algorithm>
 #include <string_view>
 #include <vector>
 #include <zlib.h>
@@ -720,9 +721,25 @@ static const TCHAR *inspect_state_media(uae_u64 size, Read read)
 	const auto* invalid = _T("Not a state file");
 	bool found_end = false;
 	uae_u64 pos = 0;
-	while (size - pos >= 8) {
+	while (pos < size) {
 		uae_u8 header[8];
-		if (!read(pos, header, sizeof header))
+		const size_t count = std::min<uae_u64>(sizeof header, size - pos);
+		if (!read(pos, header, count))
+			return invalid;
+		// Old saves may be stripped to the first END. Accept the zeros
+		// a frontend can append, but still scan intervening CONF chunks.
+		if (found_end && header[0] == 0) {
+			uae_u8 padding[4096];
+			while (pos < size) {
+				const size_t bytes = std::min<uae_u64>(sizeof padding, size - pos);
+				if (!read(pos, padding, bytes)
+					|| std::any_of(padding, padding + bytes, [](uae_u8 byte) { return byte != 0; }))
+					return invalid;
+				pos += bytes;
+			}
+			return nullptr;
+		}
+		if (count < sizeof header)
 			return invalid;
 		const std::string_view name(reinterpret_cast<const char*>(header), 4);
 		uae_u8 *src = header + 4;
@@ -774,7 +791,7 @@ static const TCHAR *inspect_state_media(uae_u64 size, Read read)
 		}
 		pos = next;
 	}
-	return found_end && pos == size ? nullptr : invalid;
+	return found_end ? nullptr : invalid;
 }
 
 static const TCHAR *inspect_state_file(struct zfile *f)
@@ -792,12 +809,14 @@ static const TCHAR *inspect_state_file(struct zfile *f)
  * same restore + hard reset path as every other restore. */
 static struct zfile *savestate_memory_file;
 
-bool savestate_memory_uses_external_hdf(const uae_u8 *data, size_t size)
+const TCHAR *savestate_restore_memory_error(const uae_u8 *data, size_t size)
 {
+	if (const auto* reason = savestate_external_hdf_error())
+		return reason;
 	return inspect_state_media(size, [data](uae_u64 offset, void *dst, size_t count) {
 		std::memcpy(dst, data + offset, count);
 		return true;
-	}) == saved_external_hdf_error;
+	});
 }
 
 void savestate_restore_memory(const uae_u8 *data, size_t size)
@@ -818,7 +837,7 @@ void savestate_restore_memory(const uae_u8 *data, size_t size)
 	 * next vsync, so no frame of the discarded timeline is emulated (and
 	 * none of its audio queued) before the restore. Same transition as
 	 * uae_quit_check() performs at vsync. */
-	uae_reset(0, 0);
+	uae_reset_for_restore();
 	if (quit_program < 0) {
 		quit_program = -quit_program;
 		set_inhibit_frame(0, IHF_QUIT_PROGRAM);

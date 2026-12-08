@@ -894,7 +894,7 @@ static int restart_program;
 static TCHAR restart_config[MAX_DPATH];
 static int default_config;
 
-void uae_reset (int hardreset, int keyboardreset)
+static void request_reset(int kind)
 {
 #ifdef DEBUGGER
 	if (debug_dma) {
@@ -906,12 +906,25 @@ void uae_reset (int hardreset, int keyboardreset)
 
 	if (quit_program == 0) {
 		consolehook_shutdown();
-		quit_program = -UAE_RESET;
-		if (keyboardreset)
-			quit_program = -UAE_RESET_KEYBOARD;
-		if (hardreset)
-			quit_program = -UAE_RESET_HARD;
+		quit_program = -kind;
+	} else if (kind != UAE_RESET_RESTORE) {
+		// A real reset still needs to happen if the restore is refused.
+		// Keep the sign: the CPU may already be unwinding for that request.
+		if (quit_program == -UAE_RESET_RESTORE)
+			quit_program = -kind;
+		else if (quit_program == UAE_RESET_RESTORE)
+			quit_program = kind;
 	}
+}
+
+void uae_reset (int hardreset, int keyboardreset)
+{
+	request_reset(hardreset ? UAE_RESET_HARD : keyboardreset ? UAE_RESET_KEYBOARD : UAE_RESET);
+}
+
+void uae_reset_for_restore()
+{
+	request_reset(UAE_RESET_RESTORE);
 }
 
 void uae_quit (void)

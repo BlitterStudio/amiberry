@@ -288,16 +288,16 @@ struct OverviewPage: View {
 	}
 }
 
-/// The iOS app's last session, saved as it went to the background.
+/// The iOS app's last successful autosave.
 struct AutosaveSection: View {
 	let model: SettingsWindowModel
 
 	var body: some View {
 		if let autosave = model.autosave {
 			Section {
-				Button("Resume Last Session") { model.resumeAutosave(autosave.path) }
+				Button("Resume Autosave") { model.resumeAutosave(autosave.path) }
 			} footer: {
-				Text("Saved \(autosave.date.formatted(date: .abbreviated, time: .shortened)), when Amiberry last went to the background.")
+				Text("Last successful autosave: \(autosave.date.formatted(date: .abbreviated, time: .shortened))")
 			}
 		}
 	}
@@ -1134,6 +1134,7 @@ private struct MountPropertiesSheet: View {
 
 	private var store: SettingsStore { model.store }
 	private var kind: String { field("kind") }
+	private var mountWritable: Bool { field("read_only") != "true" }
 	private var controllers: [MountController] { store.mountControllers(for: kind) }
 
 	var body: some View {
@@ -1156,8 +1157,11 @@ private struct MountPropertiesSheet: View {
 				}
 				if kind == "dir" || kind == "hdf" {
 					Toggle("Read/Write", isOn: Binding(
-						get: { field("read_only") != "true" },
+						get: { mountWritable },
 						set: { setField("read_only", to: $0 ? "false" : "true") }))
+						#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+						.disabled(locatingExternalHardfile)
+						#endif
 					Toggle("Bootable", isOn: Binding(
 						get: { field("boot_priority") != "-128" },
 						set: { setField("boot_priority", to: $0 ? "0" : "-128") }))
@@ -1177,6 +1181,9 @@ private struct MountPropertiesSheet: View {
 				Button("Cancel", role: .cancel) { dismiss() }
 				Button("OK") { save() }
 					.keyboardShortcut(.defaultAction)
+					#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+					.disabled(locatingExternalHardfile)
+					#endif
 			}
 		}
 		.padding(20)
@@ -1186,7 +1193,7 @@ private struct MountPropertiesSheet: View {
 		.task(id: locatingExternalHardfile) {
 			guard locatingExternalHardfile else { return }
 			defer { locatingExternalHardfile = false }
-			_ = await FilePanels.chooseExternalHardfile(replacing: field("path"))
+			_ = await FilePanels.chooseExternalHardfile(replacing: (path: field("path"), writable: mountWritable))
 		}
 		#endif
 	}

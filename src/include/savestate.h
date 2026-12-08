@@ -274,7 +274,7 @@ extern void restore_state(const TCHAR *filename, struct zfile *file, bool from_m
 #ifdef LIBRETRO
 extern int save_state_internal(struct zfile *f, const TCHAR *description, int comp, bool savepath);
 extern void savestate_restore_memory(const uae_u8 *data, size_t size);
-extern bool savestate_memory_uses_external_hdf(const uae_u8 *data, size_t size);
+extern const TCHAR *savestate_restore_memory_error(const uae_u8 *data, size_t size);
 #endif
 extern bool savestate_restore_finish(void);
 extern void savestate_restore_final(void);
