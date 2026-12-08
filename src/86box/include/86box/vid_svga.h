@@ -365,6 +365,12 @@ typedef struct svga_t {
     int fb_auto;
     /* Set by svga_poll() at the start of vertical sync */
     int vsync_eod;
+    /* Pel panning (AR13) in the packed pixel modes is chip specific. Called
+       at the start of a graphics frame that isn't pixel doubled, after the
+       VGA panning has been worked out. May change scrollcache (pixels dropped
+       on the left) and set panning_src (bytes added to the start address). */
+    void (*adjust_panning)(struct svga_t *svga);
+    int panning_src;
 #endif
 } svga_t;
 

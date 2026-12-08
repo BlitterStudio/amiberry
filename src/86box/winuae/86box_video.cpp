@@ -261,9 +261,10 @@ static bitmap_t *alloc_bitmap(void)
 	bitmap_t *b = xcalloc(bitmap_t, 1);
 	b->w = TARGET_WIDTH;
 	b->h = TARGET_HEIGHT;
-	b->dat = xcalloc(uint32_t, b->w * b->h);
+	b->dat = xcalloc(uint32_t, b->w * (b->h + 1));
+	// Extra reserved line because vid_svga_render.cpp x_add can be negative.
 	for (int i = 0; i < b->h; i++) {
-		b->line[i] = b->dat + b->w * i;
+		b->line[i] = b->dat + b->w * i + b->w;
 	}
 	return b;
 }

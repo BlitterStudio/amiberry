@@ -1050,7 +1050,7 @@ mystique_recalctimings(svga_t *svga)
                         break;
                     case XMULCTRL_DEPTH_32:
                     case XMULCTRL_DEPTH_32_OVERLAYED:
-                        svga->render = svga_render_32bpp_highres;
+                        svga->render = svga->swaprb ? svga_render_RGBA8888_highres : svga_render_32bpp_highres;
                         svga->bpp    = 32;
                         break;
 
@@ -1075,7 +1075,7 @@ mystique_recalctimings(svga_t *svga)
                         svga->render = svga_render_24bpp_highres;
                         break;
                     case 32:
-                        svga->render = svga_render_32bpp_highres;
+                        svga->render = svga->swaprb ? svga_render_RGBA8888_highres : svga_render_32bpp_highres;
                         break;
                 }
             }
@@ -1097,7 +1097,7 @@ mystique_recalctimings(svga_t *svga)
                     svga->render = svga_render_24bpp_highres;
                     break;
                 case 32:
-                    svga->render = svga_render_32bpp_highres;
+                    svga->render = svga->swaprb ? svga_render_RGBA8888_highres : svga_render_32bpp_highres;
                     break;
             }
         }

@@ -1502,6 +1502,41 @@ svga_do_render(svga_t *svga)
     }
 }
 
+#ifdef UAE
+/* The renderers that show each pixel twice. There AR13 counts dot clocks as
+   on a VGA, which the panning above handles. */
+static int
+svga_render_doubled(const svga_t *svga)
+{
+    return (svga->render == svga_render_8bpp_lowres) || (svga->render == svga_render_8bpp_lowres_fb) ||
+           (svga->render == svga_render_8bpp_tseng_lowres) || (svga->render == svga_render_15bpp_lowres) ||
+           (svga->render == svga_render_15bpp_mix_lowres) || (svga->render == svga_render_16bpp_lowres) ||
+           (svga->render == svga_render_24bpp_lowres) || (svga->render == svga_render_32bpp_lowres);
+}
+
+
+static bool
+svga_double_panning(const svga_t *svga)
+{
+    return (svga->seqregs[1] & 8) || (svga->render == svga_render_8bpp_lowres) ||
+           (svga->render == svga_render_8bpp_lowres_fb);
+}
+
+/* Lets the chip correct the pel panning worked out above. Returns the bytes
+   to add to the display start address. */
+static int
+svga_chip_panning(svga_t *svga)
+{
+    svga->panning_src = 0;
+    if (!svga->adjust_panning || svga->border_override || !(svga->gdcreg[6] & 1) || svga_render_doubled(svga))
+        return 0;
+    svga->half_pixel  = 0;
+    svga->adjust_panning(svga);
+    svga->x_add = svga->left_overscan - svga->scrollcache;
+    return svga->panning_src;
+}
+#endif
+
 void
 svga_poll(void *priv)
 {
@@ -1629,10 +1664,17 @@ svga_poll(void *priv)
                     svga->scrollcache = (svga->scrollcache & 0x06) >> 1;
                 }
 
+#ifdef UAE
+                if (svga_double_panning(svga))
+#else
                 if ((svga->seqregs[1] & 8) || (svga->render == svga_render_8bpp_lowres))
+#endif
                     svga->scrollcache <<= 1;
 
                 svga->x_add = svga->left_overscan - svga->scrollcache;
+#ifdef UAE
+                svga_chip_panning(svga);
+#endif
             }
         }
 
@@ -1703,6 +1745,12 @@ svga_poll(void *priv)
                         svga->x_add         = svga->left_overscan;
                     }
                 }
+#ifdef UAE
+                else {
+                    svga->memaddr += svga->panning_src;
+                    svga->memaddr_backup += svga->panning_src;
+                }
+#endif
             }
         }
         if (svga->vc == svga->dispend) {
@@ -1771,16 +1819,14 @@ svga_poll(void *priv)
             svga->monitor->mon_changeframecount = svga->interlace ? 3 : 2;
             svga->vslines                       = 0;
 
+            svga->memaddr = svga->memaddr_latch + svga->hblank_sub;
             if (svga->interlace && svga->oddeven)
-                svga->memaddr = svga->memaddr_backup = svga->memaddr_latch + (svga->rowoffset << 1) + svga->hblank_sub;
-            else
-                svga->memaddr = svga->memaddr_backup = svga->memaddr_latch + svga->hblank_sub;
+                svga->memaddr += (svga->adv_flags & FLAG_NO_SHIFT3) ? svga->rowoffset : (svga->rowoffset << 1);
 
             svga->cursoraddr     = ((svga->crtc[0xe] << 8) | svga->crtc[0xf]) + ((svga->crtc[0xb] & 0x60) >> 5) + svga->ca_adj;
-            if (!(svga->adv_flags & FLAG_NO_SHIFT3)) {
-                svga->memaddr     = (svga->memaddr << 2);
-                svga->memaddr_backup = (svga->memaddr_backup << 2);
-            }
+            if (!(svga->adv_flags & FLAG_NO_SHIFT3))
+                svga->memaddr <<= 2;
+            svga->memaddr_backup = svga->memaddr;
             svga->cursoraddr     = (svga->cursoraddr << 2);
 
             if (svga->vsync_callback)
@@ -1826,11 +1872,20 @@ svga_poll(void *priv)
                     svga->scrollcache = (svga->scrollcache & 0x06) >> 1;
                 }
 
+#ifdef UAE
+                if (svga_double_panning(svga))
+#else
                 if ((svga->seqregs[1] & 8) || (svga->render == svga_render_8bpp_lowres))
+#endif
                     svga->scrollcache <<= 1;
 
                 svga->x_add = svga->left_overscan - svga->scrollcache;
             }
+#ifdef UAE
+            int src = svga_chip_panning(svga);
+            svga->memaddr += src;
+            svga->memaddr_backup += src;
+#endif
 
             svga->linecountff = 0;
 
