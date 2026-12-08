@@ -533,9 +533,6 @@ void discard_prefs(struct uae_prefs *p, int type)
 	}
 	p->all_lines = nullptr;
 	currprefs.all_lines = changed_prefs.all_lines = nullptr;
-#ifdef FILESYS
-	filesys_cleanup();
-#endif
 	clearmountitems(p);
 }
 

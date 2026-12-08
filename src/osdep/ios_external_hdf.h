@@ -10,6 +10,8 @@ void* amiberry_ios_hdf_open(const char* path, int writable, int64_t* size);
 int amiberry_ios_hdf_read(void* handle, void* buffer, int64_t offset, int len);
 int amiberry_ios_hdf_write(void* handle, const void* buffer, int64_t offset, int len);
 void amiberry_ios_hdf_close(void* handle);
+void amiberry_ios_pump_external_hdf_wait(void);
+int amiberry_ios_external_hdf_wait_active(void);
 }
 #endif
 

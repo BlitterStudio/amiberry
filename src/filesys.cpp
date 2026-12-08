@@ -35,6 +35,7 @@
 #include "filesys.h"
 #include "ios_external_hdf.h"
 #include "autoconf.h"
+#include "devices.h"
 #include "fsusage.h"
 #include "native2amiga.h"
 #include "scsidev.h"
@@ -227,7 +228,7 @@ typedef struct {
 	struct _unit *self;
 	/* Reset handling */
 	uae_sem_t reset_sync_sem;
-	volatile int reset_state;
+	volatile uae_atomic reset_state;
 
 	/* RDB stuff */
 	uaecptr rdb_devname_amiga[DEVNAMES_PER_HDF];
@@ -2344,10 +2345,14 @@ int hardfile_media_change (struct hardfiledata *hfd, struct uaedev_config_info *
 	if (!timer)
 		hfd->reinsertdelay = 0;
 	if (hfd->reinsertdelay < 0) {
+		if (!hardfile_begin_disk_change(hfd)) {
+			hfd->reinsertdelay = 1;
+			return 0;
+		}
 		hfd->reinsertdelay = 0;
 		if (!hfd->isreinsert) {
 			hdf_close (hfd);
-			hardfile_send_disk_change (hfd, false);
+			hardfile_end_disk_change(hfd, false, true);
 			if (hfd->delayedci.rootdir[0]) {
 				hfd->reinsertdelay = 50;
 				hfd->isreinsert = true;
@@ -2360,9 +2365,11 @@ int hardfile_media_change (struct hardfiledata *hfd, struct uaedev_config_info *
 		memcpy (&hfd->ci, &hfd->delayedci, sizeof (struct uaedev_config_info));
 		if (hdf_open (hfd) <= 0) {
 			write_log (_T("HARDFILE: '%s' failed to open\n"), hfd->ci.rootdir);
+			hfd->drive_empty = 1;
+			hardfile_end_disk_change(hfd, false, false);
 			return 0;
 		}
-		hardfile_send_disk_change (hfd, true);
+		hardfile_end_disk_change(hfd, true, true);
 		return 1;
 	}
 
@@ -7308,7 +7315,7 @@ static int filesys_iteration(UnitInfo *ui)
 	msg = read_comm_pipe_u32_blocking(ui->unit_pipe);
 	morelocks = (uae_u32)read_comm_pipe_int_blocking(ui->unit_pipe);
 
-	if (ui->reset_state == FS_GO_DOWN) {
+	if (atomic_read(&ui->reset_state) == FS_GO_DOWN || trap_cancelled(ctx)) {
 		if (ctx)
 			trap_background_set_complete(ctx);
 		if (pck != 0)
@@ -7343,6 +7350,10 @@ static int filesys_iteration(UnitInfo *ui)
 		isvolume = trap_get_byte(ctx, ui->self->volume + 64) || ui->self->ui.unknown_media;
 	}
 #endif
+	if (trap_cancelled(ctx)) {
+		trap_background_set_complete(ctx);
+		return 1;
+	}
 
 	int ret = handle_packet(ctx, ui->self, &packet, msg, isvolume);
 	if (!ret) {
@@ -7372,7 +7383,7 @@ static int filesys_iteration(UnitInfo *ui)
 
 	/* Send back the locks. */
 	trap_multi(ctx, mdp, mdcnt);
-	if (md2[1].params[0] != 0)
+	if (md2[1].params[0] != 0 && atomic_read(&ui->reset_state) != FS_GO_DOWN && !trap_cancelled(ctx))
 		write_comm_pipe_int(ui->back_pipe, (int)md2[1].params[0], 0);
 
 	/* The message is sent by our interrupt handler, so make sure an interrupt happens. */
@@ -7590,45 +7601,32 @@ void filesys_reset (void)
 	free_shellexecute();
 }
 
-static void filesys_prepare_reset2 (void)
+void filesys_prepare_reset(void)
 {
-	UnitInfo *uip;
-	int i;
-
-	uip = mountinfo.ui;
 #ifdef UAE_FILESYS_THREADS
-	for (i = 0; i < MAX_FILESYSTEM_UNITS; i++) {
-		if (uip[i].open > 0 && uip[i].unit_pipe != 0) {
-			uae_sem_init (&uip[i].reset_sync_sem, 0, 0);
-			uip[i].reset_state = FS_GO_DOWN;
-			/* send death message */
-			write_comm_pipe_pvoid(uip[i].unit_pipe, NULL, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 1);
-			uae_sem_wait (&uip[i].reset_sync_sem);
-			uae_end_thread (&uip[i].tid);
-		}
+	for (auto &ui : mountinfo.ui) {
+		if (!ui.tid)
+			continue;
+		uae_sem_init(&ui.reset_sync_sem, 0, 0);
+		atomic_set(&ui.reset_state, FS_GO_DOWN);
+		// Release a worker already blocked on a full pipe of old guest locks.
+		while (comm_pipe_has_data(ui.back_pipe))
+			read_comm_pipe_int_blocking(ui.back_pipe);
+		/* send death message */
+		write_comm_pipe_pvoid(ui.unit_pipe, NULL, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 1);
+		storage_wait(&ui.reset_sync_sem);
+		uae_wait_thread(&ui.tid);
+		uae_sem_destroy(&ui.reset_sync_sem);
+		destroy_comm_pipe(ui.unit_pipe);
+		destroy_comm_pipe(ui.back_pipe);
+		xfree(ui.unit_pipe);
+		xfree(ui.back_pipe);
+		ui.unit_pipe = ui.back_pipe = nullptr;
 	}
 #endif
-	filesys_free_handles();
-#if 0
-	Unit *u;
-	u = units;
-	while (u != 0) {
-		free_all_ainos (u, &u->rootnode);
-		u->rootnode.next = u->rootnode.prev = &u->rootnode;
-		u->aino_cache_size = 0;
-		u = u->next;
-	}
-#endif
-}
-
-void filesys_prepare_reset (void)
-{
-	if (isrestore ())
-		return;
-	filesys_prepare_reset2 ();
 }
 
 
@@ -9601,10 +9599,7 @@ void filesys_vsync (void)
 
 void filesys_cleanup(void)
 {
-	filesys_prepare_reset();
 	filesys_reset2();
-	filesys_free_handles();
-	free_mountinfo();
 	destroy_comm_pipe(&shellexecute_pipe);
 	uae_sem_destroy(&singlethread_int_sem);
 	uae_sem_destroy(&shellexec_sem);
@@ -10344,7 +10339,6 @@ uae_u8 *restore_filesys_common(uae_u8 *src)
 		return src;
 	cd_unit_offset = MAX_FILESYSTEM_UNITS;
 	cd_unit_number = 0;
-	filesys_prepare_reset2 ();
 	filesys_reset2 ();
 	a_uniq = restore_u64to32();
 	key_uniq = restore_u64to32();

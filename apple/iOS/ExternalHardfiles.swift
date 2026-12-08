@@ -3,6 +3,7 @@
  */
 
 #if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+import CoreFoundation
 import Darwin
 import Foundation
 import UIKit
@@ -12,6 +13,16 @@ nonisolated enum ExternalHardfiles {
 	private static let io = DispatchQueue(label: "com.blitterstudio.amiberry.external-hardfiles", qos: .userInitiated)
 	private static let lifecycle = Lifecycle()
 	@MainActor private static var started = false
+	@MainActor fileprivate static var pumpingUIKit = false
+
+	fileprivate static func pumpUIKit(for seconds: CFTimeInterval) {
+		MainActor.assumeIsolated {
+			let wasPumping = pumpingUIKit
+			pumpingUIKit = true
+			defer { pumpingUIKit = wasPumping }
+			CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true)
+		}
+	}
 
 	@MainActor static func start() {
 		guard !started else { return }
@@ -38,7 +49,8 @@ nonisolated enum ExternalHardfiles {
 		_ = try onIO { try load(reference.id) }
 	}
 
-	static func remember(folder: URL, file: URL, replacing: String? = nil) throws -> String {
+	static func remember(folder: URL, file: URL, replacing original: (path: String, writable: Bool)?) throws -> String {
+		let writable = original?.writable ?? true
 		guard folder.isFileURL, file.isFileURL, validHDFLeaf(file.lastPathComponent),
 			file.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else {
 			throw Failure(EINVAL, "Choose an .hdf file directly inside the folder you granted access to.")
@@ -46,8 +58,8 @@ nonisolated enum ExternalHardfiles {
 		return try onIO {
 			let id: UUID
 			let old: Record?
-			if let replacing {
-				guard let reference = parse(replacing) else { throw Failure(EINVAL) }
+			if let original {
+				guard let reference = parse(original.path) else { throw Failure(EINVAL) }
 				id = reference.id
 				old = try load(id)
 			} else {
@@ -66,9 +78,9 @@ nonisolated enum ExternalHardfiles {
 			guard !lifecycle.isMounted(before.identity) else {
 				throw Failure(EBUSY, "Stop emulation before granting access to a mounted hardfile.")
 			}
-			return try coordinate(url, writing: true) { target, epoch in
+			return try coordinate(url, writing: writable) { target, epoch in
 				let checked = try inspectImage(target, folder: folder, leaf: leaf,
-					writable: true, expected: before, epoch: epoch)
+					writable: writable, expected: before, epoch: epoch)
 				let bookmark = try folder.bookmarkData(options: .minimalBookmark,
 					includingResourceValuesForKeys: nil, relativeTo: nil)
 				let displayLeaf = old?.displayLeaf ?? makeDisplayLeaf(file.deletingPathExtension().lastPathComponent)
@@ -326,25 +338,54 @@ nonisolated enum ExternalHardfiles {
 	}
 
 	private final class IORequest<Value>: @unchecked Sendable {
-		let done = DispatchSemaphore(value: 0)
-		let body: () throws -> Value
-		var result: Result<Value, Error>?
+		private let done = DispatchSemaphore(value: 0)
+		private let body: () throws -> Value
+		private let completionSource: CFRunLoopSource?
+		private var result: Result<Value, Error>?
 
-		init(_ body: @escaping () throws -> Value) { self.body = body }
+		init(_ body: @escaping () throws -> Value) {
+			self.body = body
+			if Thread.isMainThread {
+				var context = CFRunLoopSourceContext()
+				context.perform = { _ in }
+				completionSource = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &context)!
+			} else {
+				completionSource = nil
+			}
+		}
 
 		func run() {
 			result = Result { try body() }
 			done.signal()
+			if let completionSource {
+				CFRunLoopSourceSignal(completionSource)
+				CFRunLoopWakeUp(CFRunLoopGetMain())
+			}
+		}
+
+		func wait() throws -> Value {
+			if let completionSource {
+				let loop = CFRunLoopGetMain()
+				CFRunLoopAddSource(loop, completionSource, kCFRunLoopDefaultMode)
+				defer { CFRunLoopRemoveSource(loop, completionSource, kCFRunLoopDefaultMode) }
+				// UIKit must deliver backgrounding so it can cancel coordination.
+				// Do not run ModalWait's autosave hook: the core may be mid-reset.
+				while done.wait(timeout: .now()) == .timedOut {
+					ExternalHardfiles.pumpUIKit(for: 60)
+				}
+			} else {
+				done.wait()
+			}
+			return try result!.get()
 		}
 	}
 
 	private static func onIO<Value>(_ body: @escaping () throws -> Value) throws -> Value {
-		// DispatchQueue.sync may execute on the caller's (emulator/UI) thread.
-		// Wait for completion without copying buffers owned by the native caller.
+		// DispatchQueue.sync may execute on the caller's thread. Dispatch
+		// separately but wait for completion to keep native buffers alive.
 		let request = IORequest(body)
 		io.async { request.run() }
-		request.done.wait()
-		return try request.result!.get()
+		return try request.wait()
 	}
 
 	private static func coordinate<Value>(_ url: URL, writing: Bool, presenter: Presenter? = nil,
@@ -442,11 +483,15 @@ nonisolated enum ExternalHardfiles {
 		}
 		let head = try header(at: 0)
 		let vhd: UInt64 = 0x78697463656e6f63 // conectix
-		let zip = head & 0xffff_ffff
-		guard head != vhd, try header(at: size - 512) != vhd,
+		let head4 = head & 0xffff_ffff
+		guard head != vhd,
 			head != 0x444872706d6f434d, // MComprHD
 			head & 0xffff_ffff_ffff != 0x1c27_afbc_7a37, // 7z archive magic
-			head & 0xffff != 0x8b1f, zip != 0x04034b50, zip != 0x06054b50, zip != 0x08074b50 else {
+			head & 0xffff != 0x8b1f, head4 != 0x04034b50, head4 != 0x06054b50, head4 != 0x08074b50,
+			head4 != 0x2172_6152, // Rar!
+			head & 0xff_ffff != 0x58_5a4c, // LZX
+			head & 0x00ff_00ff_ffff_0000 != 0x002d_0068_6c2d_0000, // -lh?- at byte 2
+			try header(at: size - 512) != vhd else {
 			throw Failure(EFTYPE, "Choose a raw hardfile, not a VHD, CHD or compressed archive.")
 		}
 	}
@@ -561,6 +606,18 @@ nonisolated enum ExternalHardfiles {
 		}
 		return EIO
 	}
+}
+
+@_cdecl("amiberry_ios_external_hdf_wait_active")
+public func amiberryIOSExternalHDFWaitActive() -> Int32 {
+	guard Thread.isMainThread else { return 0 }
+	return MainActor.assumeIsolated { ExternalHardfiles.pumpingUIKit ? 1 : 0 }
+}
+
+@_cdecl("amiberry_ios_pump_external_hdf_wait")
+public func amiberryIOSPumpExternalHDFWait() {
+	guard Thread.isMainThread else { return }
+	ExternalHardfiles.pumpUIKit(for: 0)
 }
 
 @_cdecl("amiberry_ios_hdf_open")

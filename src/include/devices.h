@@ -1,6 +1,7 @@
 #ifndef UAE_DEVICES_H
 #define UAE_DEVICES_H
 
+void devices_prepare_storage_reset(void);
 void devices_reset(int hardreset);
 void devices_reset_ext(int hardreset);
 void devices_vsync_pre(void);
@@ -22,6 +23,7 @@ void devices_unsafeperiod(void);
 
 typedef void (*DEVICE_INT)(int hardreset);
 typedef void (*DEVICE_VOID)(void);
+void storage_wait(struct SDL_Semaphore **sem);
 
 void device_add_vsync_pre(DEVICE_VOID p);
 void device_add_vsync_post(DEVICE_VOID p);

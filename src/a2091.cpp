@@ -290,10 +290,34 @@ static struct wd_state *scsi_units[MAX_SCSI_UNITS + 1];
 static void wd_init(void);
 static void wd_addreset(void);
 
+static constexpr uae_u32 WD_QUEUE_STOP = 0xffffffff;
+static constexpr uae_u32 WD_QUEUE_DRAIN = 0xfffffffe;
+
+static void drain_wd_scsi(struct wd_state *wd)
+{
+	if (wd && wd->scsi_thread) {
+		write_comm_pipe_u32(&wd->requests, WD_QUEUE_DRAIN, 1);
+		storage_wait(&wd->scsi_drained);
+	}
+}
+
+void wd_scsi_quiesce(void)
+{
+	for (auto *wd : scsi_units)
+		drain_wd_scsi(wd);
+}
+
 static void freencrunit(struct wd_state *wd)
 {
 	if (!wd)
 		return;
+	if (wd->scsi_thread) {
+		drain_wd_scsi(wd);
+		write_comm_pipe_u32(&wd->requests, WD_QUEUE_STOP, 1);
+		uae_wait_thread(&wd->scsi_thread);
+		uae_sem_destroy(&wd->scsi_drained);
+		destroy_comm_pipe(&wd->requests);
+	}
 	for (int i = 0; i < MAX_SCSI_UNITS; i++) {
 		if (scsi_units[i] == wd) {
 			scsi_units[i] = NULL;
@@ -339,6 +363,7 @@ static struct wd_state *allocscsi(struct wd_state **wd, struct romconfig *rc, in
 			}
 		}
 	}
+	drain_wd_scsi(*wd);
 	return *wd;
 }
 
@@ -1523,7 +1548,7 @@ static uae_u32 makecmd (struct scsi_data *s, int msg, uae_u8 cmd)
 static void wd_execute_cmd(struct wd_state *wds, int cmd, int msg, int unit);
 static void wd_execute(struct wd_state *wds, struct scsi_data *scsi, int msg, uae_u8 cmd)
 {
-	if (wds->threaded) {
+	if (wds->threaded && wds->scsi_thread) {
 		write_comm_pipe_u32 (&wds->requests, makecmd (scsi, msg, cmd), 1);
 	} else {
 		wd_execute_cmd(wds, cmd, msg, scsi ? scsi->id : 0);
@@ -3995,22 +4020,24 @@ static void wd_execute_cmd(struct wd_state *wds, int cmd, int msg, int unit)
 static int scsi_thread (void *wdv)
 {
 	struct wd_state *wds = (struct wd_state*)wdv;
-	struct wd_chip_state *wd = &wds->wc;
 	for (;;) {
 		uae_u32 v = read_comm_pipe_u32_blocking (&wds->requests);
-		if (wds->scsi_thread_running == 0 || v == 0xfffffff)
-			break;
+		if (v == WD_QUEUE_STOP)
+			return 0;
+		if (v == WD_QUEUE_DRAIN) {
+			uae_sem_post(&wds->scsi_drained);
+			continue;
+		}
 		int cmd = v & 0x7f;
 		int msg = (v >> 8) & 0xff;
 		int unit = (v >> 24) & 0xff;
 		wd_execute_cmd(wds, cmd, msg, unit);
 	}
-	wds->scsi_thread_running = -1;
-	return 0;
 }
 
 void init_wd_scsi (struct wd_state *wd, bool dma24bit)
 {
+	drain_wd_scsi(wd);
 	wd->configured = 0;
 	wd->enabled = true;
 	wd->wc.wd_used = 0;
@@ -4020,10 +4047,13 @@ void init_wd_scsi (struct wd_state *wd, bool dma24bit)
 	if (wd == wd_cdtv) {
 		wd->cdtv = true;
 	}
-	if (!wd->scsi_thread_running) {
-		wd->scsi_thread_running = 1;
-		init_comm_pipe (&wd->requests, 100, 1);
-		uae_start_thread (_T("scsi"), scsi_thread, wd, NULL);
+	if (!wd->scsi_thread) {
+		init_comm_pipe(&wd->requests, 100, 1);
+		uae_sem_init(&wd->scsi_drained, 0, 0);
+		if (!uae_start_thread(_T("scsi"), scsi_thread, wd, &wd->scsi_thread)) {
+			uae_sem_destroy(&wd->scsi_drained);
+			destroy_comm_pipe(&wd->requests);
+		}
 	}
 	wd_init();
 }
@@ -4062,19 +4092,10 @@ bool a3000scsi_init(struct autoconfig_info *aci)
 	return true;
 }
 
-static void a3000scsi_free (void)
+static void wd_free(void)
 {
-	struct wd_state *wd = wd_a3000;
-	if (!wd)
-		return;
-	freencrunit(wd);
-	if (wd->scsi_thread_running > 0) {
-		wd->scsi_thread_running = 0;
-		write_comm_pipe_u32 (&wd->requests, 0xffffffff, 1);
-		while(wd->scsi_thread_running == 0)
-			sleep_millis (10);
-		wd->scsi_thread_running = 0;
-	}
+	for (auto *wd : scsi_units)
+		freencrunit(wd);
 }
 
 void a2090_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc)
@@ -4129,19 +4150,6 @@ void gvp_a1208_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romco
 	if (!wd || ch < 0)
 		return;
 	add_scsi_device(&wd->scsis[ch], ch, ci, rc);
-}
-
-static void a2091_free_device (struct wd_state *wd)
-{
-	freencrunit(wd);
-}
-
-static void a2091_free(void)
-{
-	for (int i = 0; i < MAX_DUPLICATE_EXPANSION_BOARDS; i++) {
-		a2091_free_device(wd_a2091[i]);
-		a2091_free_device(wd_a2090[i]);
-	}
 }
 
 static void a2091_reset_device(struct wd_state *wd)
@@ -4364,21 +4372,6 @@ bool a2090b_preinit (struct autoconfig_info *aci)
 	map_banks(&wd->bank2, wd->baseaddress2 >> 16, 1, 1);
 
 	return true;
-}
-
-static void gvp_free_device (struct wd_state *wd)
-{
-	freencrunit(wd);
-}
-
-static void gvp_free(void)
-{
-	for (int i = 0; i < MAX_DUPLICATE_EXPANSION_BOARDS; i++) {
-		gvp_free_device(wd_gvps1[i]);
-		gvp_free_device(wd_gvps2[i]);
-		gvp_free_device(wd_gvpa1208[i]);
-	}
-	gvp_free_device(wd_gvps2accel);
 }
 
 static void gvp_reset_device(struct wd_state *wd)
@@ -4689,9 +4682,7 @@ static void wd_init(void)
 {
 	device_add_hsync(scsi_hsync);
 	device_add_rethink(rethink_a2091);
-	device_add_exit(a2091_free, NULL);
-	device_add_exit(gvp_free, NULL);
-	device_add_exit(a3000scsi_free, NULL);
+	device_add_exit(wd_free, NULL);
 }
 
 #if 0

@@ -20,6 +20,7 @@
 #include "memory.h"
 #include "newcpu.h"
 #include "threaddep/thread.h"
+#include "devices.h"
 #include "savestate.h"
 #include "scsi.h"
 #include "ide.h"
@@ -648,11 +649,13 @@ static void reset_device (struct ide_hdf *ide, bool both, bool hard)
 
 void ide_reset_device(struct ide_hdf *ide)
 {
+	drain_ide_thread(ide->its);
 	reset_device(ide, true, false);
 }
 
 static void ide_execute_drive_diagnostics (struct ide_hdf *ide, bool irq)
 {
+	drain_ide_thread(ide->its);
 	reset_device (ide, irq, false);
 	if (irq)
 		ide_interrupt (ide);
@@ -849,11 +852,19 @@ static void setbsy (struct ide_hdf *ide)
 
 static void process_rw_command (struct ide_hdf *ide)
 {
+	if (!ide->its || !ide->its->thread) {
+		ide_fail(ide);
+		return;
+	}
 	setbsy (ide);
 	write_comm_pipe_u32 (&ide->its->requests, ide->num, 1);
 }
 static void process_packet_command (struct ide_hdf *ide)
 {
+	if (!ide->its || !ide->its->thread) {
+		ide_fail(ide);
+		return;
+	}
 	setbsy (ide);
 	write_comm_pipe_u32 (&ide->its->requests, ide->num | 0x8000, 1);
 }
@@ -1523,6 +1534,7 @@ void ide_write_reg (struct ide_hdf *ide, int ide_reg, uae_u32 val)
 		break;
 	case IDE_DEVCON:
 		if ((ide->regs.ide_devcon & 4) == 0 && (val & 4) != 0) {
+			drain_ide_thread(ide->its);
 			reset_device (ide, true, false);
 			if (IDE_LOG > 1)
 				write_log (_T("IDE%d: SRST\n"), ide->num);
@@ -1582,42 +1594,56 @@ void ide_write_reg (struct ide_hdf *ide, int ide_reg, uae_u32 val)
 	}
 }
 
-static int ide_thread (void *idedata)
+static constexpr uae_u32 IDE_QUEUE_STOP = 0xffffffff;
+static constexpr uae_u32 IDE_QUEUE_DRAIN = 0xfffffffe;
+
+static int ide_thread(void *idedata)
 {
-	struct ide_thread_state *its = (struct ide_thread_state*)idedata;
+	auto *its = static_cast<ide_thread_state *>(idedata);
 	for (;;) {
-		uae_u32 unit = read_comm_pipe_u32_blocking (&its->requests);
-		struct ide_hdf *ide;
-		if (its->state == 0 || unit == 0xfffffff)
-			break;
-		ide = its->idetable[unit & 0x7fff];
+		const uae_u32 unit = read_comm_pipe_u32_blocking(&its->requests);
+		if (unit == IDE_QUEUE_STOP)
+			return 0;
+		if (unit == IDE_QUEUE_DRAIN) {
+			uae_sem_post(&its->drained);
+			continue;
+		}
+		auto *ide = its->idetable[unit & 0x7fff];
 		if (unit & 0x8000)
-			do_process_packet_command (ide);
+			do_process_packet_command(ide);
 		else
-			do_process_rw_command (ide);
+			do_process_rw_command(ide);
 	}
-	its->state = -1;
-	return 0;
 }
 
 void start_ide_thread(struct ide_thread_state *its)
 {
-	if (!its->state) {
-		its->state = 1;
-		init_comm_pipe (&its->requests, 100, 1);
-		uae_start_thread (_T("ide"), ide_thread, its, NULL);
+	if (!its->thread) {
+		init_comm_pipe(&its->requests, 100, 1);
+		uae_sem_init(&its->drained, 0, 0);
+		if (!uae_start_thread(_T("ide"), ide_thread, its, &its->thread)) {
+			uae_sem_destroy(&its->drained);
+			destroy_comm_pipe(&its->requests);
+		}
+	}
+}
+
+void drain_ide_thread(struct ide_thread_state *its)
+{
+	if (its && its->thread) {
+		write_comm_pipe_u32(&its->requests, IDE_QUEUE_DRAIN, 1);
+		storage_wait(&its->drained);
 	}
 }
 
 void stop_ide_thread(struct ide_thread_state *its)
 {
-	if (its->state > 0) {
-		its->state = 0;
-		write_comm_pipe_u32 (&its->requests, 0xffffffff, 1);
-		while(its->state == 0)
-			sleep_millis (10);
+	if (its->thread) {
+		drain_ide_thread(its);
+		write_comm_pipe_u32(&its->requests, IDE_QUEUE_STOP, 1);
+		uae_wait_thread(&its->thread);
+		uae_sem_destroy(&its->drained);
 		destroy_comm_pipe(&its->requests);
-		its->state = 0;
 	}
 }
 
@@ -1628,6 +1654,8 @@ void ide_initialize(struct ide_hdf **idetable, int chpair)
 
 	if (!ide0 || !ide1)
 		return;
+
+	drain_ide_thread(ide0->its);
 
 	ide0->regs0 = &ide0->regs;
 	ide0->regs1 = &ide1->regs;
@@ -1665,11 +1693,11 @@ void remove_ide_unit(struct ide_hdf **idetable, int ch)
 		return;
 	ide = idetable[ch];
 	if (ide) {
-		struct ide_thread_state *its;
+		struct ide_thread_state *its = ide->its;
+		drain_ide_thread(its);
 		hdf_hd_close(&ide->hdhfd);
 		scsi_free(ide->scsi);
 		xfree(ide->secbuf);
-		its = ide->its;
 		memset(ide, 0, sizeof(struct ide_hdf));
 		ide->its = its;
 	}
@@ -1684,6 +1712,15 @@ struct ide_hdf *add_ide_unit (struct ide_hdf **idetable, int max, int ch, struct
 	if (ch < 0)
 		return NULL;
 	ide = idetable[ch];
+	drain_ide_thread(ide->its);
+	if (ide_isdrive(ide)) {
+		hdf_hd_close(&ide->hdhfd);
+		ide->hdhfd.size = 0;
+		scsi_free(ide->scsi);
+		ide->scsi = nullptr;
+		ide->atapi = false;
+		ide->cd_unit_num = -1;
+	}
 	if (ci)
 		memcpy (&ide->hdhfd.hfd.ci, ci, sizeof (struct uaedev_config_info));
 	if (ci->type == UAEDEV_CD && ci->device_emu_unit >= 0) {

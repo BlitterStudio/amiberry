@@ -7870,7 +7870,8 @@ void cpu_halt(int id)
 		if (currprefs.crash_auto_reset) {
 			write_log(_T("Forcing hard reset\n"));
 			uae_reset(true, false);
-			quit_program = -quit_program;
+			if (quit_program < 0)
+				quit_program = -quit_program;
 			set_special(SPCFLAG_BRK | SPCFLAG_MODE_CHANGE);
 			return;
 		}
@@ -9074,16 +9075,15 @@ void m68k_go (int may_quit)
 		if (quit_program > 0 && quit_program != UAE_QUIT
 			&& (savestate_state == STATE_DORESTORE || savestate_state == STATE_RESTORE)) {
 			statefile = savestate_open_restore(savestate_fname, statefile_in_memory);
-			if (!statefile) {
+			if (!statefile)
 				savestate_state = 0;
-				if (!hardboot) {
-					// Skip a failed restore's reset, except on startup where
-					// the initial reset is still needed for a normal boot.
-					quit_program = 0;
-					clear_inhibit_frame(0, IHF_QUIT_PROGRAM);
-					gdb_server_restore_complete(false);
-				}
-			}
+		}
+		if (quit_program == UAE_RESET_RESTORE && !statefile && !hardboot) {
+			// A refused restore must not reset the guest unless another
+			// reset was requested independently.
+			quit_program = 0;
+			clear_inhibit_frame(0, IHF_QUIT_PROGRAM);
+			gdb_server_restore_complete(false);
 		}
 #endif
 		if (quit_program > 0) {
@@ -9104,9 +9104,11 @@ void m68k_go (int may_quit)
 
 #ifdef SAVESTATE
 			if (statefile) {
+				devices_prepare_storage_reset();
 				restore_state(savestate_fname, statefile, statefile_in_memory);
 				cpu_hardreset = true;
 			} else if (savestate_state == STATE_REWIND) {
+				devices_prepare_storage_reset();
 				savestate_rewind ();
 			}
 #endif

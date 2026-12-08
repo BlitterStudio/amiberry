@@ -150,8 +150,12 @@ static void freencrunit(struct ide_board *ide)
 			ide_boards[i] = NULL;
 		}
 	}
-	for(int i = 0; i < MAX_IDE_PORTS_BOARD; i++) {
-		remove_ide_unit(&ide->ide[i], 0);
+	for (int i = 0; i < MAX_IDE_PORTS_BOARD; i++) {
+		if (ide->ide[i]) {
+			const int master = ide->ide[i]->num;
+			remove_ide_unit(idecontroller_drive, master);
+			remove_ide_unit(idecontroller_drive, master + 1);
+		}
 	}
 	if (ide->self_ptr)
 		*ide->self_ptr = NULL;
@@ -318,6 +322,11 @@ static void idecontroller_reset(int hardreset)
 	for (int i = 0; ide_boards[i]; i++) {
 		reset_ide(ide_boards[i], hardreset);
 	}
+}
+
+void idecontroller_quiesce(void)
+{
+	drain_ide_thread(&idecontroller_its);
 }
 
 static void idecontroller_free(void)

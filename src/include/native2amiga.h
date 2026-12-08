@@ -33,6 +33,7 @@ void uae_FreeMem (TrapContext *context, uaecptr memory, uae_u32 size, uaecptr sy
  */
 void native2amiga_install (void);
 
+void native2amiga_pause(void);
 void native2amiga_reset (void);
 
 /*
