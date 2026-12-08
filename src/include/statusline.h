@@ -57,8 +57,9 @@ void statusline_vsync(void);
 void statusline_updated(int);
 bool has_statusline_updated(void);
 const TCHAR *statusline_fetch(void);
-int statusline_set_multiplier(int, int, int);
+int statusline_set_multiplier(int monid, int width, int height, float pixel_density);
 int statusline_get_multiplier(int monid);
+int statusline_get_message_multiplier(int monid);
 void statusline_set_font(const char *newnumbers, int width, int height);
 void ldp_render(const char *txt, int len, uae_u8 *buf, struct vidbuffer*, int x, int y, int mx, int my);
 

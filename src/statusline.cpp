@@ -2,6 +2,7 @@
 #include "sysdeps.h"
 
 #include <cassert>
+#include <cmath>
 
 #include "options.h"
 #include "uae.h"
@@ -112,6 +113,7 @@ static uae_u32 rgbmuldiv(uae_u32 rgb, int mul, int div)
 }
 
 static int statusline_mult[2];
+static int statusline_density[2];
 
 void statusline_set_font(const char *newnumbers, int width, int height)
 {
@@ -134,14 +136,24 @@ void statusline_set_font(const char *newnumbers, int width, int height)
 	td_custom = true;
 }
 
-int statusline_set_multiplier(int monid, int width, int height)
+// pixel_density is the host window's physical pixels per window point (2 on
+// a Retina display). The status line is drawn in physical pixels, so it is
+// scaled by the density to keep the size it has on a standard display, as
+// long as the widest bar (every LED shown) still fits in width.
+int statusline_set_multiplier(int monid, int width, int height, float pixel_density)
 {
 	struct amigadisplay *ad = &adisplays[monid];
 	int idx = ad->picasso_on ? 1 : 0;
 	int mult = currprefs.leds_on_screen_multiplier[idx];
 	mult = std::max(mult, 1 * 100);
 	mult = std::min(mult, 4 * 100);
+	const int density = std::max(1, static_cast<int>(std::lround(pixel_density)));
+	if (density > 1) {
+		const int fit = width / (td_numbers_padx + LED_MAX * td_width) * 100;
+		mult = std::max(mult, std::min(mult * density, fit));
+	}
 	statusline_mult[idx] = mult;
+	statusline_density[idx] = density;
 	return mult;
 }
 
@@ -152,6 +164,15 @@ int statusline_get_multiplier(int monid)
 	if (statusline_mult[idx] < 1 * 100)
 		return 1 * 100;
 	return statusline_mult[idx];
+}
+
+// Messages above the LED bar use at least twice the standard size, so they
+// stay readable.
+int statusline_get_message_multiplier(int monid)
+{
+	struct amigadisplay *ad = &adisplays[monid];
+	int idx = ad->picasso_on ? 1 : 0;
+	return std::max(statusline_get_multiplier(monid), 2 * 100 * std::max(1, statusline_density[idx]));
 }
 
 const uae_s8 defaultosdledpos[LED_MAX] = {
@@ -739,8 +760,7 @@ void statusline_render(int monid, uae_u8 *buf, int pitch, int width, int height,
 	if (len <= 0)
 		return;
 
-	int m = statusline_get_multiplier(monid) / 100;
-	if (m < 2) m = 2; // minimum 2x for readability
+	const int m = statusline_get_message_multiplier(monid) / 100;
 
 	const int char_w = LDP_CHAR_WIDTH * m;
 	const int char_h = LDP_CHAR_HEIGHT * m;

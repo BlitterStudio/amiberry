@@ -72,12 +72,11 @@ static inline void libretro_render_statusline(uae_u8* pixels, int w, int h, int 
 		color_tables_initialized = true;
 	}
 
-	statusline_set_multiplier(monid, w, h);
-	const int m = statusline_get_multiplier(monid) / 100;
+	const int m = statusline_set_multiplier(monid, w, h, 1.0f) / 100;
 	const int led_height = TD_TOTAL_HEIGHT * m;
 
 	const TCHAR* msg = statusline_fetch();
-	const int msg_m = m < 2 ? 2 : m;
+	const int msg_m = statusline_get_message_multiplier(monid) / 100;
 	const int msg_height = msg ? (LDP_CHAR_HEIGHT + 4) * msg_m : 0;
 
 	int y0 = h - (led_height + msg_height);

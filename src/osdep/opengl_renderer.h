@@ -75,6 +75,7 @@ struct GLOverlayState {
 	GLint osd_tex_loc = -1;
 	GLuint osd_vbo = 0;
 	GLuint osd_vao = 0;
+	bool osd_dirty = true;  // status line surface redrawn since the last upload
 	GLuint vbo_uploaded = 0;
 
 	GLuint bezel_texture = 0;
@@ -134,6 +135,7 @@ public:
 	BezelHoleInfo get_bezel_hole_info() const override;
 
 	// Overlay rendering
+	void sync_osd_texture(int monid, int led_width, int led_height) override;
 	void render_osd(int monid, int x, int y, int w, int h) override;
 	void render_bezel(int x, int y, int w, int h) override;
 	void render_software_cursor(int monid, int x, int y, int w, int h) override;
