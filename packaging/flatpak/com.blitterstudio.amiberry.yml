@@ -15,10 +15,9 @@ finish-args:
   - --socket=fallback-x11
   # Needs to talk to the network:
   - --share=network
-  # Allow bluetooth (e.g. controllers)
-  - --allow=bluetooth
-  # Play sounds using PulseAudio
+  # Play sounds using PipeWire or PulseAudio
   - --socket=pulseaudio
+  - --filesystem=xdg-run/pipewire-0:ro
   # Filesystem access
   - --filesystem=host
 cleanup:
@@ -32,34 +31,6 @@ cleanup:
   - '*.a'
 
 modules:
-  - name: sdl3
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DSDL_STATIC=OFF
-    sources:
-      - type: git
-        url: https://github.com/libsdl-org/SDL.git
-        tag: release-3.4.18
-        commit: 829a65d769d935c4852f8159e964312c0957260a
-        x-checker-data:
-          type: git
-          tag-pattern: ^release-([\d.]+)$
-
-  - name: sdl3-image
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DSDL3IMAGE_INSTALL=ON
-    sources:
-      - type: git
-        url: https://github.com/libsdl-org/SDL_image.git
-        tag: release-3.4.8
-        commit: 0891fc30428b518e7d018677bd6fa95c1a50f4c6
-        x-checker-data:
-          type: git
-          tag-pattern: ^release-([\d.]+)$
-
   - name: libpcap
     buildsystem: autotools
     sources:
@@ -146,8 +117,8 @@ modules:
     sources:
       - type: git
         url: https://github.com/BlitterStudio/amiberry
-        tag: v8.2.2
-        commit: cbab68479b122f2c8b61345728b8303ebd97c677
+        tag: v8.5.0
+        commit: 2a622d2674c4114d3600c4cda004c857d4878bdf
         x-checker-data:
           type: git
           tag-pattern: ^v([\d.]+)$
