@@ -1,11 +1,10 @@
 # ZZ9000 SDK mailbox, images, audio, and video
 
 The emulated ZZ9000 exposes the SDK v2 mailbox discovery registers and a
-polling completion ring. The protocol follows the ZZ9000 firmware's SDK
-(`zz9000-firmware` master, which now advertises WebP, FLAC, Vorbis, WebM and
-MPEG-2). Amiberry advertises a capability bit or service flag only when the
-host code behind it is compiled in, so the guest clients fall back exactly as
-they would on older firmware.
+polling completion ring. Amiberry targets the
+[v3.0.0-rc1 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc1/sdk)
+and advertises only the services it implements. Guest clients that support
+older firmware can use their existing fallback paths.
 
 ## Build options
 
@@ -38,10 +37,10 @@ core would still not serve `0x0500`.
 Discovery, service queries, and bounded shared-buffer allocation work on both
 board models. Zorro II additionally answers the aperture-info handshake
 (`0x111C`/`0x111E`) and the aperture layout query that current
-`zz9k.library` builds use. The codec, crypto, diagnostics, firmware-module
-and ARM app (ZZRun) services are not advertised, and the audio output clock
-op (`0x0517`) answers `UNSUPPORTED`; current clients treat all of them as
-optional.
+`zz9k.library` builds use. Compression and crypto offload, diagnostics,
+firmware modules and AAR apps are not advertised. The audio output clock
+op (`0x0517`) answers `UNSUPPORTED`; current clients treat these services
+as optional.
 
 The mailbox sits where the firmware places it, in the main board aperture:
 ARM `0x08100000` with 64-entry rings on Zorro III, and ARM `0x005DF480` with
@@ -102,8 +101,9 @@ MHI's S16LE stream plays through the selected Amiberry playback device on a
 host output stream separate from the board's AHI path; the per-stream gain
 applies to that output. The SDK audio fabric is not emulated, so the
 installed guest drivers do not run AHI and MHI at the same time.
-`mpega.library` keeps the MP3's sample rate and channel count for its S16BE
-reads.
+The SDK returns MP3 PCM at the source rate and channel count for S16BE
+reads. `mpega.library` 2.127 performs any requested downmix or rate
+reduction on the 68k because the card does not advertise stream reduction.
 
 The audio service lists 23 opcodes, `0x0500` to `0x0516`. The audio control
 plane (`0x0509` to `0x050e`), the fabric ring operations (`0x0512` to
@@ -276,7 +276,7 @@ is not advertised, so ZZPlay plays the sound through guest AHI. Zorro II video
 sessions remain unadvertised because its video window aperture is not mapped
 for this path.
 
-The media status op (`0x0b0a`) answers all seven card pages: timing (with the
+The media status op (`0x0b0a`) answers pages 0 through 6: timing (with the
 timeline origin), audio, counters (decoded, presented and discarded frames
 counted separately), audio output (zero underruns — there is no card-side
 DMA pump here to starve), the overlay presentation path, per-stage
@@ -288,8 +288,9 @@ the native path, and ZZPlay names it "native 1:1" or "native scaled" rather
 than "card-local compositor". Profiling packs each stage as
 `(microseconds << 32) | calls` measured around the real FFmpeg/pl_mpeg
 decode, YUY2 pack, present copy and audio decode work; the NEON flag never
-appears because the host packs in scalar C++. Pages above six and nonzero
-flags are rejected exactly as on the card.
+appears because the host packs in scalar C++. Amiberry does not implement
+RC1's subpicture layer: the video service reports 15 opcodes, and status
+page 7 and the subpicture and refresh commands are unavailable.
 
 ### Transport Stream sessions
 
