@@ -2025,18 +2025,15 @@ static void init_beamcon0(void)
 		hbs /= 4;
 		hbe /= 4;
 		total /= 4;
+		// Keep one CCK before the measured hblank end on double-scan timings.
+		// Use beam totals, not the host-resolution-dependent doublescan flag.
+		if ((beamcon0 & BEAMCON0_VARBEAMEN) && htotal <= 164 && vtotal >= 350 && hbe > 0) {
+			hbe -= 2;
+		}
 	}
 	int hsylen = current_agnus_hslen_cck;
 	hsylen *= 2;
 	hsylen += currprefs.cs_hsyncadjust / 4;
-#ifdef AMIBERRY
-	// On programmable double-scan lines Denise can output picture pixels
-	// before the measured hblank end. Retain the preceding CCK in the
-	// drawbuffer so AutoCrop can see them, without extending into sync.
-	if (doublescan > 0 && (beamcon0 & BEAMCON0_VARBEAMEN) && hbe > hsylen) {
-		hbe -= 2; // One CCK is two lores pixels.
-	}
-#endif
 	if (hbe < hsylen) {
 		hbe = hsylen;
 	}
