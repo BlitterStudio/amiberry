@@ -814,10 +814,15 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 	if (!bpp || (direct && bpp == 1) || destination >= data->card_size - ZZ9000_MEMORY_BASE)
 		return;
 	const int draw_width = std::min(width, static_cast<int>(destination_pitch / bpp) - destination_x);
-	const int draw_height = std::min(height, static_cast<int>(
-		(data->card_size - ZZ9000_MEMORY_BASE - destination) / destination_pitch) - destination_y);
-	if (draw_width <= 0 || draw_height <= 0)
+	const uae_u64 first_pixel = static_cast<uae_u64>(destination_y) * destination_pitch +
+		destination_x * bpp;
+	const uae_u32 remaining = data->card_size - ZZ9000_MEMORY_BASE - destination;
+	if (draw_width <= 0 || first_pixel + bpp > remaining)
 		return;
+	const uae_u32 available = remaining - static_cast<uae_u32>(first_pixel);
+	const int draw_height = std::min(height, static_cast<int>((available - bpp) / destination_pitch + 1));
+	const int last_width = std::min(draw_width, static_cast<int>(
+		(available - (draw_height - 1) * destination_pitch) / bpp));
 
 	planes = std::min(planes, 8);
 	const int color_count = 1 << planes;
@@ -838,12 +843,19 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 		const uae_u8 *entry = bitmap + pen * 4;
 		return bpp == 2 ? static_cast<uae_u32>(entry[0] | (entry[1] << 8)) : zz_read_le32(entry);
 	};
-	uae_u8 *target = zz_memory_ptr(data, destination);
+	// Legacy P2D applies ColorMask to all writes. In the masked DMA ABI,
+	// rgb[0] only applies to INVERT.
+	const uae_u32 pixel_mask = bpp == 2 ? 0xffffu : ~0u;
+	const bool preserve_color_bits = !masked && (color_mask & pixel_mask) != pixel_mask;
+	const bool needs_destination = preserve_color_bits || (minterm != ZZ_MINTERM_SRC &&
+		minterm != ZZ_MINTERM_NOTSRC && minterm != ZZ_MINTERM_FALSE && minterm != ZZ_MINTERM_TRUE);
+	uae_u8 *target = zz_memory_ptr(data, destination + static_cast<uae_u32>(first_pixel));
 	bool wrote = false;
 	for (int row = 0; row < draw_height; ++row) {
 		const uae_u8 *source_row = bitmap ? bitmap + palette_size + row * source_pitch : nullptr;
-		uae_u8 *target_row = target + (destination_y + row) * destination_pitch + destination_x * bpp;
-		for (int column = 0; column < draw_width; ++column) {
+		uae_u8 *target_row = target + row * destination_pitch;
+		const int row_width = row == draw_height - 1 ? last_width : draw_width;
+		for (int column = 0; column < row_width; ++column) {
 			const int bit_x = source_x + column;
 			const uae_u32 byte = (bit_x / 8) % source_pitch;
 			const int bit = 0x80 >> (bit_x & 7);
@@ -868,35 +880,33 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 					(zz_apply_minterm(pen, *pixel, minterm) & mask));
 				continue;
 			}
-			uae_u8 index = 0;
+			const uae_u32 old = !needs_destination ? 0 : bpp == 2
+				? static_cast<uae_u32>(pixel[0] | (pixel[1] << 8)) : zz_read_le32(pixel);
+			uae_u32 color;
 			switch (minterm) {
-				case ZZ_MINTERM_SRC: index = pen; break;
-				case ZZ_MINTERM_NOTSRC: index = pen ^ plane_mask; break;
-				case ZZ_MINTERM_FALSE: break;
-				case ZZ_MINTERM_TRUE: index = color_count - 1; break;
-				default: {
-					const uae_u32 old = bpp == 2 ? static_cast<uae_u32>(pixel[0] | (pixel[1] << 8))
-						: zz_read_le32(pixel);
-					int old_pen = 0;
-					while (old_pen < color_count && palette_color(static_cast<uae_u8>(old_pen)) != old)
-						++old_pen;
-					if (old_pen == color_count)
-						old_pen = 0;
-					if (minterm == ZZ_MINTERM_ONLYDST)
-						index = (pen ^ plane_mask) & old_pen;
-					else if (minterm == ZZ_MINTERM_NOTONLYSRC)
-						index = (pen ^ plane_mask) | old_pen;
-					else
-						index = static_cast<uae_u8>(zz_apply_minterm(pen, old_pen, minterm));
+				case ZZ_MINTERM_SRC: color = palette_color(pen); break;
+				case ZZ_MINTERM_NOTSRC:
+					color = palette_color(masked ? pen ^ plane_mask : static_cast<uae_u8>(~pen));
 					break;
-				}
+				case ZZ_MINTERM_FALSE: color = masked ? palette_color(0) : 0; break;
+				case ZZ_MINTERM_TRUE: color = masked ? palette_color(color_count - 1) : ~0u; break;
+				case ZZ_MINTERM_ONLYDST:
+					color = (masked ? palette_color(pen ^ plane_mask) : ~palette_color(pen)) & old;
+					break;
+				case ZZ_MINTERM_NOTONLYSRC:
+					color = (masked ? palette_color(pen ^ plane_mask) : ~palette_color(pen)) | old;
+					break;
+				default:
+					color = zz_apply_minterm(palette_color(pen), old, minterm);
+					break;
 			}
+			if (preserve_color_bits)
+				color = (old & ~color_mask) | (color & color_mask);
 			if (bpp == 2) {
-				const auto color = palette_color(index);
 				pixel[0] = static_cast<uae_u8>(color);
 				pixel[1] = static_cast<uae_u8>(color >> 8);
 			} else {
-				zz_write_le32(pixel, palette_color(index));
+				zz_write_le32(pixel, color);
 			}
 		}
 	}
