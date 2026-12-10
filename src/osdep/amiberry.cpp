@@ -101,6 +101,7 @@
 #include "imgui_osk.h"
 #include "native_ui_tests.h"
 #include "native_ui_host.h"
+#include "ios_external_hdf.h"
 #ifdef __ANDROID__
 #include "android_touch_mouse.h"
 #include "android_overlay.h"
@@ -582,11 +583,13 @@ static struct {
 	bool owned = false;  // ... by this: the emulation was running
 } background_pause;
 
-static bool SDLCALL app_lifecycle_watch(void*, SDL_Event* event)
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+static Uint32 deferred_app_pause_event;
+#endif
+
+static void apply_app_lifecycle_event(Uint32 type)
 {
-	if (!is_mainthread())
-		return true;
-	switch (event->type) {
+	switch (type) {
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 		// The app is no longer active (the Control Center counts): touches
 		// end, and the emulation pauses unless the user paused it already.
@@ -627,6 +630,24 @@ static bool SDLCALL app_lifecycle_watch(void*, SDL_Event* event)
 	default:
 		break;
 	}
+}
+
+static bool SDLCALL app_lifecycle_watch(void*, SDL_Event* event)
+{
+	if (!is_mainthread())
+		return true;
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND || event->type == SDL_EVENT_DID_ENTER_FOREGROUND) {
+		if (amiberry_ios_external_hdf_wait_active()) {
+			// setpaused() can service the CPU mailbox. Do not reenter it
+			// while a controller access is waiting for Files coordination.
+			deferred_app_pause_event = event->type;
+			return true;
+		}
+		deferred_app_pause_event = 0;
+	}
+#endif
+	apply_app_lifecycle_event(event->type);
 	return true;
 }
 #endif
@@ -4727,6 +4748,14 @@ bool handle_events()
 #if defined(AMIBERRY_MACOS) && !defined(LIBRETRO)
 	if (is_mainthread())
 		flush_macos_synthetic_mouse_releases();
+#endif
+
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (deferred_app_pause_event) {
+		const auto event = deferred_app_pause_event;
+		deferred_app_pause_event = 0;
+		apply_app_lifecycle_event(event);
+	}
 #endif
 
 #ifdef USE_IPC_SOCKET

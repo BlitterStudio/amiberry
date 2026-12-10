@@ -14,6 +14,9 @@ import UniformTypeIdentifiers
 @_cdecl("amiberry_native_ui_install_menus")
 public func amiberryNativeUIInstallMenus() {
 	MainActor.assumeIsolated {
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		ExternalHardfiles.start()
+		#endif
 		OpenedFiles.install()
 		EmulationOverlay.shared.install()
 	}
@@ -313,6 +316,40 @@ enum FilePanels {
 		return url.path
 	}
 
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	static func chooseExternalHardfile(replacing original: (path: String, writable: Bool)? = nil) async -> String? {
+		let title = original == nil ? "Attach Original Hardfile" : "Locate Original Hardfile"
+		do {
+			if let original {
+				try await Task.detached(priority: .userInitiated) {
+					try ExternalHardfiles.checkGrantRecord(original.path)
+				}.value
+			}
+			let warning = original == nil
+				? "Guest writes change the original. Use a disposable image for this trial. Save states are unavailable while it is attached."
+				: "Amiberry can only reconnect the same file."
+			guard !Task.isCancelled, Alerts.confirm(
+				title: title,
+				message: "Choose the folder containing the hardfile, then select the raw .hdf in that folder. \(warning)",
+				action: "Choose Folder\u{2026}"),
+				let folder = pick(types: [.folder], startingAt: "")
+			else { return nil }
+			let type = UTType(filenameExtension: "hdf") ?? .data
+			guard let file = pick(types: [type], startingAt: "", many: false, directory: folder).first else { return nil }
+			let reference = try await Task.detached(priority: .userInitiated) {
+				try ExternalHardfiles.remember(folder: folder, file: file, replacing: original)
+			}.value
+			return Task.isCancelled ? nil : reference
+		} catch {
+			if !Task.isCancelled {
+				let errorTitle = original == nil ? "Cannot Attach Original" : "Cannot Locate Original"
+				Alerts.show(title: errorTitle, message: error.localizedDescription, buttons: ["OK"])
+			}
+			return nil
+		}
+	}
+	#endif
+
 	/// Names a hardfile inside Amiberry's Hard Drives folder. A sandboxed iOS
 	/// app owns that folder, so the settings layer can create the file there.
 	static func chooseHardfileLocation(title: String, startingAt startPath: String, defaultName: String) -> String? {
@@ -342,11 +379,11 @@ enum FilePanels {
 		pick(types: types, startingAt: startPath, many: false).first
 	}
 
-	private static func pick(types: [UTType], startingAt startPath: String, many: Bool) -> [URL] {
+	private static func pick(types: [UTType], startingAt startPath: String, many: Bool, directory: URL? = nil) -> [URL] {
 		guard let presenter = EmulationOverlay.shared.presenter() else { return [] }
 		let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false)
 		picker.allowsMultipleSelection = many
-		picker.directoryURL = startDirectory(startPath)
+		picker.directoryURL = directory ?? startDirectory(startPath)
 		// Answered with Open or Cancel only: a swipe would dismiss it without
 		// telling the delegate, and the wait would never end.
 		picker.isModalInPresentation = true

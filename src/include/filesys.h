@@ -143,7 +143,8 @@ extern TCHAR *hdf_getpathharddrive (int index);
 #define HDF_DRIVEFLAG_ACCESS_DENIED 0x8
 extern int get_native_path(TrapContext *ctx, uae_u32 lock, TCHAR *out);
 extern void hardfile_do_disk_change (struct uaedev_config_data *uci, bool insert);
-extern void hardfile_send_disk_change (struct hardfiledata *hfd, bool insert);
+extern bool hardfile_begin_disk_change(struct hardfiledata *hfd);
+extern void hardfile_end_disk_change(struct hardfiledata *hfd, bool inserted, bool changed);
 extern int hardfile_media_change (struct hardfiledata *hfd, struct uaedev_config_info *ci, bool inserted, bool timer);
 
 void hdf_hd_close(struct hd_hardfiledata *hfd);

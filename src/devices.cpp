@@ -36,6 +36,10 @@
 #include "blkdev.h"
 #include "parallel.h"
 #include "autoconf.h"
+#include "a2091.h"
+#include "gayle.h"
+#include "idecontrollers.h"
+#include "ios_external_hdf.h"
 #include "sampler.h"
 #include "newcpu.h"
 #include "blitter.h"
@@ -238,8 +242,41 @@ void devices_reset_ext(int hardreset)
 	}
 }
 
+void storage_wait(uae_sem_t *sem)
+{
+#ifdef AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	if (SDL_IsMainThread() && ios_external_hdf::has_open_handles()) {
+		while (uae_sem_trywait_delay(sem, 10) != 0)
+			amiberry_ios_pump_external_hdf_wait();
+		return;
+	}
+#endif
+	uae_sem_wait(sem);
+}
+
+static bool storage_reset_prepared;
+
+void devices_prepare_storage_reset(void)
+{
+	if (storage_reset_prepared)
+		return;
+	native2amiga_pause();
+	pause_traps();
+#ifdef FILESYS
+	hardfile_reset();
+	filesys_prepare_reset();
+#endif
+	gayle_quiesce();
+	idecontroller_quiesce();
+#ifdef A2091
+	wd_scsi_quiesce();
+#endif
+	storage_reset_prepared = true;
+}
+
 void devices_reset(int hardreset)
 {
+	devices_prepare_storage_reset();
 	rtc_rebase();
 	gdb_server_reset();
 	memset(device_reset_done, 0, sizeof(device_reset_done));
@@ -283,14 +320,11 @@ void devices_reset(int hardreset)
 	driveclick_reset();
 #endif
 	ethernet_reset();
-	reset_traps();
 #ifdef AMIBERRY
-	// Only now: reset_traps() has drained the trap workers and their queues,
-	// so no plugin dispatch from before the reset can still run.
+	// Storage reset preparation has drained the trap workers and their queues.
 	service_transport_reset();
 #endif
 #ifdef FILESYS
-	filesys_prepare_reset();
 	filesys_reset();
 #endif
 #if defined (BSDSOCKET)
@@ -298,7 +332,6 @@ void devices_reset(int hardreset)
 #endif
 #ifdef FILESYS
 	filesys_start_threads();
-	hardfile_reset();
 #endif
 #ifdef UAESERIAL
 	uaeserialdev_reset();
@@ -319,6 +352,8 @@ void devices_reset(int hardreset)
 	keymcu_reset();
 	keymcu2_reset();
 	keymcu3_reset();
+	reset_traps();
+	storage_reset_prepared = false;
 
 	uae_sem_wait(&thread_sema);
 	device_callbacks_cnt = 0;
@@ -413,10 +448,10 @@ void virtualdevice_free(void)
 	// must be first
 	uae_ppc_free();
 #endif
+	devices_prepare_storage_reset();
 
 	execute_device_items(device_leaves_early, device_leave_early_cnt);
 
-	reset_traps();
 #ifdef AMIBERRY
 	service_transport_reset();
 #endif
@@ -461,6 +496,9 @@ void virtualdevice_free(void)
 	keymcu2_free();
 	keymcu3_free();
 	execute_device_items(device_leaves, device_leave_cnt);
+	reset_traps();
+	native2amiga_reset();
+	storage_reset_prepared = false;
 }
 
 void do_leave_program (void)

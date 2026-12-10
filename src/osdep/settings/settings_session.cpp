@@ -7,6 +7,7 @@
 #include "rommgr.h"
 #include "autoconf.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 
 #include "settings_definitions.h"
 
@@ -711,6 +712,20 @@ void default_device_name(const uae_prefs& p, TCHAR* name, size_t size)
 	name[0] = 0;
 }
 
+bool default_hardfile(const uae_prefs& prefs, const char* path, uaedev_config_info& ci)
+{
+	if (!copy_mount_field(ci.rootdir, sizeof ci.rootdir, path) || !path[0])
+		return false;
+	ci.type = UAEDEV_HDF;
+	ci.sectors = 32;
+	ci.surfaces = 1;
+	ci.reserved = 2;
+	ci.blocksize = 512;
+	ci.bootpri = 0;
+	default_device_name(prefs, ci.devname, sizeof ci.devname);
+	return true;
+}
+
 } // namespace
 
 amiberry_settings_status amiberry_settings_mount_default(const amiberry_settings_session* session,
@@ -730,15 +745,8 @@ amiberry_settings_status amiberry_settings_mount_default(const amiberry_settings
 			if (!ci.volname[0])
 				return AMIBERRY_SETTINGS_INVALID_VALUE;
 		} else if (!std::strcmp(kind, "hdf")) {
-			if (!copy_mount_field(ci.rootdir, sizeof ci.rootdir, path) || !path[0])
+			if (ios_external_hdf::is_path(path) || !default_hardfile(*session->working, path, ci))
 				return AMIBERRY_SETTINGS_INVALID_VALUE;
-			ci.type = UAEDEV_HDF;
-			ci.sectors = 32;
-			ci.surfaces = 1;
-			ci.reserved = 2;
-			ci.blocksize = 512;
-			ci.bootpri = 0;
-			default_device_name(*session->working, ci.devname, sizeof ci.devname);
 			amiberry_settings::mount_rdb_geometry(ci.rootdir, ci);
 		} else if (!std::strcmp(kind, "cd")) {
 			if (!path || path[0])
@@ -778,6 +786,22 @@ amiberry_settings_status amiberry_settings_mount_default(const amiberry_settings
 				return AMIBERRY_SETTINGS_UNAVAILABLE;
 			ci.device_emu_unit = unit;
 		}
+		return mount_value_out(ci, buffer, size);
+	});
+}
+
+amiberry_settings_status amiberry_settings_mount_external_hdf_default(const amiberry_settings_session* session,
+	const char* path, int rdb_block_size, char* buffer, size_t size)
+{
+	return amiberry_settings::no_throw(AMIBERRY_SETTINGS_UNAVAILABLE, [=] {
+		if (!session)
+			return AMIBERRY_SETTINGS_UNKNOWN_ID;
+		uaedev_config_info ci{};
+		if (!ios_external_hdf::is_path(path) || (rdb_block_size != 0 && rdb_block_size < 512)
+			|| !default_hardfile(*session->working, path, ci))
+			return AMIBERRY_SETTINGS_INVALID_VALUE;
+		if (rdb_block_size)
+			amiberry_settings::apply_mount_rdb_geometry(ci, rdb_block_size);
 		return mount_value_out(ci, buffer, size);
 	});
 }
@@ -846,6 +870,8 @@ amiberry_settings_status amiberry_settings_mount_field_set(const amiberry_settin
 			// geometry and a set geometry stays. The boot priority is the
 			// user's either way.
 			if (ci.type == UAEDEV_HDF && changed) {
+				if (ios_external_hdf::is_path(ci.rootdir))
+					return AMIBERRY_SETTINGS_INVALID_VALUE;
 				const int bootpri = ci.bootpri;
 				if (!amiberry_settings::mount_rdb_geometry(ci.rootdir, ci) && ci.sectors == 0) {
 					ci.sectors = 32;

@@ -5550,6 +5550,8 @@ bool retro_serialize(void *data, size_t size)
 	if (!data || size == 0)
 		return false;
 
+	if (savestate_external_hdf_error())
+		return false;
 	// A loaded state the core has not applied yet is the current state.
 	if (!pending_state.empty()) {
 		if (pending_state.size() > size)
@@ -5564,7 +5566,10 @@ bool retro_serialize(void *data, size_t size)
 	struct zfile *f = zfile_fopen_empty(NULL, _T("libretro"));
 	if (!f) return false;
 
-	save_state_internal(f, _T("Libretro Savestate"), 0, false);
+	if (save_state_internal(f, _T("Libretro Savestate"), 0, false) <= 0) {
+		zfile_fclose(f);
+		return false;
+	}
 
 	size_t actual_size = (size_t)zfile_size(f);
 	if (actual_size > size)
@@ -5588,9 +5593,8 @@ bool retro_serialize(void *data, size_t size)
 
 bool retro_unserialize(const void *data, size_t size)
 {
-	if (core_shutdown_complete || !data || size < 4)
-		return false;
-	if (memcmp(data, "ASF ", 4) != 0)
+	const auto* bytes = static_cast<const uint8_t*>(data);
+	if (core_shutdown_complete || !bytes || savestate_restore_memory_error(bytes, size))
 		return false;
 
 	// Restoring needs the CPU loop to unwind to m68k_go(), which runs
@@ -5599,7 +5603,6 @@ bool retro_unserialize(const void *data, size_t size)
 	// the core applies it as soon as it resumes inside the CPU loop. States
 	// loaded before the core has booted (RetroArch auto-load) or while it is
 	// mid-reset wait until it is.
-	const auto* bytes = static_cast<const uint8_t*>(data);
 	pending_state.assign(bytes, bytes + size);
 	pending_state_queued = false;
 	queue_pending_state();

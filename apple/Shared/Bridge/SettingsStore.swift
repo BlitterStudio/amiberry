@@ -123,8 +123,18 @@ public final class SettingsStore {
 	/// The layer's initial value for a new mount, not yet part of the
 	/// session. A refusal is retained for the properties sheet to show.
 	public func defaultMount(kind: String, path: String = "") -> String? {
+		mountDraft { try session.defaultMount(kind: kind, path: path) }
+	}
+
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	func defaultExternalHardfileMount(path: String, rdbBlockSize: Int32) -> String? {
+		mountDraft { try session.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize) }
+	}
+	#endif
+
+	private func mountDraft(_ build: () throws -> String) -> String? {
 		do {
-			let entry = try session.defaultMount(kind: kind, path: path)
+			let entry = try build()
 			lastError = nil
 			return entry
 		} catch let error as SettingsError {
@@ -145,17 +155,7 @@ public final class SettingsStore {
 	/// Changes one draft mount field without adding or replacing the entry.
 	/// Final duplicate-device and taken-unit checks happen on add or replace.
 	public func settingMountField(_ field: String, to value: String, in entry: String) -> String? {
-		do {
-			let changed = try session.settingMountField(field, to: value, in: entry)
-			lastError = nil
-			return changed
-		} catch let error as SettingsError {
-			lastError = error
-			return nil
-		} catch {
-			lastError = .unavailable("\(error)")
-			return nil
-		}
+		mountDraft { try session.settingMountField(field, to: value, in: entry) }
 	}
 
 	/// The session's available controller and unit choices for a mount kind.

@@ -267,11 +267,14 @@ extern void restore_ar_finish(void);
 
 extern void savestate_initsave(const TCHAR *filename, int docompress, int nodialogs, bool save);
 extern int save_state(const TCHAR *filename, const TCHAR *description);
-extern void restore_state(const TCHAR *filename);
-extern bool savestate_is_state_file(const TCHAR *filename);
+extern const TCHAR *savestate_external_hdf_error();
+extern const TCHAR *savestate_restore_error(const TCHAR *filename);
+extern struct zfile *savestate_open_restore(const TCHAR *filename, bool& from_memory);
+extern void restore_state(const TCHAR *filename, struct zfile *file, bool from_memory);
 #ifdef LIBRETRO
 extern int save_state_internal(struct zfile *f, const TCHAR *description, int comp, bool savepath);
 extern void savestate_restore_memory(const uae_u8 *data, size_t size);
+extern const TCHAR *savestate_restore_memory_error(const uae_u8 *data, size_t size);
 #endif
 extern bool savestate_restore_finish(void);
 extern void savestate_restore_final(void);
@@ -303,10 +306,9 @@ STATIC_INLINE bool isrestore(void)
 	return savestate_state == STATE_RESTORE || savestate_state == STATE_REWIND;
 }
 
-/* Returns the save_state() result when saving (non-zero on success), 1 when
-   the restore was scheduled, and 0 when nothing was done (no usable state
-   file name, or the state file to load does not exist). */
-extern int savestate_quick(int slot, int save);
+/* Returns the operation result (> 0 on success). For a policy refusal, the
+   reason goes to error if supplied, otherwise it is shown in the UI. */
+extern int savestate_quick(int slot, int save, const TCHAR **error = nullptr);
 
 extern void savestate_capture(int);
 extern void savestate_free(void);

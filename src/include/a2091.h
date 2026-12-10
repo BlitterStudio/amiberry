@@ -1,6 +1,7 @@
 #ifndef UAE_A2091_H
 #define UAE_A2091_H
 
+#include "threaddep/thread.h"
 #include "commpipe.h"
 
 #ifdef A2091
@@ -105,7 +106,8 @@ struct wd_state {
 	struct wd_state **self_ptr;
 
 	smp_comm_pipe requests;
-	volatile int scsi_thread_running;
+	uae_thread_id scsi_thread;
+	uae_sem_t scsi_drained;
 
 	// unit 8,9 = ST-506 (A2090)
 	// unit 8 = XT (A2091)
@@ -126,6 +128,7 @@ struct wd_state {
 extern wd_state *wd_cdtv;
 
 extern void init_wd_scsi (struct wd_state*, bool);
+extern void wd_scsi_quiesce(void);
 extern void scsi_dmac_a2091_start_dma (struct wd_state*);
 extern void scsi_dmac_a2091_stop_dma (struct wd_state*);
 

@@ -673,10 +673,8 @@ static bool apply_disk_selection(const int shortcut, uae_prefs* prefs, const std
 	}
 	else if (shortcut == 4)
 	{
-		// A restore starts with a reset even when the file is then refused:
-		// check what restore_state() checks first, as the action API does.
-		if (!zfile_exists(selected.c_str()) || !savestate_is_state_file(selected.c_str())) {
-			gui_message("Not a state file: %s", selected.c_str());
+		if (const auto* reason = savestate_restore_error(selected.c_str())) {
+			gui_message("%s\n%s", reason, selected.c_str());
 			return false;
 		}
 		// As the state hotkey's restore (AKS_STATERESTOREDIALOG): restore
@@ -694,6 +692,10 @@ static bool apply_disk_selection(const int shortcut, uae_prefs* prefs, const std
 	}
 	else if (shortcut == 5)
 	{
+		if (const auto* reason = savestate_external_hdf_error()) {
+			gui_message("%s", reason);
+			return false;
+		}
 		std::string path = selected;
 		// ensure the selected filename ends with .uss
 		if (path.size() < 4 || path.substr(path.size() - 4) != ".uss") {

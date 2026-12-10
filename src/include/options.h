@@ -1222,7 +1222,7 @@ extern bool cfgfile_mount_entry_fits(struct uae_prefs* p, int index);
 // Parses a uaehfN value into ci without adding it; false when the value is
 // not a valid entry.
 extern bool cfgfile_parse_mount_value(struct uae_prefs* p, const TCHAR* value, struct uaedev_config_info* ci);
-extern bool get_hd_geometry(struct uaedev_config_info*);
+extern bool get_hd_geometry(struct uaedev_config_info*, const struct hardfiledata* opened = nullptr);
 extern void uci_set_defaults(struct uaedev_config_info* uci, bool rdb);
 
 extern void error_log(const TCHAR*, ...);

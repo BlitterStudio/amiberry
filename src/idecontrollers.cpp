@@ -150,8 +150,12 @@ static void freencrunit(struct ide_board *ide)
 			ide_boards[i] = NULL;
 		}
 	}
-	for(int i = 0; i < MAX_IDE_PORTS_BOARD; i++) {
-		remove_ide_unit(&ide->ide[i], 0);
+	for (int i = 0; i < MAX_IDE_PORTS_BOARD; i++) {
+		if (ide->ide[i]) {
+			const int master = ide->ide[i]->num;
+			remove_ide_unit(idecontroller_drive, master);
+			remove_ide_unit(idecontroller_drive, master + 1);
+		}
 	}
 	if (ide->self_ptr)
 		*ide->self_ptr = NULL;
@@ -318,6 +322,11 @@ static void idecontroller_reset(int hardreset)
 	for (int i = 0; ide_boards[i]; i++) {
 		reset_ide(ide_boards[i], hardreset);
 	}
+}
+
+void idecontroller_quiesce(void)
+{
+	drain_ide_thread(&idecontroller_its);
 }
 
 static void idecontroller_free(void)
@@ -1730,7 +1739,11 @@ static void ide_write_byte(struct ide_board *board, uaecptr addr, uae_u8 v)
 							board->hsync_code = masoboshi_ide_dma;
 							board->hsync_cnt = (board->dma_cnt / maxhpos) * 2 + 1;
 							write_log(_T("MASOBOSHI IDE DMA %s start %08x, %d\n"), (board->state2[5] & 0x80) ? _T("READ") : _T("WRITE"), board->dma_ptr, board->dma_cnt);
-							if (ide_drq_check(board->ide[0])) {
+							// Only the selected drive can provide data for this DMA.
+							struct ide_hdf *ide = board->ide[0];
+							if (ide && ide->ide_drv)
+								ide = ide->pair;
+							if (ide && (ide->regs.ide_status & 0x08)) { // ATA DRQ
 								if (!(board->state2[5] & 0x80)) {
 									for (int i = 0; i < board->dma_cnt; i++) {
 										put_ide_reg(board, IDE_DATA, get_word(board->dma_ptr & ~1));

@@ -22,6 +22,9 @@
 #include "autoconf.h"
 #include "traps.h"
 #include "uae.h"
+#include "devices.h"
+
+#include <atomic>
 
 /*
 * Traps are the mechanism via which 68k code can call emulator code
@@ -76,7 +79,6 @@ struct Trap
 /* Defined traps */
 static struct Trap  traps[MAX_TRAPS];
 static unsigned int trap_count = 1;
-static volatile int hardware_trap_state[MAX_TRAPS];
 
 volatile uae_atomic hwtrap_waiting;
 
@@ -652,11 +654,18 @@ uae_u32 CallFunc(TrapContext *ctx, uaecptr func)
 static smp_comm_pipe trap_thread_pipe[TRAP_THREADS];
 static uae_thread_id trap_thread_id[TRAP_THREADS];
 static volatile uae_atomic trap_thread_index;
-static volatile int hardware_trap_kill[TRAP_THREADS];
+static std::atomic<bool> hardware_traps_paused;
+static TrapContext trap_drain_marker;
+static uae_sem_t trap_drained;
 static volatile bool trap_in_use[TRAP_THREADS];
 static volatile bool trap_in_use2[TRAP_THREADS];
 static volatile int trap_cnt;
 volatile int trap_mode;
+
+bool trap_cancelled(TrapContext *ctx)
+{
+	return ctx && trap_is_indirect() && hardware_traps_paused;
+}
 
 static void hardware_trap_ack(TrapContext *ctx)
 {
@@ -688,14 +697,14 @@ static int hardware_trap_thread(void *arg)
 	size_t tid = (size_t)arg;
 	for (;;) {
 		TrapContext *ctx = (TrapContext*)read_comm_pipe_pvoid_blocking(&trap_thread_pipe[tid]);
-		if (!ctx) {
-			if (!hardware_trap_state[tid]) {
-				break;
-			}
-			while (comm_pipe_has_data(&trap_thread_pipe[tid])) {
-				read_comm_pipe_pvoid_blocking(&trap_thread_pipe[tid]);
-			}
-			hardware_trap_state[tid] = 0;
+		if (!ctx)
+			return 0;
+		if (ctx == &trap_drain_marker) {
+			uae_sem_post(&trap_drained);
+			continue;
+		}
+		if (hardware_traps_paused) {
+			xfree(ctx);
 			continue;
 		}
 
@@ -750,8 +759,6 @@ static int hardware_trap_thread(void *arg)
 			ctx->trap_done = true;
 		}
 	}
-	hardware_trap_kill[tid] = -1;
-	return 0;
 }
 
 void trap_background_set_complete(TrapContext *ctx)
@@ -777,6 +784,8 @@ void trap_dos_active(void)
 
 void call_hardware_trap(uae_u8 *host_base, uaecptr amiga_base, int slot)
 {
+	if (hardware_traps_paused)
+		return;
 	TrapContext *ctx = xcalloc(TrapContext, 1);
 	ctx->host_trap_data = host_base + RTAREA_TRAP_DATA + slot * RTAREA_TRAP_DATA_SLOT_SIZE;
 	ctx->amiga_trap_data = amiga_base + RTAREA_TRAP_DATA + slot * RTAREA_TRAP_DATA_SLOT_SIZE;
@@ -822,12 +831,8 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 {
 	int trap_slot = ((ctx->amiga_trap_data & 0xffff) - RTAREA_TRAP_DATA) / RTAREA_TRAP_DATA_SLOT_SIZE;
 
-	if (hardware_trap_kill[trap_slot] != 1) {
-		if (hardware_trap_kill[trap_slot] == 0) {
-			hardware_trap_kill[trap_slot] = 2;
-		}
+	if (hardware_traps_paused)
 		return 0;
-	}
 	
 	uae_u8 *data = ctx->host_trap_data + RTAREA_TRAP_DATA_SECOND;
 	uae_u8 *status = ctx->host_trap_status + RTAREA_TRAP_STATUS_SECOND;
@@ -867,12 +872,9 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 	}
 
 	for (;;) {
-		if (hardware_trap_kill[trap_slot] != 0 && hardware_trap_kill[trap_slot] != 1) {
+		if (hardware_traps_paused) {
+			trap_in_use2[trap_slot] = false;
 			return 0;
-		}
-		if (hardware_trap_kill[trap_slot] == 0) {
-			hardware_trap_kill[trap_slot] = 2;
-			return  0;
 		}
 		uae_u8 v = *d;
 		if (v == 0x01 || v == 0x02 || v == 0x03) {
@@ -901,6 +903,8 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 // Executes trap from C-code
 void trap_callback(TRAP_CALLBACK cb, void *ud)
 {
+	if (hardware_traps_paused)
+		return;
 	if (trap_is_indirect()) {
 		int trap_slot = RTAREA_TRAP_DATA_NUM;
 		TrapContext *ctx = xcalloc(TrapContext, 1);
@@ -952,52 +956,55 @@ void init_traps(void)
 	if (!trap_thread_id[0] && trap_is_indirect()) {
 		for (size_t i = 0; i < TRAP_THREADS; i++) {
 			init_comm_pipe(&trap_thread_pipe[i], 100, 1);
-			hardware_trap_kill[i] = 1;
 			uae_start_thread_fast(hardware_trap_thread, (void *)i, &trap_thread_id[i]);
 		}
 	}
 }
 
+// The guest is stopped. Cancel trapbacks before draining producers, and
+// keep them cancelled until their background device workers have joined.
+void pause_traps(void)
+{
+	if (hardware_traps_paused.exchange(true))
+		return;
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i]) {
+			uae_sem_post(&hardware_trap_event[i]);
+			uae_sem_post(&hardware_trap_event2[i]);
+		}
+	}
+	uae_sem_init(&trap_drained, 0, 0);
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i])
+			write_comm_pipe_pvoid(&trap_thread_pipe[i], &trap_drain_marker, 1);
+	}
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i])
+			storage_wait(&trap_drained);
+	}
+	uae_sem_destroy(&trap_drained);
+}
+
 void reset_traps(void)
 {
 	for (int i = 0; i < TRAP_THREADS; i++) {
-		if (trap_thread_id[i]) {
-			int htk = hardware_trap_kill[i];
-			hardware_trap_kill[i] = -1;
-			hardware_trap_state[i] = 1;
-			write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
-			while (hardware_trap_state[i] > 0) {
-				for (int j = 0; j < TRAP_THREADS; j++) {
-					uae_sem_post(&hardware_trap_event[j]);
-					uae_sem_post(&hardware_trap_event2[j]);
-				}
-				sleep_millis(1);
-			}
-			hardware_trap_kill[i] = htk;
-		}
+		if (hardware_trap_event[i])
+			uae_sem_unpost(&hardware_trap_event[i]);
+		if (hardware_trap_event2[i])
+			uae_sem_unpost(&hardware_trap_event2[i]);
 	}
-	for (int j = 0; j < TRAP_THREADS; j++) {
-		uae_sem_unpost(&hardware_trap_event[j]);
-		uae_sem_unpost(&hardware_trap_event2[j]);
-	}
+	hardware_traps_paused = false;
 }
 
 void free_traps(void)
 {
+	pause_traps();
 	free_extended_trap_thread();
 	for (int i = 0; i < TRAP_THREADS; i++) {
-		hardware_trap_state[i] = 0;
 		if (trap_thread_id[i]) {
-			if (hardware_trap_kill[i] >= 0) {
-				hardware_trap_kill[i] = 0;
-				write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
-				while (hardware_trap_kill[i] == 0) {
-					sleep_millis(1);
-				}
-			}
+			write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
+			uae_wait_thread(&trap_thread_id[i]);
 			destroy_comm_pipe(&trap_thread_pipe[i]);
-			uae_end_thread(&trap_thread_id[i]);
-			trap_thread_id[i] = NULL;
 		}
 	}
 }

@@ -21,6 +21,7 @@
 #include "native2amiga.h"
 #include "gui.h"
 #include "uae.h"
+#include "devices.h"
 #include "scsi.h"
 #include "gayle.h"
 #include "execio.h"
@@ -30,6 +31,7 @@
 #include "ini.h"
 #include "rommgr.h"
 #include "zarchive.h"
+#include "ios_external_hdf.h"
 
 #ifdef WITH_CHD
 #include "archivers/chd/chd.h"
@@ -73,7 +75,8 @@ struct hardfileprivdata {
 	int d_request_type[MAX_ASYNC_REQUESTS];
 	uae_u32 d_request_data[MAX_ASYNC_REQUESTS];
 	smp_comm_pipe requests;
-	volatile int thread_running;
+	uae_thread_id thread;
+	uae_sem_t stopped;
 	bool all_closed;
 	uaecptr base;
 	int changenum;
@@ -93,6 +96,7 @@ STATIC_INLINE uae_u32 gl (uae_u8 *p)
 }
 
 static uae_sem_t change_sem;
+static uae_sem_t hardfile_submit_sem;
 
 static struct hardfileprivdata hardfpd[MAX_FILESYSTEM_UNITS];
 
@@ -643,6 +647,8 @@ int hdf_open (struct hardfiledata *hfd, const TCHAR *pname)
 	if (!pname)
 		pname = hfd->ci.rootdir;
 	cfgfile_resolve_path_out_load(pname, filepath, MAX_DPATH, PATH_HDF);
+	if (ios_external_hdf::is_path(filepath))
+		return hdf_open_target(hfd, filepath);
 #ifdef WITH_CHD
 	TCHAR nametmp[MAX_DPATH];
 	_tcscpy (nametmp, filepath);
@@ -754,7 +760,13 @@ int hdf_open (struct hardfiledata *hfd)
 	int v = hdf_open (hfd, NULL);
 	if (!v)
 		return v;
-	get_hd_geometry(&hfd->ci);
+	get_hd_geometry(&hfd->ci, hfd);
+	if (ios_external_hdf::is_path(hfd->ci.rootdir)
+		&& (hfd->ci.blocksize <= 0 || hfd->virtsize % hfd->ci.blocksize != 0)) {
+		write_log(_T("HDF '%s' has an invalid geometry block size\n"), hfd->ci.rootdir);
+		hdf_close(hfd);
+		return 0;
+	}
 	hfd->geometry = ini_load(hfd->ci.geometry, true);
 	return v;
 }
@@ -1226,6 +1238,8 @@ int hdf_read_rdb (struct hardfiledata *hfd, void *buffer, uae_u64 offset, int le
 {
 	int v;
 	v = hdf_read (hfd, buffer, offset, len);
+	if (v != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+		return v;
 	if (v > 0 && offset < 16 * 512 && !hfd->byteswap && !hfd->adide)  {
 		uae_u8 *buf = (uae_u8*)buffer;
 		bool changed = false;
@@ -1251,15 +1265,14 @@ int hdf_read(struct hardfiledata *hfd, void *buffer, uae_u64 offset, int len)
 	hf_log3(_T("cmd_read: %p %04x-%08x (%d) %08x (%d)\n"),
 		buffer, (uae_u32)(offset >> 32), (uae_u32)offset, (uae_u32)(offset / hfd->ci.blocksize), (uae_u32)len, (uae_u32)(len / hfd->ci.blocksize));
 
-	if (!hfd->adide) {
-		v = hdf_cache_read(hfd, buffer, offset, len);
-	} else {
-		offset += 512;
-		v = hdf_cache_read(hfd, buffer, offset, len);
-		adide_decode(buffer, len);
-	}
-	if (hfd->byteswap) {
-		hdf_byteswap(buffer, len);
+	v = hdf_cache_read(hfd, buffer, hfd->adide ? offset + 512 : offset, len);
+	if (hfd->adide || hfd->byteswap) {
+		if (v != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			len = v > 0 ? v & ~1 : 0;
+		if (hfd->adide)
+			adide_decode(buffer, len);
+		if (hfd->byteswap)
+			hdf_byteswap(buffer, len);
 	}
 	return v;
 }
@@ -1296,34 +1309,6 @@ static uae_u64 cmd_readx(struct hardfiledata *hfd, uae_u8 *dataptr, uae_u64 offs
 	gui_flicker_led(LED_HD, hfd->unitnum, 1);
 	return hdf_read(hfd, dataptr, offset, (int)len);
 }
-static uae_u64 cmd_read(TrapContext *ctx, struct hardfiledata *hfd, uaecptr dataptr, uae_u64 offset, uae_u64 len)
-{
-	if (!len || len > INT_MAX)
-		return 0;
-	if (!ctx && real_address_allowed()) {
-		addrbank *bank_data = &get_mem_bank (dataptr);
-		if (!bank_data)
-			return 0;
-		if (bank_data->check(dataptr, (uae_u32)len)) {
-			uae_u8 *buffer = bank_data->xlateaddr(dataptr);
-			return cmd_readx(hfd, buffer, offset, (uae_u32)len);
-		}
-	}
-	int total = 0;
-	while (len > 0) {
-		uae_u8 buf[RTAREA_TRAP_DATA_EXTRA_SIZE];
-		int max = RTAREA_TRAP_DATA_EXTRA_SIZE & ~511;
-		int size = (int)(len > max ? max : len);
-		if (cmd_readx(hfd, buf, offset, size) != size)
-			break;
-		trap_put_bytes(ctx, buf, dataptr, size);
-		offset += size;
-		dataptr += size;
-		len -= size;
-		total += size;
-	}
-	return total;
-}
 static uae_u64 cmd_writex(struct hardfiledata *hfd, uae_u8 *dataptr, uae_u64 offset, uae_u64 len)
 {
 	if (!len || len > INT_MAX)
@@ -1333,32 +1318,46 @@ static uae_u64 cmd_writex(struct hardfiledata *hfd, uae_u8 *dataptr, uae_u64 off
 	return hdf_write(hfd, dataptr, offset, (uae_u32)len);
 }
 
-static uae_u64 cmd_write(TrapContext *ctx, struct hardfiledata *hfd, uaecptr dataptr, uae_u64 offset, uae_u64 len)
+static uae_u64 cmd_rw(TrapContext *ctx, struct hardfiledata *hfd, uaecptr dataptr, uae_u64 offset, uae_u64 len, bool write)
 {
 	if (!len || len > INT_MAX)
 		return 0;
 	if (!ctx && real_address_allowed()) {
-		addrbank *bank_data = &get_mem_bank (dataptr);
-		if (!bank_data)
-			return 0;
-		if (bank_data->check(dataptr, (uae_u32)len)) {
-			uae_u8 *buffer = bank_data->xlateaddr(dataptr);
-			return cmd_writex(hfd, buffer, offset, len);
+		auto &bank = get_mem_bank(dataptr);
+		if (bank.check(dataptr, static_cast<uae_u32>(len))) {
+			auto *buffer = bank.xlateaddr(dataptr);
+			return write ? cmd_writex(hfd, buffer, offset, len) : cmd_readx(hfd, buffer, offset, len);
 		}
 	}
+
+	// The host device needs whole blocks. trap_*_bytes splits the guest
+	// copy itself when a single block is larger than its transfer area.
+	uae_u8 scratch[RTAREA_TRAP_DATA_EXTRA_SIZE];
+	const int blocksize = hfd->ci.blocksize;
+	const int blocks = sizeof(scratch) / blocksize;
+	const int max = (blocks ? blocks : 1) * blocksize;
+	auto *buf = blocks ? scratch : xmalloc(uae_u8, blocksize);
 	int total = 0;
 	while (len > 0) {
-		uae_u8 buf[RTAREA_TRAP_DATA_EXTRA_SIZE];
-		int max = RTAREA_TRAP_DATA_EXTRA_SIZE & ~511;
-		int size = (int)(len > max ? max : len);
-		trap_get_bytes(ctx, buf, dataptr, size);
-		if (cmd_writex(hfd, buf, offset, size) != size)
+		const int size = len > max ? max : static_cast<int>(len);
+		if (trap_cancelled(ctx))
 			break;
+		if (write) {
+			trap_get_bytes(ctx, buf, dataptr, size);
+			if (trap_cancelled(ctx) || cmd_writex(hfd, buf, offset, size) != size)
+				break;
+		} else {
+			if (cmd_readx(hfd, buf, offset, size) != size)
+				break;
+			trap_put_bytes(ctx, buf, dataptr, size);
+		}
 		offset += size;
 		dataptr += size;
 		len -= size;
 		total += size;
 	}
+	if (!blocks)
+		xfree(buf);
 	return total;
 }
 
@@ -1740,8 +1739,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
-		break;
+		goto read_data;
 	case 0x0e: /* READ SECTOR BUFFER */
 		len = hfd->ci.blocksize;
 		scsi_len = (int)len;
@@ -1776,8 +1774,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
-		break;
+		goto write_data;
 	case 0x55: // MODE SELECT(10)
 	case 0x15: // MODE SELECT(6)
 		{
@@ -2038,8 +2035,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
-		break;
+		goto read_data;
 	case 0x2a: /* WRITE (10) */
 		if (nodisk (hfd))
 			goto nodisk;
@@ -2053,8 +2049,7 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
-		break;
+		goto write_data;
 	case 0x2f: /* VERIFY (10) */
 		{
 			int bytchk = cmdbuf[1] & 2;
@@ -2072,6 +2067,12 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 				uae_u8 *vb = xmalloc(uae_u8, hfd->ci.blocksize);
 				while (len > 0) {
 					uae_u64 readlen = cmd_readx (hfd, vb, offset, hfd->ci.blocksize);
+					if (readlen != hfd->ci.blocksize && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+						xfree(vb);
+						current_lba = offset / hfd->ci.blocksize;
+						chkerr = 1;
+						goto checkfail;
+					}
 					if (readlen != hfd->ci.blocksize || memcmp (vb, scsi_data, hfd->ci.blocksize)) {
 						xfree (vb);
 						goto miscompare;
@@ -2101,7 +2102,13 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 1);
 		if (chkerr)
 			goto checkfail;
+read_data:
 		scsi_len = (uae_u32)cmd_readx(hfd, scsi_data, offset, len);
+		if (static_cast<uae_u64>(scsi_len) != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+			scsi_len = -1;
+			chkerr = 1;
+			goto checkfail;
+		}
 		break;
 	case 0xaa: /* WRITE (12) */
 		if (nodisk (hfd))
@@ -2116,7 +2123,13 @@ int scsi_hd_emulate (struct hardfiledata *hfd, struct hd_hardfiledata *hdhfd, ua
 		chkerr = checkbounds(hfd, offset, len, 2);
 		if (chkerr)
 			goto checkfail;
-		scsi_len = (uae_u32)cmd_writex (hfd, scsi_data, offset, len);
+write_data:
+		scsi_len = (uae_u32)cmd_writex(hfd, scsi_data, offset, len);
+		if (static_cast<uae_u64>(scsi_len) != len && ios_external_hdf::is_path(hfd->ci.rootdir)) {
+			scsi_len = -1;
+			chkerr = 2;
+			goto checkfail;
+		}
 		break;
 	case 0x37: /* READ DEFECT DATA */
 		if (nodisk (hfd))
@@ -2264,6 +2277,8 @@ static int handle_scsi (TrapContext *ctx, uae_u8 *iobuf, uaecptr request, struct
 
 	uae_u8 scsicmd[30];
 	trap_get_bytes(ctx, scsicmd, scsicmdaddr, sizeof  scsicmd);
+	if (trap_cancelled(ctx))
+		return IOERR_ABORTED;
 
 	uaecptr scsi_data = get_long_host(scsicmd + 0);
 	int scsi_len = get_long_host(scsicmd + 4);
@@ -2284,6 +2299,8 @@ static int handle_scsi (TrapContext *ctx, uae_u8 *iobuf, uaecptr request, struct
 	sd->data_len = scsi_len;
 
 	trap_get_bytes(ctx, sd->cmd, scsi_cmd, sd->cmd_len);
+	if (trap_cancelled(ctx))
+		return IOERR_ABORTED;
 	for (int i = 0; i < sd->cmd_len; i++) {
 		scsi_log (_T("%02X%c"), sd->cmd[i], i < sd->cmd_len - 1 ? '.' : ' ');
 	}
@@ -2302,6 +2319,8 @@ static int handle_scsi (TrapContext *ctx, uae_u8 *iobuf, uaecptr request, struct
 		scsi_start_transfer(sd);
 		if (sd->direction > 0) {
 			trap_get_bytes(ctx, sd->buffer, scsi_data, sd->data_len);
+			if (trap_cancelled(ctx))
+				return IOERR_ABORTED;
 			scsi_emulate_cmd(sd);
 		} else {
 			scsi_emulate_cmd(sd);
@@ -2344,24 +2363,56 @@ static int handle_scsi (TrapContext *ctx, uae_u8 *iobuf, uaecptr request, struct
 }
 
 
-void hardfile_send_disk_change (struct hardfiledata *hfd, bool insert)
+static void send_disk_change(struct hardfiledata *hfd, bool insert)
 {
 	int newstate = insert ? 0 : 1;
 
-	uae_sem_wait (&change_sem);
 	hardfpd[hfd->unitnum].changenum++;
 	write_log (_T("uaehf.device:%d media status=%d changenum=%d\n"), hfd->unitnum, insert, hardfpd[hfd->unitnum].changenum);
 	hfd->drive_empty = newstate;
+	uaecptr interrupts[MAX_ASYNC_REQUESTS];
+	int count = 0;
+	uae_sem_wait(&hardfile_submit_sem);
 	int j = 0;
 	while (j < MAX_ASYNC_REQUESTS) {
 		if (hardfpd[hfd->unitnum].d_request_type[j] == ASYNC_REQUEST_CHANGEINT) {
-			uae_Cause (hardfpd[hfd->unitnum].d_request_data[j]);
+			interrupts[count++] = hardfpd[hfd->unitnum].d_request_data[j];
 		}
 		j++;
 	}
+	uae_sem_post(&hardfile_submit_sem);
+	for (int i = 0; i < count; i++)
+		uae_Cause(interrupts[i]);
 	if (hardfpd[hfd->unitnum].changeint)
 		uae_Cause (hardfpd[hfd->unitnum].changeint);
-	uae_sem_post (&change_sem);
+}
+
+bool hardfile_begin_disk_change(struct hardfiledata *hfd)
+{
+	// A live indirect I/O may be waiting for guest trapbacks. Let the
+	// guest run another frame rather than blocking its CPU on that worker.
+	if (uae_sem_trywait(&change_sem))
+		return false;
+	uae_sem_wait(&hardfile_submit_sem);
+	const int unit = hfd->ci.controller_unit;
+	if (unit >= 0 && unit < MAX_FILESYSTEM_UNITS) {
+		for (int type : hardfpd[unit].d_request_type) {
+			if (type == ASYNC_REQUEST_TEMP) {
+				uae_sem_post(&hardfile_submit_sem);
+				uae_sem_post(&change_sem);
+				return false;
+			}
+		}
+	}
+	uae_sem_post(&hardfile_submit_sem);
+	return true;
+}
+
+void hardfile_end_disk_change(struct hardfiledata *hfd, bool inserted, bool changed)
+{
+	if (changed)
+		send_disk_change(hfd, inserted);
+	uae_sem_post(&change_sem);
 }
 
 void hardfile_do_disk_change (struct uaedev_config_data *uci, bool insert)
@@ -2378,7 +2429,9 @@ void hardfile_do_disk_change (struct uaedev_config_data *uci, bool insert)
 	hfd = get_hardfile_data (fsid);
 	if (!hfd)
 		return;
-	hardfile_send_disk_change (hfd, insert);
+	storage_wait(&change_sem);
+	send_disk_change(hfd, insert);
+	uae_sem_post(&change_sem);
 }
 
 static int add_async_request (struct hardfileprivdata *hfpd, uae_u8 *iobuf, uaecptr request, int type, uae_u32 data)
@@ -2388,6 +2441,8 @@ static int add_async_request (struct hardfileprivdata *hfpd, uae_u8 *iobuf, uaec
 	i = 0;
 	while (i < MAX_ASYNC_REQUESTS) {
 		if (hfpd->d_request[i] == request) {
+			if (type == ASYNC_REQUEST_TEMP)
+				return IOERR_UNITBUSY;
 			hfpd->d_request_type[i] = type;
 			hfpd->d_request_data[i] = data;
 			hf_log (_T("old async request %p (%d) added\n"), request, type);
@@ -2413,6 +2468,7 @@ static int add_async_request (struct hardfileprivdata *hfpd, uae_u8 *iobuf, uaec
 
 static int release_async_request(struct hardfileprivdata *hfpd, uaecptr request)
 {
+	uae_sem_wait(&hardfile_submit_sem);
 	int i = 0;
 
 	while (i < MAX_ASYNC_REQUESTS) {
@@ -2424,57 +2480,73 @@ static int release_async_request(struct hardfileprivdata *hfpd, uaecptr request)
 			hfpd->d_request_data[i] = 0;
 			hfpd->d_request_type[i] = 0;
 			hf_log (_T("async request %p removed\n"), request);
+			uae_sem_post(&hardfile_submit_sem);
 			return type;
 		}
 		i++;
 	}
+	uae_sem_post(&hardfile_submit_sem);
 	hf_log (_T("tried to remove non-existing request %p\n"), request);
 	return -1;
 }
 
-static void abort_async (struct hardfileprivdata *hfpd, uaecptr request, int errcode, int type)
+static void enqueue_request(hardfileprivdata *hfpd, TrapContext *ctx, void *payload, uaecptr request)
 {
-	int i;
-	hf_log (_T("aborting async request %p\n"), request);
-	i = 0;
-	while (i < MAX_ASYNC_REQUESTS) {
+	write_comm_pipe_pvoid(&hfpd->requests, ctx, 0);
+	write_comm_pipe_pvoid(&hfpd->requests, payload, 0);
+	write_comm_pipe_u32(&hfpd->requests, request, 1);
+}
+
+static void queue_request(hardfileprivdata *hfpd, TrapContext *ctx, void *payload, uaecptr request)
+{
+	uae_sem_wait(&hardfile_submit_sem);
+	enqueue_request(hfpd, ctx, payload, request);
+	uae_sem_post(&hardfile_submit_sem);
+}
+
+static void abort_async(hardfileprivdata *hfpd, uaecptr request)
+{
+	storage_wait(&change_sem);
+	uae_sem_wait(&hardfile_submit_sem);
+	bool pending = false;
+	for (int i = 0; i < MAX_ASYNC_REQUESTS; i++) {
 		if (hfpd->d_request[i] == request && hfpd->d_request_type[i] == ASYNC_REQUEST_TEMP) {
-			/* ASYNC_REQUEST_TEMP = request is processing */
-			sleep_millis (1);
-			i = 0;
-			continue;
+			pending = true;
+			break;
 		}
-		i++;
 	}
-	i = release_async_request (hfpd, request);
-	if (i >= 0) {
-		hf_log (_T("asyncronous request=%08X aborted, error=%d\n"), request, errcode);
+	uae_sem_post(&hardfile_submit_sem);
+	if (pending) {
+		// The worker owns this request until it publishes its result.
+		uae_sem_post(&change_sem);
+		uae_sem_t done = nullptr;
+		uae_sem_init(&done, 0, 0);
+		queue_request(hfpd, nullptr, &done, 0);
+		storage_wait(&done);
+		uae_sem_destroy(&done);
+		storage_wait(&change_sem);
 	}
+	release_async_request(hfpd, request);
+	uae_sem_post(&change_sem);
 }
 
-static int hardfile_thread (void *devs);
-static void start_thread (TrapContext *ctx, int unit)
+static int hardfile_thread(void *devs);
+static bool start_thread(TrapContext *ctx, int unit)
 {
-	struct hardfileprivdata *hfpd = &hardfpd[unit];
-
-	if (hfpd->thread_running)
-		return;
-	write_log("hardfile thread starting, unit %d\n", unit);
-	memset (hfpd, 0, sizeof (struct hardfileprivdata));
-	hfpd->base = trap_get_areg(ctx, 6);
-	init_comm_pipe (&hfpd->requests, 300, 3);
-	uae_start_thread (_T("hardfile"), hardfile_thread, hfpd, NULL);
-	while (hfpd->thread_running == 0) {
-		sleep_millis(1);
+	auto &hfpd = hardfpd[unit];
+	uae_sem_wait(&hardfile_submit_sem);
+	if (!hfpd.thread) {
+		write_log("hardfile thread starting, unit %d\n", unit);
+		hfpd.base = trap_get_areg(ctx, 6);
+		init_comm_pipe(&hfpd.requests, 300, 3);
+		uae_sem_init(&hfpd.stopped, 0, 0);
+		if (!uae_start_thread(_T("hardfile"), hardfile_thread, &hfpd, &hfpd.thread)) {
+			uae_sem_destroy(&hfpd.stopped);
+			destroy_comm_pipe(&hfpd.requests);
+		}
 	}
-}
-static void end_thread(TrapContext *ctx, int unit)
-{
-	struct hardfileprivdata *hfpd = &hardfpd[unit];
-	destroy_comm_pipe(&hfpd->requests);
-	memset(hfpd, 0, sizeof(struct hardfileprivdata));
-	hfpd->thread_running = 0;
-	write_log("hardfile thread ended, unit %d\n", unit);
+	uae_sem_post(&hardfile_submit_sem);
+	return hfpd.thread != nullptr;
 }
 
 static int mangleunit (int unit)
@@ -2503,8 +2575,7 @@ static uae_u32 REGPARAM2 hardfile_open (TrapContext *ctx)
 		struct hardfileprivdata *hfpd = &hardfpd[unit];
 		struct hardfiledata *hfd = get_hardfile_data_controller(unit);
 		if (hfd) {
-			if (hfd->ci.type == UAEDEV_DIR) {
-				start_thread(ctx, unit);
+			if (hfd->ci.type == UAEDEV_DIR && start_thread(ctx, unit)) {
 				hfpd->directorydrive = true;
 				hfpd->all_closed = false;
 				trap_put_word(ctx, hfpd->base + 32, trap_get_word(ctx, hfpd->base + 32) + 1);
@@ -2516,8 +2587,7 @@ static uae_u32 REGPARAM2 hardfile_open (TrapContext *ctx)
 				hf_log(_T("virtual hardfile_open, unit %d (%d), OK\n"), unit, trap_get_dreg(ctx, 0));
 				return 0;
 			} else {
-				if ((hfd->handle_valid || hfd->drive_empty)) {
-					start_thread(ctx, unit);
+				if ((hfd->handle_valid || hfd->drive_empty) && start_thread(ctx, unit)) {
 					hfpd->directorydrive = false;
 					hfpd->all_closed = false;
 					trap_put_word(ctx, hfpd->base + 32, trap_get_word(ctx, hfpd->base + 32) + 1);
@@ -2603,7 +2673,7 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 	int unit;
 	uae_u32 error = 0, len;
 	int async = 0;
-	int bmask = hfd->ci.blocksize - 1;
+	const int blocksize = hfd->ci.blocksize;
 
 	unit = get_long_host(iobuf + 24);
 	cmd = get_word_host(iobuf + 28); /* io_Command */
@@ -2617,11 +2687,11 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			goto v_disk;
 		offset = get_long_host(iobuf + 44);
 		len = get_long_host(iobuf + 36); /* io_Length */
-		if (offset & bmask) {
+		if (offset % blocksize) {
 			unaligned (cmd, offset, len, hfd->ci.blocksize);
 			goto bad_command;
 		}
-		if (len & bmask) {
+		if (len % blocksize) {
 			unaligned (cmd, offset, len, hfd->ci.blocksize);
 			goto bad_len;
 		}
@@ -2632,7 +2702,9 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 		if (isbadblock(hfd, offset, len)) {
 			goto bad_block;
 		}
-		actual = (uae_u32)cmd_read(ctx, hfd, dataptr, offset, len);
+		actual = (uae_u32)cmd_rw(ctx, hfd, dataptr, offset, len, false);
+		if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			goto bad_block;
 		break;
 
 #if HDF_SUPPORT_TD64
@@ -2648,11 +2720,11 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			goto v_disk;
 		offset64 = get_long_host(iobuf + 44) | ((uae_u64)get_long_host(iobuf + 32) << 32);
 		len = get_long_host(iobuf + 36); /* io_Length */
-		if (offset64 & bmask) {
+		if (offset64 % blocksize) {
 			unaligned (cmd, offset64, len, hfd->ci.blocksize);
 			goto bad_command;
 		}
-		if (len & bmask) {
+		if (len % blocksize) {
 			unaligned (cmd, offset64, len, hfd->ci.blocksize);
 			goto bad_len;
 		}
@@ -2663,7 +2735,9 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 		if (isbadblock(hfd, offset64, len)) {
 			goto bad_block;
 		}
-		actual = (uae_u32)cmd_read(ctx, hfd, dataptr, offset64, len);
+		actual = (uae_u32)cmd_rw(ctx, hfd, dataptr, offset64, len, false);
+		if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+			goto bad_block;
 		break;
 #endif
 
@@ -2678,11 +2752,11 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 		} else {
 			offset = get_long_host(iobuf + 44);
 			len = get_long_host(iobuf + 36); /* io_Length */
-			if (offset & bmask) {
+			if (offset % blocksize) {
 				unaligned (cmd, offset, len, hfd->ci.blocksize);
 				goto bad_command;
 			}
-			if (len & bmask) {
+			if (len % blocksize) {
 				unaligned (cmd, offset, len, hfd->ci.blocksize);
 				goto bad_len;
 			}
@@ -2693,7 +2767,9 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			if (isbadblock(hfd, offset, len)) {
 				goto bad_block;
 			}
-			actual = (uae_u32)cmd_write(ctx, hfd, dataptr, offset, len);
+			actual = (uae_u32)cmd_rw(ctx, hfd, dataptr, offset, len, true);
+			if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+				goto bad_block;
 		}
 		break;
 
@@ -2715,11 +2791,11 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 		} else {
 			offset64 = get_long_host(iobuf + 44) | ((uae_u64)get_long_host(iobuf + 32) << 32);
 			len = get_long_host(iobuf + 36); /* io_Length */
-			if (offset64 & bmask) {
+			if (offset64 % blocksize) {
 				unaligned (cmd, offset64, len, hfd->ci.blocksize);
 				goto bad_command;
 			}
-			if (len & bmask) {
+			if (len % blocksize) {
 				unaligned (cmd, offset64, len, hfd->ci.blocksize);
 				goto bad_len;
 			}
@@ -2730,7 +2806,9 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 			if (isbadblock(hfd, offset64, len)) {
 				goto bad_block;
 			}
-			actual = (uae_u32)cmd_write(ctx, hfd, dataptr, offset64, len);
+			actual = (uae_u32)cmd_rw(ctx, hfd, dataptr, offset64, len, true);
+			if (actual != len && ios_external_hdf::is_path(hfd->ci.rootdir))
+				goto bad_block;
 		}
 		break;
 #endif
@@ -2830,7 +2908,9 @@ static uae_u32 hardfile_do_io (TrapContext *ctx, struct hardfiledata *hfd, struc
 	case CMD_ADDCHANGEINT:
 		if (vdisk(hfpd))
 			goto v_disk;
+		uae_sem_wait(&hardfile_submit_sem);
 		error = add_async_request (hfpd, iobuf, request, ASYNC_REQUEST_CHANGEINT, get_long_host(iobuf + 40));
+		uae_sem_post(&hardfile_submit_sem);
 		if (!error)
 			async = 1;
 		break;
@@ -2912,19 +2992,17 @@ static uae_u32 REGPARAM2 hardfile_abortio (TrapContext *ctx)
 {
 	uae_u32 request = trap_get_areg (ctx, 1);
 	int unit = mangleunit (trap_get_long(ctx, request + 24));
-	struct hardfiledata *hfd = get_hardfile_data_controller(unit);
-	struct hardfileprivdata *hfpd = &hardfpd[unit];
+	struct hardfileprivdata *hfpd = unit >= 0 && unit < MAX_FILESYSTEM_UNITS ? &hardfpd[unit] : nullptr;
 
 	hf_log2 (_T("uaehf.device abortio "));
-	start_thread (ctx, unit);
-	if (!hfd || !hfpd || !hfpd->thread_running) {
+	if (!hfpd || !hfpd->thread) {
 		trap_put_byte(ctx, request + 31, 32);
 		hf_log2 (_T("error\n"));
 		return trap_get_byte(ctx, request + 31);
 	}
 	trap_put_byte(ctx, request + 31, -2);
 	hf_log2 (_T("unit=%d, request=%08X\n"),  unit, request);
-	abort_async(hfpd, request, -2, 0);
+	abort_async(hfpd, request);
 	return 0;
 }
 
@@ -2963,6 +3041,10 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 	uae_u8 *iobuf = xmalloc(uae_u8, 48);
 
 	trap_get_bytes(ctx, iobuf, request, 48);
+	if (trap_cancelled(ctx)) {
+		xfree(iobuf);
+		return IOERR_ABORTED;
+	}
 
 	uae_u8 flags = get_byte_host(iobuf + 30);
 	int cmd = get_word_host(iobuf + 28);
@@ -2974,11 +3056,10 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 #endif
 
 	struct hardfiledata *hfd = get_hardfile_data_controller(unit);
-	struct hardfileprivdata *hfpd = &hardfpd[unit];
+	struct hardfileprivdata *hfpd = unit >= 0 && unit < MAX_FILESYSTEM_UNITS ? &hardfpd[unit] : nullptr;
 
 	put_byte_host(iobuf + 8, NT_MESSAGE);
-	start_thread(ctx, unit);
-	if (!hfd || !hfpd || !hfpd->thread_running) {
+	if (!hfd || !hfpd || !start_thread(ctx, unit)) {
 		put_byte_host(iobuf + 31, 32);
 		uae_u8 v = get_byte_host(iobuf + 31);
 		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
@@ -2989,9 +3070,11 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 	canquick = hardfile_canquick(ctx, hfd, iobuf);
 	if (((flags & 1) && canquick) || (canquick < 0)) {
 		hf_log (_T("hf quickio unit=%d request=%p cmd=%d\n"), unit, request, cmd);
+		storage_wait(&change_sem);
 		if (hardfile_do_io(ctx, hfd, hfpd, iobuf, request)) {
 			hf_log2 (_T("uaehf.device cmd %d bug with IO_QUICK\n"), cmd);
 		}
+		uae_sem_post(&change_sem);
 		uae_u8 v = get_byte_host(iobuf + 31);
 		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
 		xfree(iobuf);
@@ -3000,13 +3083,22 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 		return v;
 	} else {
 		hf_log2 (_T("hf asyncio unit=%d request=%p cmd=%d\n"), unit, request, cmd);
-		add_async_request(hfpd, iobuf, request, ASYNC_REQUEST_TEMP, 0);
-		put_byte_host(iobuf + 30, get_byte_host(iobuf + 30) & ~1);
+		put_byte_host(iobuf + 30, flags & ~1);
 		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
-		trap_set_background(ctx);
-		write_comm_pipe_pvoid(&hfpd->requests, ctx, 0);
-		write_comm_pipe_pvoid(&hfpd->requests, iobuf, 0);
-		write_comm_pipe_u32(&hfpd->requests, request, 1);
+		uae_sem_wait(&hardfile_submit_sem);
+		const int err = add_async_request(hfpd, iobuf, request, ASYNC_REQUEST_TEMP, 0);
+		if (!err) {
+			trap_set_background(ctx);
+			enqueue_request(hfpd, ctx, iobuf, request);
+		}
+		uae_sem_post(&hardfile_submit_sem);
+		if (err) {
+			put_byte_host(iobuf + 31, IOERR_UNITBUSY);
+			trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
+			xfree(iobuf);
+			uae_ReplyMsg(request);
+			return IOERR_UNITBUSY;
+		}
 		return 0;
 	}
 }
@@ -3017,54 +3109,55 @@ static int hardfile_thread (void *devs)
 	int nr = (int)(hfpd - &hardfpd[0]);
 
 	uae_set_thread_priority (NULL, 1);
-	hfpd->thread_running = 1;
 	for (;;) {
 		TrapContext *ctx = (TrapContext*)read_comm_pipe_pvoid_blocking(&hfpd->requests);
-		uae_u8  *iobuf = (uae_u8*)read_comm_pipe_pvoid_blocking(&hfpd->requests);
-		uaecptr request = (uaecptr)read_comm_pipe_u32_blocking (&hfpd->requests);
-		uae_sem_wait (&change_sem);
+		void *payload = read_comm_pipe_pvoid_blocking(&hfpd->requests);
+		uaecptr request = read_comm_pipe_u32_blocking(&hfpd->requests);
 		if (!request) {
-			end_thread(ctx, nr);
-			trap_background_set_complete(ctx);
-			uae_sem_post(&change_sem);
+			if (payload) {
+				uae_sem_post(static_cast<uae_sem_t *>(payload));
+				continue;
+			}
+			uae_sem_post(&hfpd->stopped);
 			return 0;
+		}
+		auto *iobuf = static_cast<uae_u8 *>(payload);
+		bool reply = false;
+		uae_sem_wait(&change_sem);
+		if (trap_cancelled(ctx)) {
+			release_async_request(hfpd, request);
 		} else if (hardfile_do_io(ctx, get_hardfile_data_controller(nr), hfpd, iobuf, request) == 0) {
 			put_byte_host(iobuf + 30, get_byte_host(iobuf + 30) & ~1);
 			trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
 			release_async_request(hfpd, request);
-			uae_ReplyMsg(request);
+			reply = true;
 		} else {
 			hf_log2 (_T("async request %08X\n"), request);
 			trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
 		}
+		uae_sem_post(&change_sem);
+		// The native reply queue can wait for the guest to make room.
+		// Quick I/O must be able to acquire change_sem in that interval.
+		if (reply)
+			uae_ReplyMsg(request);
 		trap_background_set_complete(ctx);
-		uae_sem_post (&change_sem);
 	}
 }
 
-void hardfile_reset (void)
+void hardfile_reset(void)
 {
-	int i, j;
-	struct hardfileprivdata *hfpd;
-
-	for (i = 0; i < MAX_FILESYSTEM_UNITS; i++) {
-		hfpd = &hardfpd[i];
-		if (hfpd->base && valid_address (hfpd->base, 36) && get_word (hfpd->base + 32) > 0) {
-			for (j = 0; j < MAX_ASYNC_REQUESTS; j++) {
-				uaecptr request;
-				if ((request = hfpd->d_request[j]))
-					abort_async (hfpd, request, 0, 0);
-			}
-		}
-		if (hfpd->thread_running) {
-			write_comm_pipe_pvoid(&hfpd->requests, NULL, 0);
-			write_comm_pipe_pvoid(&hfpd->requests, NULL, 0);
-			write_comm_pipe_u32(&hfpd->requests, 0, 1);
-			while (hfpd->thread_running) {
-				sleep_millis(1);
-			}
-		}
-		memset (hfpd, 0, sizeof (struct hardfileprivdata));
+	for (auto &hfpd : hardfpd) {
+		if (!hfpd.thread)
+			continue;
+		queue_request(&hfpd, nullptr, nullptr, 0);
+		storage_wait(&hfpd.stopped);
+		uae_wait_thread(&hfpd.thread);
+		destroy_comm_pipe(&hfpd.requests);
+		uae_sem_destroy(&hfpd.stopped);
+		for (auto *iobuf : hfpd.d_request_iobuf)
+			xfree(iobuf);
+		scsi_free(hfpd.sd);
+		memset(&hfpd, 0, sizeof hfpd);
 	}
 }
 
@@ -3081,6 +3174,8 @@ void hardfile_install (void)
 	// hardfile_thread. Mirrors the thread_sema guard in virtualdevice_init().
 	if (!change_sem)
 		uae_sem_init (&change_sem, 0, 1);
+	if (!hardfile_submit_sem)
+		uae_sem_init(&hardfile_submit_sem, 0, 1);
 
 	ROM_hardfile_resname = ds (currprefs.uaescsidevmode == 1 ? _T("scsi.device") : _T("uaehf.device"));
 	ROM_hardfile_resid = ds (_T("UAE hardfile.device 0.6"));

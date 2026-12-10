@@ -19,6 +19,7 @@
 #include "custom.h"
 #include "newcpu.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 #include "gayle.h"
 #include "savestate.h"
 #include "uae.h"
@@ -1481,6 +1482,11 @@ static int freepcmcia (int reset)
 		}
 	}
 	remove_ide_unit(idedrive, PCMCIA_IDE_ID * 2);
+	remove_ide_unit(idedrive, PCMCIA_IDE_ID * 2 + 1);
+	stop_ide_thread(&pcmcia_its);
+	for (int i = 0; i < 2; i++) {
+		remove_ide_unit(archoshd, i);
+	}
 #ifdef WITH_PCI
 	if (ne2000) {
 		ne2000->free(ne2000_board_state);
@@ -1515,6 +1521,10 @@ static int initpcmcia (const TCHAR *path, int readonly, int type, int reset, str
 {
 	if (currprefs.cs_pcmcia == 0)
 		return 0;
+	if (type == PCMCIA_SRAM && ios_external_hdf::is_path(path)) {
+		error_log(_T("PCMCIA SRAM does not support original hardfiles from Files. Use Copy and Attach or select a disk controller."));
+		return 0;
+	}
 	freepcmcia (reset);
 	if (!pcmcia_disk)
 		pcmcia_disk = xcalloc (struct hd_hardfiledata, 1);
@@ -1623,7 +1633,6 @@ static int initpcmcia (const TCHAR *path, int readonly, int type, int reset, str
 
 		pcmcia_its.idetable = archoshd;
 		pcmcia_its.idetotal = 2;
-		start_ide_thread(&pcmcia_its);
 		alloc_ide_mem(archoshd, 2, &pcmcia_its);
 
 		if (reset && path) {
@@ -1631,6 +1640,7 @@ static int initpcmcia (const TCHAR *path, int readonly, int type, int reset, str
 			archoshd[0]->byteswap = true;
 		}
 		ide_initialize(archoshd, 0);
+		start_ide_thread(&pcmcia_its);
 
 	} else if (type == PCMCIA_SURFSQUIRREL) {
 
@@ -1931,10 +1941,17 @@ static void gayle_map_pcmcia (void)
 
 void gayle_free_units (void)
 {
-	for (int i = 0; i < TOTAL_IDE * 2; i++) {
+	stop_ide_thread(&gayle_its);
+	freepcmcia(1);
+	for (int i = 0; i < PCMCIA_IDE_ID * 2; i++) {
 		remove_ide_unit(idedrive, i);
 	}
-	freepcmcia (1);
+}
+
+void gayle_quiesce(void)
+{
+	drain_ide_thread(&gayle_its);
+	drain_ide_thread(&pcmcia_its);
 }
 
 #if 0
@@ -2180,8 +2197,8 @@ static void initide (void)
 {
 	gayle_its.idetable = idedrive;
 	gayle_its.idetotal = TOTAL_IDE * 2;
-	start_ide_thread(&gayle_its);
 	alloc_ide_mem (idedrive, TOTAL_IDE * 2, &gayle_its);
+	start_ide_thread(&gayle_its);
 	ide_initialize(idedrive, GAYLE_IDE_ID);
 	ide_initialize(idedrive, GAYLE_IDE_ID + 1);
 

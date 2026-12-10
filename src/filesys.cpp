@@ -33,7 +33,9 @@
 #include "custom.h"
 #include "newcpu.h"
 #include "filesys.h"
+#include "ios_external_hdf.h"
 #include "autoconf.h"
+#include "devices.h"
 #include "fsusage.h"
 #include "native2amiga.h"
 #include "scsidev.h"
@@ -226,7 +228,7 @@ typedef struct {
 	struct _unit *self;
 	/* Reset handling */
 	uae_sem_t reset_sync_sem;
-	volatile int reset_state;
+	volatile uae_atomic reset_state;
 
 	/* RDB stuff */
 	uaecptr rdb_devname_amiga[DEVNAMES_PER_HDF];
@@ -1085,7 +1087,7 @@ static int set_filesys_unit_1 (int nr, struct uaedev_config_info *ci, bool custo
 		ui->hf.unitnum = nr;
 		ui->volname = 0;
 		if (ui->hf.ci.rootdir[0]) {
-			if (hdf_open (&ui->hf) <= 0 && !c.readonly) {
+			if (hdf_open (&ui->hf) <= 0 && !c.readonly && !ios_external_hdf::is_path(ui->hf.ci.rootdir)) {
 				write_log (_T("Attempting to open '%s' in read-only mode.\n"), ui->hf.ci.rootdir);
 				ui->hf.ci.readonly = c.readonly = true;
 				if (hdf_open (&ui->hf) > 0) {
@@ -2343,10 +2345,14 @@ int hardfile_media_change (struct hardfiledata *hfd, struct uaedev_config_info *
 	if (!timer)
 		hfd->reinsertdelay = 0;
 	if (hfd->reinsertdelay < 0) {
+		if (!hardfile_begin_disk_change(hfd)) {
+			hfd->reinsertdelay = 1;
+			return 0;
+		}
 		hfd->reinsertdelay = 0;
 		if (!hfd->isreinsert) {
 			hdf_close (hfd);
-			hardfile_send_disk_change (hfd, false);
+			hardfile_end_disk_change(hfd, false, true);
 			if (hfd->delayedci.rootdir[0]) {
 				hfd->reinsertdelay = 50;
 				hfd->isreinsert = true;
@@ -2359,9 +2365,11 @@ int hardfile_media_change (struct hardfiledata *hfd, struct uaedev_config_info *
 		memcpy (&hfd->ci, &hfd->delayedci, sizeof (struct uaedev_config_info));
 		if (hdf_open (hfd) <= 0) {
 			write_log (_T("HARDFILE: '%s' failed to open\n"), hfd->ci.rootdir);
+			hfd->drive_empty = 1;
+			hardfile_end_disk_change(hfd, false, false);
 			return 0;
 		}
-		hardfile_send_disk_change (hfd, true);
+		hardfile_end_disk_change(hfd, true, true);
 		return 1;
 	}
 
@@ -7298,7 +7306,7 @@ static int filesys_iteration(UnitInfo *ui)
 	msg = read_comm_pipe_u32_blocking(ui->unit_pipe);
 	morelocks = (uae_u32)read_comm_pipe_int_blocking(ui->unit_pipe);
 
-	if (ui->reset_state == FS_GO_DOWN) {
+	if (atomic_read(&ui->reset_state) == FS_GO_DOWN || trap_cancelled(ctx)) {
 		if (ctx)
 			trap_background_set_complete(ctx);
 		if (pck != 0)
@@ -7333,6 +7341,10 @@ static int filesys_iteration(UnitInfo *ui)
 		isvolume = trap_get_byte(ctx, ui->self->volume + 64) || ui->self->ui.unknown_media;
 	}
 #endif
+	if (trap_cancelled(ctx)) {
+		trap_background_set_complete(ctx);
+		return 1;
+	}
 
 	int ret = handle_packet(ctx, ui->self, &packet, msg, isvolume);
 	if (!ret) {
@@ -7362,7 +7374,7 @@ static int filesys_iteration(UnitInfo *ui)
 
 	/* Send back the locks. */
 	trap_multi(ctx, mdp, mdcnt);
-	if (md2[1].params[0] != 0)
+	if (md2[1].params[0] != 0 && atomic_read(&ui->reset_state) != FS_GO_DOWN && !trap_cancelled(ctx))
 		write_comm_pipe_int(ui->back_pipe, (int)md2[1].params[0], 0);
 
 	/* The message is sent by our interrupt handler, so make sure an interrupt happens. */
@@ -7580,45 +7592,32 @@ void filesys_reset (void)
 	free_shellexecute();
 }
 
-static void filesys_prepare_reset2 (void)
+void filesys_prepare_reset(void)
 {
-	UnitInfo *uip;
-	int i;
-
-	uip = mountinfo.ui;
 #ifdef UAE_FILESYS_THREADS
-	for (i = 0; i < MAX_FILESYSTEM_UNITS; i++) {
-		if (uip[i].open > 0 && uip[i].unit_pipe != 0) {
-			uae_sem_init (&uip[i].reset_sync_sem, 0, 0);
-			uip[i].reset_state = FS_GO_DOWN;
-			/* send death message */
-			write_comm_pipe_pvoid(uip[i].unit_pipe, NULL, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 0);
-			write_comm_pipe_int(uip[i].unit_pipe, 0, 1);
-			uae_sem_wait (&uip[i].reset_sync_sem);
-			uae_end_thread (&uip[i].tid);
-		}
+	for (auto &ui : mountinfo.ui) {
+		if (!ui.tid)
+			continue;
+		uae_sem_init(&ui.reset_sync_sem, 0, 0);
+		atomic_set(&ui.reset_state, FS_GO_DOWN);
+		// Release a worker already blocked on a full pipe of old guest locks.
+		while (comm_pipe_has_data(ui.back_pipe))
+			read_comm_pipe_int_blocking(ui.back_pipe);
+		/* send death message */
+		write_comm_pipe_pvoid(ui.unit_pipe, NULL, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 0);
+		write_comm_pipe_int(ui.unit_pipe, 0, 1);
+		storage_wait(&ui.reset_sync_sem);
+		uae_wait_thread(&ui.tid);
+		uae_sem_destroy(&ui.reset_sync_sem);
+		destroy_comm_pipe(ui.unit_pipe);
+		destroy_comm_pipe(ui.back_pipe);
+		xfree(ui.unit_pipe);
+		xfree(ui.back_pipe);
+		ui.unit_pipe = ui.back_pipe = nullptr;
 	}
 #endif
-	filesys_free_handles();
-#if 0
-	Unit *u;
-	u = units;
-	while (u != 0) {
-		free_all_ainos (u, &u->rootnode);
-		u->rootnode.next = u->rootnode.prev = &u->rootnode;
-		u->aino_cache_size = 0;
-		u = u->next;
-	}
-#endif
-}
-
-void filesys_prepare_reset (void)
-{
-	if (isrestore ())
-		return;
-	filesys_prepare_reset2 ();
 }
 
 
@@ -8610,7 +8609,9 @@ static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no,
 		if (bufrdb[0] == 0xba && bufrdb[1] == 0xbe) {
 			if (bad * hfd->ci.blocksize > FILESYS_MAX_BLOCKSIZE)
 				return 0;
-			hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize);
+			if (hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+				return -2;
 			if (bufrdb2[0] != 0xBA || bufrdb2[1] != 0xD1)
 				return 0;
 		} else {
@@ -8746,8 +8747,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 			goto error;
 		}
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, partblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum ("PART", buf, partblock)) {
+		if ((hdf_read(hfd, buf, partblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("PART", buf, partblock)) {
 			err = -2;
 			write_log(_T("RDB: checksum error in PART block %d\n"), partblock);
 			dumprdbblock(buf, partblock);
@@ -8824,8 +8826,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 			goto error;
 		}
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, fileblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum ("FSHD", buf, fileblock)) {
+		if ((hdf_read(hfd, buf, fileblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("FSHD", buf, fileblock)) {
 			write_log (_T("RDB: checksum error in FSHD block %d\n"), fileblock);
 			dumprdbblock(buf, fileblock);
 			goto error;
@@ -8859,8 +8862,9 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 		if (!legalrdbblock (uip, lsegblock))
 			goto error;
 		memset (buf, 0, readblocksize);
-		hdf_read (hfd, buf, lsegblock * hfd->ci.blocksize, readblocksize);
-		if (!rdb_checksum("LSEG", buf, lsegblock)) {
+		if ((hdf_read(hfd, buf, lsegblock * hfd->ci.blocksize, readblocksize) != readblocksize
+				&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			|| !rdb_checksum("LSEG", buf, lsegblock)) {
 			write_log(_T("RDB: checksum error in LSEG block %d\n"), lsegblock);
 			dumprdbblock(buf, lsegblock);
 			goto error;
@@ -8917,7 +8921,9 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 	}
 
 	for (rdblock = 0; rdblock < lastblock; rdblock++) {
-		hdf_read_rdb (hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize);
+		if (hdf_read_rdb(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+			&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			return -2;
 		if (rdblock == 0 && (
 			(bufrdb[0] == 0xBA && bufrdb[1] == 0xBE && bufrdb[2] == 0x00 && bufrdb[3] == 0x00) || // A2090
 			(bufrdb[0] == 0x44 && bufrdb[1] == 0x4f && bufrdb[2] == 0x53 && bufrdb[3] == 0x00 && bufrdb[4] == 0xBA && bufrdb[5] == 0xBE))) { // MAST
@@ -8937,7 +8943,9 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 			bufrdb[0xdf] = 0;
 			if (rdb_checksum ("RDSK", bufrdb, rdblock)) {
 				write_log (_T("Windows 95/98/ME trashed RDB detected, fixing..\n"));
-				hdf_write (hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize);
+				if (hdf_write(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+					&& !hfd->ci.readonly && ios_external_hdf::is_path(hfd->ci.rootdir))
+					return -2;
 				return pt_rdsk(ctx, bufrdb, rdblock, uip, unit_no, partnum, parmpacket);
 			}
 		}
@@ -9019,7 +9027,8 @@ static int dofakefilesys (TrapContext *ctx, UnitInfo *uip, uaecptr parmpacket, s
 
 	if (!ci->dostype) {
 		memset (buf, 0, 4);
-		hdf_read (&uip->hf, buf, 0, 512);
+		if (hdf_read(&uip->hf, buf, 0, 512) != 512 && ios_external_hdf::is_path(ci->rootdir))
+			return -1;
 		dostype = (buf[0] << 24) | (buf[1] << 16) |(buf[2] << 8) | buf[3];
 	} else {
 		dostype = ci->dostype;
@@ -9275,10 +9284,15 @@ static uae_u32 REGPARAM2 filesys_dev_storeinfo (TrapContext *ctx)
 			memset(buf, 0, sizeof buf);
 			if (ci->dostype) { // forced dostype?
 				trap_put_long(ctx, parmpacket + 80, ci->dostype); /* dostype */
-			} else if (hdf_read (&uip[unit_no].hf, buf, 0, sizeof buf)) {
-				uae_u32 dt = rl (buf);
-				if (dt != 0x00000000 && dt != 0xffffffff)
-					trap_put_long(ctx, parmpacket + 80, dt);
+			} else {
+				const int read = hdf_read(&uip[unit_no].hf, buf, 0, sizeof buf);
+				if (read != sizeof buf && ios_external_hdf::is_path(ci->rootdir))
+					return -1;
+				if (read) {
+					uae_u32 dt = rl (buf);
+					if (dt != 0x00000000 && dt != 0xffffffff)
+						trap_put_long(ctx, parmpacket + 80, dt);
+				}
 			}
 			memset(buf, 0, sizeof buf);
 			char *s = ua_fs(uip[unit_no].devname, -1);
@@ -9576,10 +9590,7 @@ void filesys_vsync (void)
 
 void filesys_cleanup(void)
 {
-	filesys_prepare_reset();
 	filesys_reset2();
-	filesys_free_handles();
-	free_mountinfo();
 	destroy_comm_pipe(&shellexecute_pipe);
 	uae_sem_destroy(&singlethread_int_sem);
 	uae_sem_destroy(&shellexec_sem);
@@ -10316,7 +10327,6 @@ uae_u8 *restore_filesys_common(uae_u8 *src)
 		return src;
 	cd_unit_offset = MAX_FILESYSTEM_UNITS;
 	cd_unit_number = 0;
-	filesys_prepare_reset2 ();
 	filesys_reset2 ();
 	a_uniq = restore_u64to32();
 	key_uniq = restore_u64to32();

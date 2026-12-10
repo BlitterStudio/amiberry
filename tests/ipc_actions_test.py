@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import shutil
+import struct
 import zlib
 
 IS_WINDOWS = sys.platform == "win32"
@@ -42,9 +43,10 @@ def check(name, condition, detail=""):
 
 
 class Emulator:
-    def __init__(self, binary, env, model="A500", options=()):
+    def __init__(self, binary, env, model="A500", options=(), host_options=()):
         self.output = []
         extra = [arg for option in options for arg in ("-s", option)]
+        extra.extend(arg for option in host_options for arg in ("-o", option))
         self.proc = subprocess.Popen(
             [binary, "--model", model, *extra, "-G", "--log"], env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
@@ -712,8 +714,7 @@ def main():
                 time.sleep(0.05)
             check("emulation runs after the requester", "Paused=false" in control.request("GET_STATUS"))
 
-        # One restore can be pending: a second load in the same pass fails
-        # instead of replacing the first after both replied OK.
+        # A second load in the same pass cannot replace a queued restore.
         replies = control.pipeline([f"LOADSTATE\t{state}", f"LOADSTATE\t{state}"])
         check("pipelined LOADSTATE: first OK, second refused",
               replies == ["OK", "ERROR\tA state save or restore is already pending"], str(replies))
@@ -726,6 +727,7 @@ def main():
             pass
         check("process exits after QUIT", emu.proc.poll() is not None)
 
+        check_external_hardfile_states(binary, env, work)
         check_headless_rendering(binary, env, work)
     finally:
         emu.kill()
@@ -734,6 +736,127 @@ def main():
     if failures:
         sys.exit(f"{len(failures)} action check(s) failed")
     print("IPC actions behavioral test passed")
+
+
+def check_external_hardfile_states(binary, env, work):
+    log_path = os.path.join(work, "external-state.log")
+    emu = Emulator(binary, env, host_options=("write_logfile=yes", f"logfile_path={log_path}"))
+
+    def log_text():
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+
+    control = None
+    try:
+        control = Connection(emu.endpoint, 30)
+        reset_count = log_text().count("hardreset, memory cleared")
+        state = os.path.join(work, "ordinary.uss")
+        reply = control.request(f"SAVESTATE\t{state}\t{os.path.join(work, 'ordinary.uae')}")
+        check("save ordinary state", reply == "OK", reply)
+        with open(state, "rb") as f:
+            ordinary_state = f.read()
+
+        # Older saves can refer to an original hardfile through filesystem
+        # paths, internal IDE metadata, or the saved configuration.
+        token = b"/amiberry-ios-hdf/test/disk.hdf"
+        header_len = struct.unpack_from(">I", ordinary_state, 4)[0]
+        after_header = header_len + 4 - header_len % 4
+        fsyp = state_chunk(b"FSYP", struct.pack(">IIHI", 0, 0, 1, 3) + b"disk.hdf\0" + token + b"\0" * 7)
+        ide = state_chunk(b"IDE ", struct.pack(">IQ", 0, 1024) + token + b"\0" * 9)
+        conf = state_chunk(b"CONF", b"hardfile2=ro,DH0:" + token + b",32,1,2,512,0,,uae0\n\0", compress=True)
+        for label, base, chunk, offset in (
+                ("filesystem path", "external-path.uss", fsyp, after_header),
+                ("IDE path", "external-ide.uss", ide, after_header),
+                ("saved config", "external-config.uss", conf, len(ordinary_state) - 8)):
+            legacy = os.path.join(work, base)
+            with open(legacy, "wb") as f:
+                f.write(ordinary_state[:offset] + chunk + ordinary_state[offset:])
+            reply = control.request(f"LOADSTATE\t{legacy}")
+            check(f"LOADSTATE refuses an external disk in a legacy {label}",
+                  reply.startswith("ERROR\tThis state uses a hard disk attached from Files")
+                  and "Boot the Amiga" in reply, reply)
+
+        # A configured disk blocks save and load even before it opens.
+        external_config = os.path.join(work, "external.uae")
+        with open(external_config, "w") as f:
+            f.write("hardfile2=rw,DH0:/amiberry-ios-hdf/test/disk.hdf,32,1,2,512,0,,uae0\n")
+            f.write("statefile_name=unrelated.uss\n")
+        check("stage the external hardfile config", control.request(f"LOAD_CONFIG\t{external_config}") == "OK")
+        refused_cfg = os.path.join(work, "refused.uae")
+        replies = control.pipeline([f"SAVESTATE\t{state}\t{refused_cfg}", f"LOADSTATE\t{state}", "QUICKSAVE\t0"])
+        check("save, load and quicksave refuse a configured external disk",
+              all(reply.startswith("ERROR\t") and "Copy and Attach" in reply for reply in replies), replies)
+        with open(state, "rb") as f:
+            check("refused save preserves the existing state", f.read() == ordinary_state)
+        check("refused save writes no companion config", not os.path.exists(refused_cfg))
+        clean_config = os.path.join(work, "no-external.uae")
+        with open(clean_config, "w") as f:
+            f.write("config_description=No external disk\n")
+        check("remove the pending external mount", control.request(f"LOAD_CONFIG\t{clean_config}") == "OK")
+        log_before_restore = log_text()
+        check("refused loads never start a restore or hard reset",
+              "STATERESTORE:" not in log_before_restore
+              and log_before_restore.count("hardreset, memory cleared") == reset_count)
+
+        check("ordinary state is accepted", control.request(f"LOADSTATE\t{state}") == "OK")
+        restored = f"STATERESTORE: '{state}'"
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            current = log_text()
+            if restored in current and current.count("hardreset, memory cleared") > reset_count:
+                break
+            time.sleep(0.05)
+        check("ordinary state reaches restore and emulation resumes",
+              restored in log_text() and log_text().count("hardreset, memory cleared") > reset_count
+              and control.request("GET_FPS").startswith("OK\t"))
+
+        # A config loaded after LOADSTATE can invalidate its policy check.
+        # A restore-only reset is dropped, but another reset in the batch
+        # still runs, whether it was requested before or after the load.
+        for label, commands, reset_log in (
+                ("restore alone", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}"], None),
+                ("reset first", ["RESET\tHARD", f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}"],
+                 "hardreset, memory cleared"),
+                ("reset last", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}", "RESET\tSOFT"],
+                 "Reset at "),
+                ("settings reset", [f"LOADSTATE\t{state}", f"LOAD_CONFIG\t{external_config}", "SETTINGS_APPLY\treset"],
+                 "hardreset, memory cleared")):
+            offset = len(log_text())
+            replies = control.pipeline(commands)
+            check(f"batch acknowledges {label}", replies == ["OK"] * len(commands), replies)
+            refused = f"State restore refused for '{state}'"
+            deadline = time.monotonic() + 5
+            delta = log_text()[offset:]
+            while time.monotonic() < deadline:
+                delta = log_text()[offset:]
+                if refused in delta and (not reset_log or reset_log in delta):
+                    break
+                time.sleep(0.05)
+            check(f"{label} refuses the original state without starting restore",
+                  refused in delta and "STATERESTORE:" not in delta, delta[-800:])
+            if reset_log:
+                check(f"{label} still resets the emulation", reset_log in delta, delta[-800:])
+            else:
+                # The next main-thread request runs after the CPU has
+                # handled the refusal and any reset belonging to the batch.
+                control.request("GET_FPS")
+                check("the refused restore does not reset a running guest",
+                      "Reset at " not in log_text()[offset:])
+            check("clear the external config after the batch",
+                  control.request(f"LOAD_CONFIG\t{clean_config}") == "OK")
+        check("state test quits", control.request("QUIT") == "OK")
+        emu.proc.wait(10)
+    finally:
+        if control is not None:
+            control.close()
+        emu.kill()
+
+
+def state_chunk(name, data, compress=False):
+    if compress:
+        packed = zlib.compress(data)
+        return struct.pack(">4sIII", name, len(packed) + 16, 1, len(data)) + packed + b"\0" * (4 - len(packed) % 4)
+    return struct.pack(">4sII", name, len(data) + 12, 0) + data + b"\0" * (4 - len(data) % 4)
 
 
 def png_pixel_bytes(path):
