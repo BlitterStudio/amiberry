@@ -15,6 +15,7 @@ struct SDKSubpicBlend;
 namespace zz9000_sdk {
 
 class ConsoleEncoder;
+class Decompression;
 class PcmFabric;
 class VoiceSession;
 
@@ -127,6 +128,7 @@ private:
 	std::unique_ptr<Media> media_;
 	uint32_t next_media_session_ = 1;
 	std::unique_ptr<ConsoleEncoder> console_;
+	std::unique_ptr<Decompression> decompression_;
 	struct Overlay {
 		uint32_t offset = 0, width = 0, height = 0, pitch = 0, variant = 0;
 		int32_t dst_x = 0, dst_y = 0, dst_w = 0, dst_h = 0;

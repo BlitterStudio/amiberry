@@ -63,6 +63,7 @@ set(SOURCE_FILES
         src/zz9000_sdk_webp.cpp
         src/zz9000_sdk_media_av.cpp
         src/zz9000_sdk_console.cpp
+        src/zz9000_sdk_decompress.cpp
         src/zz9000_sdk_media_output.cpp
         src/zz9000_sdk_subpicture.cpp
         src/zz9000_sdk_subpicture_kernels.cpp

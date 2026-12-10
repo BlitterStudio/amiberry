@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+#include <initializer_list>
+#include <zlib.h>
 #include "sysconfig.h"
 #ifdef HAVE_MPG123
 #include <cfenv>
@@ -84,6 +86,247 @@ struct Mailbox {
 		return reply;
 	}
 };
+
+namespace codec_test {
+constexpr uint32_t capability = 1u << 16;
+constexpr uint32_t expect_end = 1, feed_input = 2, feed_eof = 1;
+constexpr uint32_t stream_end = 1, checksum_valid = 2, need_input = 4;
+constexpr uint32_t invalid_handle = 0xffffffffu;
+constexpr uint16_t unsupported = 3, bad_request = 4, bad_handle = 5, no_memory = 6;
+constexpr uint32_t buffer_size = 128, src_offset = 3, dst_offset = 5;
+constexpr uint8_t sentinel = 0xa5;
+constexpr uint8_t plain[] = "ZZ9000\0codec: archive payload\0ZZ9000 codec: archive payload";
+constexpr uint32_t plain_size = sizeof(plain) - 1;
+
+const uint8_t *call_words(Mailbox &mailbox, uint16_t opcode, uint16_t length,
+                          std::initializer_list<uint32_t> words, uint16_t status = 0)
+{
+	uint8_t request[48] = {};
+	auto *word = request;
+	for (uint32_t value : words) {
+		put32(word, value);
+		word += 4;
+	}
+	return mailbox.call(opcode, request, length, status);
+}
+
+const uint8_t *call(Mailbox &mailbox, uint16_t opcode,
+                    std::initializer_list<uint32_t> words, uint16_t status = 0)
+{
+	const auto *reply = call_words(mailbox, opcode, 48, words, status);
+	assert(get16(reply + 10) == (status == 0 && opcode != 0x0604 ? 48 : 0));
+	return reply + 16;
+}
+
+std::vector<uint8_t> encode(int window_bits, uint32_t length = plain_size)
+{
+	std::vector<uint8_t> bytes(buffer_size);
+	z_stream stream = {};
+	const int init = deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED,
+	                              window_bits, 8, Z_DEFAULT_STRATEGY);
+	assert(init == Z_OK);
+	stream.next_in = const_cast<Bytef *>(plain);
+	stream.avail_in = length;
+	stream.next_out = bytes.data();
+	stream.avail_out = static_cast<uInt>(bytes.size());
+	const int result = deflate(&stream, Z_FINISH);
+	assert(result == Z_STREAM_END);
+	bytes.resize(stream.total_out);
+	const int end = deflateEnd(&stream);
+	assert(end == Z_OK);
+	return bytes;
+}
+
+void check_service(Mailbox &mailbox)
+{
+	assert(get32(mailbox.mb + 44) & capability);
+	const auto *reply = call_words(mailbox, 0x0004, 4, {0x0600});
+	assert(get16(reply + 10) == 48);
+	const auto *info = reply + 16;
+	assert(get32(info) == 0x0600 && get32(info + 4) == 0x00020000);
+	// Firmware service, raw/zlib/gzip, checksum, TEST, STREAM, and FEED.
+	assert(get32(info + 8) == capability && get32(info + 12) == (1u | (7u << 16) | (0x7fu << 21)));
+	assert(get32(info + 16) == 0x0600 && get32(info + 20) == 6 && get32(info + 24) == 48);
+	constexpr char name[] = "codec";
+	assert(std::equal(std::begin(name), std::end(name), info + 28));
+}
+
+void check_result(const uint8_t *result, uint32_t consumed, uint32_t written, uint32_t algorithm)
+{
+	assert(get32(result) == consumed && get32(result + 4) == written);
+	assert(get32(result + 8) == crc32(0, plain, written));
+	assert(get32(result + 12) == algorithm && get32(result + 16) == (stream_end | checksum_valid));
+}
+
+uint32_t begin(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t limit,
+               uint32_t algorithm, bool fed = false)
+{
+	const auto *result = call(mailbox, 0x0602,
+		{src, fed ? 0u : src_offset, length, limit, algorithm, expect_end | (fed ? feed_input : 0u)});
+	const uint32_t session = get32(result);
+	assert(session && get32(result + 4) == 0 && get32(result + 8) == 0);
+	assert(get32(result + 12) == 0 && get32(result + 16) == algorithm && get32(result + 20) == 0);
+	return session;
+}
+
+void check_stream(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm, bool fed)
+{
+	constexpr uint32_t read_size = 11;
+	const uint32_t session = begin(mailbox, fed ? invalid_handle : src,
+	                               fed ? 0u : length, plain_size, algorithm, fed);
+	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
+	uint32_t supplied = fed ? 0 : length, consumed = 0, produced = 0, flags = 0;
+	bool filled_read = false;
+	for (uint32_t i = 0; i < plain_size + length + 1; ++i) {
+		if (flags & need_input) {
+			assert(fed && supplied < length && supplied == consumed);
+			// Split the header and leave the last byte for a separate EOF feed.
+			const uint32_t chunk = supplied < 2 || supplied == length - 1 ? 1 : length - supplied - 1;
+			const uint32_t eof = supplied + chunk == length ? feed_eof : 0;
+			const auto *result = call(mailbox, 0x0605, {session, src, src_offset + supplied, chunk, eof});
+			assert(get32(result) == session && get32(result + 4) == consumed && get32(result + 8) == 0);
+			assert(get32(result + 16) == algorithm && get32(result + 20) == need_input);
+			// FEED's NEED_INPUT does not let the caller replace a pending chunk.
+			if (supplied == 0)
+				call(mailbox, 0x0605, {session, src, src_offset + chunk, 1, 0}, bad_request);
+			supplied += chunk;
+		}
+		std::fill(out - 1, out + read_size + 1, sentinel);
+		const auto *result = call(mailbox, 0x0603, {session, dst, dst_offset, read_size});
+		const uint32_t next_consumed = get32(result + 4), written = get32(result + 8);
+		assert(get32(result) == session && get32(result + 16) == algorithm);
+		assert(next_consumed >= consumed && next_consumed <= supplied);
+		assert(written <= read_size && written <= plain_size - produced);
+		assert(std::equal(plain + produced, plain + produced + written, out));
+		assert(out[-1] == sentinel && std::all_of(out + written, out + read_size + 1,
+		                                        [](uint8_t b) { return b == sentinel; }));
+		produced += written;
+		consumed = next_consumed;
+		filled_read |= written == read_size;
+		flags = get32(result + 20);
+		if (flags & stream_end) {
+			assert(flags == (stream_end | checksum_valid));
+			assert(get32(result + 12) == crc32(0, plain, plain_size));
+			break;
+		}
+		assert(flags == 0 || (fed && flags == need_input));
+	}
+	assert((flags & stream_end) && filled_read && consumed == length && produced == plain_size);
+	call(mailbox, 0x0603, {session, dst, dst_offset, read_size}, bad_request);
+	call(mailbox, 0x0604, {session});
+	call(mailbox, 0x0604, {session}, bad_handle);
+}
+
+void check_errors(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm)
+{
+	constexpr uint32_t short_limit = plain_size - 1;
+	constexpr uint32_t spare_limit = plain_size + 1;
+	call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, short_limit, algorithm, expect_end}, no_memory);
+	call(mailbox, 0x0601, {src, src_offset, length, short_limit, algorithm, expect_end}, no_memory);
+	const uint32_t capped = begin(mailbox, src, length, short_limit, algorithm);
+	call(mailbox, 0x0603, {capped, dst, dst_offset, spare_limit}, no_memory);
+
+	call(mailbox, 0x0600, {src, src_offset, length - 1, dst, dst_offset, spare_limit, algorithm, expect_end}, bad_request);
+	call(mailbox, 0x0601, {src, src_offset, length - 1, spare_limit, algorithm, expect_end}, bad_request);
+	const uint32_t truncated = begin(mailbox, invalid_handle, 0, spare_limit, algorithm, true);
+	call(mailbox, 0x0605, {truncated, src, src_offset, 0, feed_eof}, bad_request);
+	call(mailbox, 0x0605, {truncated, src, src_offset, length - 1, 2}, bad_request);
+	call(mailbox, 0x0605, {truncated, src, src_offset, length - 1, feed_eof});
+	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit});
+	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit}, bad_request);
+
+	for (uint32_t excluded : {4u, 5u, 6u, 7u, 8u, 9u, 10u}) // LZ4, LZMA and LZH
+		call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, excluded, expect_end}, unsupported);
+	call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, algorithm, feed_input}, unsupported);
+	call(mailbox, 0x0601, {src, src_offset, length, spare_limit, algorithm, feed_input}, unsupported);
+	call(mailbox, 0x0602, {src, src_offset, length, spare_limit, algorithm, 4}, unsupported);
+	call(mailbox, 0x0606, {src, 0, buffer_size}, unsupported);
+	call(mailbox, 0x0600, {src, src_offset, length, src, src_offset + 1, spare_limit, algorithm, expect_end}, bad_request);
+}
+
+void check_lifetime(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm)
+{
+	mailbox.client = 5;
+	const uint32_t released = begin(mailbox, invalid_handle, 0, plain_size, algorithm, true);
+	mailbox.client = 6;
+	const uint32_t kept = begin(mailbox, src, length, plain_size, algorithm);
+	assert(kept != released);
+	mailbox.client = 5;
+	mailbox.call(0x0006, nullptr, 0);
+	call(mailbox, 0x0604, {released}, bad_handle);
+	mailbox.client = 6;
+	const auto *result = call(mailbox, 0x0603, {kept, dst, dst_offset, 1});
+	assert(get32(result + 8) == 1 && get32(result + 20) == 0);
+	mailbox.sdk.reset();
+	mailbox.request_id = mailbox.completion_head = 0;
+	call(mailbox, 0x0604, {kept}, bad_handle);
+	mailbox.client = 0;
+}
+
+void check_z3(Mailbox &mailbox)
+{
+	check_service(mailbox);
+	const uint32_t src = get32(call_words(mailbox, 0x0100, 12, {buffer_size, 16, 0}) + 16);
+	const uint32_t dst = get32(call_words(mailbox, 0x0100, 12, {buffer_size, 16, 0}) + 16);
+	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
+	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
+
+	const auto empty = encode(MAX_WBITS, 0);
+	std::copy(empty.begin(), empty.end(), in);
+	out[0] = sentinel;
+	const auto length = static_cast<uint32_t>(empty.size());
+	check_result(call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, 1, 2, expect_end}),
+	             length, 0, 2);
+	assert(out[0] == sentinel);
+
+	constexpr int window_bits[] = {-MAX_WBITS, MAX_WBITS, MAX_WBITS + 16};
+	for (uint32_t algorithm = 1; algorithm <= 3; ++algorithm) {
+		const auto bytes = encode(window_bits[algorithm - 1]);
+		const auto length = static_cast<uint32_t>(bytes.size());
+		std::copy(bytes.begin(), bytes.end(), in);
+		std::fill_n(in + length, 2, 0x7e); // A member's trailing bytes are not consumed.
+		std::fill(out - 1, out + plain_size + 1, sentinel);
+		check_result(call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}),
+		             length, plain_size, algorithm);
+		assert(std::equal(bytes.begin(), bytes.end(), in) && out[0] == sentinel);
+		check_result(call(mailbox, 0x0600, {src, src_offset, length + 2, dst, dst_offset, plain_size, algorithm, expect_end}),
+		             length, plain_size, algorithm);
+		assert(std::equal(plain, plain + plain_size, out) && out[-1] == sentinel && out[plain_size] == sentinel);
+		check_stream(mailbox, src, length, dst, algorithm, false);
+		check_stream(mailbox, src, length, dst, algorithm, true);
+		if (algorithm == 3) {
+			check_errors(mailbox, src, length, dst, algorithm);
+			assert(std::equal(bytes.begin(), bytes.end(), in)); // Rejected overlap did not clobber input.
+			check_lifetime(mailbox, src, length, dst, algorithm);
+		}
+	}
+}
+
+void check_z2(Mailbox &mailbox)
+{
+	check_service(mailbox);
+	const auto *alloc = call_words(mailbox, 0x0100, 12, {buffer_size, 16, 1}); // HOST_WINDOW
+	const uint32_t staging = get32(alloc + 16), staging_arm = get32(alloc + 20);
+	assert(staging_arm >= 0x005d0000 && staging_arm + buffer_size <= 0x005df480);
+	auto *window = mailbox.board.data() + zz9000_test_arm_to_board(staging_arm);
+	const auto card_only = [&] {
+		const auto *reply = call_words(mailbox, 0x0100, 12, {buffer_size, 16, 2});
+		assert(get32(reply + 20) >= 0x005f0000); // Outside the Z2 aperture.
+		return get32(reply + 16);
+	};
+	const auto bytes = encode(MAX_WBITS);
+	const auto length = static_cast<uint32_t>(bytes.size());
+	const uint32_t src = card_only(), dst = card_only();
+	std::copy(bytes.begin(), bytes.end(), window);
+	call_words(mailbox, 0x0103, 20, {src, src_offset, staging, 0, length});
+	check_result(call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, plain_size, 2, expect_end}),
+	             length, plain_size, 2);
+	call_words(mailbox, 0x0103, 20, {staging, 0, dst, dst_offset, plain_size});
+	assert(std::equal(plain, plain + plain_size, window));
+	for (uint32_t handle : {src, dst, staging})
+		call_words(mailbox, 0x0101, 4, {handle});
+}
+} // namespace codec_test
 
 const uint8_t *begin_audio(Mailbox &mailbox, uint32_t compressed,
 	                       uint32_t compressed_capacity, uint32_t pcm,
@@ -759,7 +1002,7 @@ int main(int argc, char **argv)
 	       128 + 2 * 22 * 64 == 0x3f0000);
 	uint32_t expected_caps = (1u << 0) | (1u << 2) | (1u << 3) |
 		(1u << 4) | (1u << 5) | (1u << 6) | (1u << 10) |
-		(1u << 13) | (1u << 14) | (1u << 15);
+		(1u << 13) | (1u << 14) | (1u << 15) | codec_test::capability;
 #ifdef HAVE_MPG123
 	expected_caps |= (1u << 7) | (1u << 19) | (1u << 23);
 #endif
@@ -852,6 +1095,7 @@ int main(int argc, char **argv)
 	z2.call(0x0002, payload, 49, 4);
 	for (int i = 0; i < 140; ++i)
 		z2.call(0x0002, payload, 4);
+	codec_test::check_z2(z2);
 	z2.sdk.reset();
 	z2.request_id = 0;
 	z2.completion_head = 0;
@@ -860,6 +1104,7 @@ int main(int argc, char **argv)
 	Mailbox z3(128 * 1024 * 1024);
 	// SDK_MAILBOX_Z3_ADDRESS with 64-entry rings, above the SDK heap.
 	assert(zz9000_test_mailbox_arm(z3.sdk) == 0x08100000 && z3.entries == 64);
+	codec_test::check_z3(z3);
 	put32(payload, 256 * 1024);
 	put32(payload + 4, 16);
 	put32(payload + 8, 0);
