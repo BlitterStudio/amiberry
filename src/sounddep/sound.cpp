@@ -28,6 +28,9 @@
 #include <string>
 
 #include "sounddep/sound.h"
+#if defined(AHI) && !defined(LIBRETRO)
+#include "gfxboard.h"
+#endif
 #ifdef VIDEOGRAB
 #include "videograb.h"
 #endif
@@ -711,6 +714,9 @@ bool sound_paused()
 
 void pause_sound()
 {
+#if defined(AHI) && !defined(LIBRETRO)
+	zz9000_set_voice_paused(true);
+#endif
 	if (sdp->paused)
 		return;
 	if (!have_sound)
@@ -720,6 +726,9 @@ void pause_sound()
 
 void resume_sound()
 {
+#if defined(AHI) && !defined(LIBRETRO)
+	zz9000_set_voice_paused(false);
+#endif
 	if (!sdp->paused)
 		return;
 	if (!have_sound)

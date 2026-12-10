@@ -12,12 +12,14 @@
 #include "zz9000_sdk_webp.h"
 #include "zz9000_sdk_media_output.h"
 #include "zz9000_sdk_ts.h"
+#include "zz9000_sdk_voice.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -74,8 +76,14 @@ constexpr uint32_t audio_capabilities =
 #else
 constexpr uint32_t audio_capabilities = 0;
 #endif
-#if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG)
+#if defined(AHI) && !defined(LIBRETRO)
+constexpr bool voice_supported = true;
+#else
+constexpr bool voice_supported = false;
+#endif
+#if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG) || (defined(AHI) && !defined(LIBRETRO))
 constexpr uint32_t audio_service_flags =
+	(voice_supported ? (1u << 28) | (1u << 29) : 0u) |
 	1u
 #ifdef ZZ9000_SDK_AUDIO
 	| (1u << 16) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 24)
@@ -314,6 +322,7 @@ Engine::~Engine()
 {
 	close_audio();
 	close_media();
+	close_voice();
 	image_.reset();
 }
 
@@ -334,6 +343,8 @@ void Engine::reset()
 {
 	close_audio();
 	close_media();
+	close_voice();
+	legacy_audio_playback_ = false;
 	image_.reset();
 	if (console_)
 		console_->reset();
@@ -1825,6 +1836,130 @@ uint16_t Engine::dispatch_console(const uint8_t *request, uint16_t request_lengt
 		surface_format(be32(request)), output, buffer->length, reply, reply_length);
 }
 
+void Engine::set_voice_controls_provider(VoiceControls (*provider)())
+{
+	voice_controls_provider_ = provider;
+}
+
+Engine::VoiceControls Engine::voice_controls() const
+{
+	return voice_controls_provider_ ? voice_controls_provider_() : VoiceControls{};
+}
+
+void Engine::set_voice_paused(bool paused)
+{
+	voice_paused_ = paused;
+	if (voice_ && !voice_->set_paused(paused))
+		close_voice();
+}
+
+bool Engine::set_legacy_audio_playback(bool requested)
+{
+	legacy_audio_playback_ = requested && !voice_;
+	return legacy_audio_playback_;
+}
+
+void Engine::close_voice()
+{
+	if (!voice_)
+		return;
+	voice_->close();
+	voice_.reset();
+	voice_buffers_.fill(0);
+}
+
+uint16_t Engine::dispatch_voice(uint16_t opcode, const uint8_t *request,
+                                uint16_t request_length, uint8_t *reply,
+                                uint16_t *reply_length)
+{
+	if (!voice_supported)
+		return unsupported;
+	if (request_length != 48)
+		return bad_request;
+	const unsigned reserved = opcode == 0x0518 ? 28 : opcode == 0x051b ? 36 : 4;
+	if (std::any_of(request + reserved, request + 48, [](uint8_t b) { return b != 0; }))
+		return bad_request;
+	if (opcode == 0x0518) {
+		if (voice_)
+			return busy;
+		const uint32_t ring_handle = be32(request), status_handle = be32(request + 4);
+		const uint32_t staging_handle = be32(request + 8);
+		if (ring_handle == status_handle || status_handle == staging_handle ||
+			staging_handle == ring_handle)
+			return bad_handle;
+		const auto client_buffer = [this](uint32_t handle) -> const Buffer * {
+			const auto *buffer = find_buffer(handle);
+			if (!buffer || buffer->owner != client_id_ || (buffer->flags & 6) ||
+				(board_size_ == 0x00400000 && !(buffer->flags & 1)))
+				return nullptr;
+			return buffer;
+		};
+		const auto *ring = client_buffer(ring_handle);
+		const auto *status = client_buffer(status_handle);
+		const auto *staging = client_buffer(staging_handle);
+		if (!ring || !status || !staging)
+			return bad_handle;
+		const uint32_t bank_bytes = be32(request + 12), flags = be32(request + 20);
+		const uint32_t voices = be32(request + 24);
+		if (ring->length < 16 + 16 * 16 || status->length < 64 ||
+			(status->board_offset & 31) || !bank_bytes || bank_bytes > 32u * 1024 * 1024 ||
+			!voices || voices > 32 || (flags & ~7u))
+			return bad_request;
+		if (legacy_audio_playback_)
+			return busy;
+
+		uint32_t records = 16;
+		const uint32_t capacity = (ring->length - 16) / 16;
+		while (records < 4096 && records * 2 <= capacity)
+			records *= 2;
+		const uint32_t floor = flags & 4 ? 2880 : 7680;
+		const uint32_t lead = (std::clamp(be32(request + 16), floor, 24000u) + 959) / 960 * 960;
+		std::unique_ptr<VoiceSession> voice;
+		try {
+			voice = std::make_unique<VoiceSession>(memory_at(ring->board_offset), records,
+				memory_at(status->board_offset), memory_at(staging->board_offset),
+				staging->length, bank_bytes, lead, flags, voices);
+		} catch (const std::bad_alloc &) {
+			return no_memory;
+		}
+		const auto controls = voice_controls();
+		const uint32_t next = voice_id_ == UINT32_MAX ? 1 : voice_id_ + 1;
+		if (!voice->open_output(next, controls.device, voice_paused_))
+			return io_error;
+		voice_ = std::move(voice);
+		voice_buffers_ = {ring_handle, status_handle, staging_handle};
+		voice_owner_ = client_id_;
+		voice_id_ = next;
+		put32(reply, voice_id_);
+		put32(reply + 4, voices);
+		put32(reply + 8, bank_bytes);
+		put32(reply + 12, lead);
+		put32(reply + 16, floor);
+		put32(reply + 20, 24000);
+		put32(reply + 24, records);
+		put32(reply + 28, 48000);
+		put32(reply + 32, 256);
+		*reply_length = 48;
+		return ok;
+	}
+	if (!voice_ || voice_owner_ != client_id_ || be32(request) != voice_id_)
+		return bad_handle;
+	if (opcode == 0x0519) {
+		close_voice();
+		return ok;
+	}
+	if (opcode == 0x051a) {
+		const auto status = voice_->reset();
+		if (status == io_error)
+			close_voice();
+		return status;
+	}
+	uint32_t fields[8];
+	for (unsigned i = 0; i < 8; ++i)
+		fields[i] = be32(request + 4 + 4 * i);
+	return voice_->upload(fields);
+}
+
 uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 	                       uint16_t request_length, uint8_t *reply,
 	                       uint16_t *reply_length)
@@ -1836,6 +1971,8 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		return dispatch_console(request, request_length, reply, reply_length);
 	if (opcode >= 0x0b04 && opcode <= 0x0b0e)
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
+	if (opcode >= 0x0518 && opcode <= 0x051b)
+		return dispatch_voice(opcode, request, request_length, reply, reply_length);
 	if (opcode == 0x0000)
 		return ok;
 	if (opcode == 0x0002) {
@@ -1895,13 +2032,11 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		if (service != 0 && service != 0x100 && service != 0x200 &&
 		    service != 0x400 && service != 0x8200 &&
 		    (service != 0x0b00 || board_size_ != 0x08000000)
-#if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG)
-		    && service != 0x500
-#endif
+		    && (service != 0x500 || audio_service_flags == 0)
 		)
 			return not_found;
 		put32(reply + 0, service);
-		put32(reply + 4, 0x00020000);
+		put32(reply + 4, service == 0x500 && voice_supported ? 0x00020001 : 0x00020000);
 		put32(reply + 8, service == 0 ? supported_capabilities() & ~((1u << 2) |
 			(1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) |
 			(1u << 7) | (1u << 15) | (1u << 19) | (1u << 21) |
@@ -1927,7 +2062,8 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 #else
 			8 :
 #endif
-			service == 0x0b00 ? 15 : service == 0x8200 ? 1 : 23);
+			service == 0x0b00 ? 15 : service == 0x8200 ? 1 :
+			voice_supported ? 28 : 23);
 		put32(reply + 24, 48);
 		const char *name = service == 0 ? "core" : service == 0x100 ?
 			"memory" : service == 0x200 ? "surface" : service == 0x400 ? "image" :
@@ -2019,6 +2155,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		if (media_ && media_->output.buffer_handle &&
 		    (media_->output.buffer_handle == buffer->handle ||
 		     media_->output.palette_handle == buffer->handle))
+			return busy;
+		if (voice_ && std::find(voice_buffers_.begin(), voice_buffers_.end(),
+			buffer->handle) != voice_buffers_.end())
 			return busy;
 		*buffer = {};
 		return ok;
@@ -3495,6 +3634,8 @@ void Engine::release_client(uint16_t client)
 		image_.reset();
 	if (media_ && media_->owner == client)
 		close_media();
+	if (voice_ && voice_owner_ == client)
+		close_voice();
 	for (auto &audio : audios_)
 		if (audio && audio->owner == client)
 			close_audio(audio.get());
@@ -3534,6 +3675,11 @@ bool Engine::poll()
 {
 	bool dirty = false;
 	pump_audio();
+	if (voice_) {
+		const auto controls = voice_controls();
+		if (!voice_->pump(controls.device, controls.gain, controls.swap_channels, voice_paused_))
+			close_voice();
+	}
 	auto *mb = memory_at(mailbox_offset_);
 	uint32_t head = be32(mb + 20);
 	const uint32_t tail = be32(mb + 24);

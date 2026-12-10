@@ -105,16 +105,18 @@ The SDK returns MP3 PCM at the source rate and channel count for S16BE
 reads. `mpega.library` 2.127 performs any requested downmix or rate
 reduction on the 68k because the card does not advertise stream reduction.
 
-The audio service lists 23 opcodes, `0x0500` to `0x0516`. The audio control
-plane (`0x0509` to `0x050e`), the fabric ring operations (`0x0512` to
-`0x0514`, with the `IDLE_PAUSED` acquire flag firmware PR 311 added) and the
-voice engine (`0x0518` to `0x051b`) are not emulated and answer
-`UNSUPPORTED`. That includes the card's stereo separation (scene parameter 18
-and the `audio_separation` key of `ZZ9000.CFG`, firmware PR 310), which
-crossfeeds the card's DSP output. Amiberry's own Stereo separation setting
-(`sound_stereo_separation`) mixes Paula's channels in `audio.cpp` and does not
-reach ZZ9000 audio: the AX stream of `zz9000.cpp` and the SDK output stream
-of `zz9000_sdk.cpp` are separate SDL audio streams and play unchanged.
+On native AHI builds the audio service lists 28 opcodes, `0x0500` to
+`0x051b`. The RC1 voice engine (`0x0518` to `0x051b`) accepts sample
+uploads and timestamped commands on Zorro II and Zorro III. The voice
+feature flags are clear on libretro and builds without AHI. See
+[Hardware-mixing modes](zz9000-audio.md#hardware-mixing-modes) for the guest
+driver and output behavior.
+
+The fabric ring operations (`0x0512` to `0x0514`), output clock (`0x0517`),
+and audio control plane (`0x0509` to `0x050e`) return `UNSUPPORTED`. This
+includes the card's stereo separation (scene parameter 18 and
+`audio_separation` in `ZZ9000.CFG`). Amiberry's Stereo separation preference
+affects Paula, not ZZ9000AX playback.
 
 `DECODE_MP3` (`0x0500`) is the card's one-shot path (`handle_decode_mp3`,
 `mp3_decode_compute`), and only when mpg123 is compiled in. A payload

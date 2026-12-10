@@ -52,6 +52,9 @@ extern struct gfxboard_func a2410_func;
 extern struct gfxboard_func harlequin_func;
 extern struct gfxboard_func rainbowii_func;
 extern struct gfxboard_func zz9000_func;
+#if defined(AHI) && !defined(LIBRETRO)
+void zz9000_set_voice_paused(bool paused);
+#endif
 #ifdef AMIBERRY
 extern bool zz9000_net_board_present(void);
 extern bool zz9000_net_host_active(void);
