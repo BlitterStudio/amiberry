@@ -470,7 +470,9 @@ int main(int argc, char **argv)
 	z2.call(0x0101, payload, 4, 5);
 	put32(payload, 0x500);
 	z2.call(0x0004, payload, 4,
-#if defined(HAVE_MPG123) || defined(AMIBERRY_WITH_FFMPEG) || (defined(AHI) && !defined(LIBRETRO))
+#if defined(HAVE_MPG123) || defined(AMIBERRY_WITH_FFMPEG)
+		0
+#elif defined(AHI) && !defined(LIBRETRO)
 		0
 #else
 		10

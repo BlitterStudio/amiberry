@@ -6,13 +6,13 @@
 #include "sysdeps.h"
 #include "zz9000_sdk.h"
 #include "zz9000_sdk_internal.h"
+#include "zz9000_sdk_voice.h"
 #include "zz9000_sdk_audio_codec.h"
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_console.h"
 #include "zz9000_sdk_webp.h"
 #include "zz9000_sdk_media_output.h"
 #include "zz9000_sdk_ts.h"
-#include "zz9000_sdk_voice.h"
 
 #include <algorithm>
 #include <chrono>
@@ -76,14 +76,8 @@ constexpr uint32_t audio_capabilities =
 #else
 constexpr uint32_t audio_capabilities = 0;
 #endif
-#if defined(AHI) && !defined(LIBRETRO)
-constexpr bool voice_supported = true;
-#else
-constexpr bool voice_supported = false;
-#endif
-#if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG) || (defined(AHI) && !defined(LIBRETRO))
+#if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG)
 constexpr uint32_t audio_service_flags =
-	(voice_supported ? (1u << 28) | (1u << 29) : 0u) |
 	1u
 #ifdef ZZ9000_SDK_AUDIO
 	| (1u << 16) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 24)
@@ -95,6 +89,13 @@ constexpr uint32_t audio_service_flags =
 #else
 constexpr uint32_t audio_service_flags = 0;
 #endif
+#if defined(AHI) && !defined(LIBRETRO)
+constexpr uint32_t voice_service_flags = 1u | (1u << 28) | (1u << 29);
+#else
+constexpr uint32_t voice_service_flags = 0;
+#endif
+constexpr bool voice_supported = voice_service_flags != 0;
+constexpr uint32_t supported_audio_services = audio_service_flags | voice_service_flags;
 // CARD_POOL_LIMIT_MEDIA_INPUT in the firmware's card_pool.h.
 constexpr uint32_t media_input_limit = 64 * 1024 * 1024;
 // The Transport Stream front end holds at most this much converted input
@@ -2031,9 +2032,8 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		const uint32_t service = be32(request);
 		if (service != 0 && service != 0x100 && service != 0x200 &&
 		    service != 0x400 && service != 0x8200 &&
-		    (service != 0x0b00 || board_size_ != 0x08000000)
-		    && (service != 0x500 || audio_service_flags == 0)
-		)
+		    (service != 0x0b00 || board_size_ != 0x08000000) &&
+		    (service != 0x500 || supported_audio_services == 0))
 			return not_found;
 		put32(reply + 0, service);
 		put32(reply + 4, service == 0x500 && voice_supported ? 0x00020001 : 0x00020000);
@@ -2053,17 +2053,17 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			service == 0x200 ? (1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) : // PALETTE_QUERY, Zorro III only
 			service == 0x400 ? image_service_flags :
 			service == 0x0b00 ? video_service_flags :
-			service == 0x500 ? audio_service_flags : 1u);
+			service == 0x500 ? supported_audio_services : 1u);
 		put32(reply + 16, service);
-		put32(reply + 20, service == 0 ? 6 : service == 0x100 ? 4 :
+		put32(reply + 20, service == 0x500 && voice_supported ? 28 :
+			service == 0 ? 6 : service == 0x100 ? 4 :
 			service == 0x200 ? 6 : service == 0x400 ?
 #ifdef AMIBERRY_WITH_WEBP
 			12 :
 #else
 			8 :
 #endif
-			service == 0x0b00 ? 15 : service == 0x8200 ? 1 :
-			voice_supported ? 28 : 23);
+			service == 0x0b00 ? 15 : service == 0x8200 ? 1 : 23);
 		put32(reply + 24, 48);
 		const char *name = service == 0 ? "core" : service == 0x100 ?
 			"memory" : service == 0x200 ? "surface" : service == 0x400 ? "image" :
