@@ -374,6 +374,269 @@ void check_client_release_media(Mailbox &z3)
 	assert(z3.sdk.buffer_data(ring) == nullptr); // gone with the session's client
 	z3.client = 0;
 }
+
+#ifdef HAVE_MPG123
+// Scalar convolution against the RC1 tap table, using the entire input
+// rather than the production circular history and phase counters.
+std::vector<uint8_t> reference_reduce(const std::vector<uint8_t> &native,
+	uint32_t in_channels, uint32_t out_channels, uint32_t divisor, uint32_t format)
+{
+	constexpr int32_t side[] = {
+		340063466, -108859061, 60204437, -38001860, 24995891,
+		-16507693, 10721605, -6747790, 4061073, -2303664,
+		1208898, -570681, 230631, -71330, 10777,
+	};
+	const auto sample = [&](size_t i) { return static_cast<int16_t>(get16(native.data() + 2 * i)); };
+	const size_t frames = native.size() / (2 * in_channels);
+	std::vector<uint8_t> expected;
+	expected.reserve(frames / divisor * out_channels * 2);
+	for (uint32_t c = 0; c < out_channels; ++c) {
+		std::vector<int16_t> channel;
+		for (size_t i = 0; i < frames; ++i) {
+			const size_t first = i * in_channels;
+			channel.push_back(out_channels == 1 && in_channels == 2 ?
+				(sample(first) + sample(first + 1) + 1) >> 1 :
+				sample(first + std::min(c, in_channels - 1)));
+		}
+		for (uint32_t d = divisor; d > 1; d /= 2) {
+			std::vector<int16_t> filtered;
+			for (int i = 1; i < static_cast<int>(channel.size()); i += 2) {
+				int64_t sum = 0;
+				for (int tap = 0; tap < 59 && tap <= i; ++tap) {
+					const int distance = std::abs(tap - 29);
+					const auto coefficient = distance == 0 ? 536872426 :
+						distance % 2 ? side[distance / 2] : 0;
+					sum += static_cast<int64_t>(coefficient) * channel[i - tap];
+				}
+				filtered.push_back(static_cast<int16_t>(
+					std::clamp<int64_t>((sum + (1 << 29)) >> 30, -32768, 32767)));
+			}
+			channel.swap(filtered);
+		}
+		expected.resize(channel.size() * out_channels * 2);
+		for (size_t i = 0; i < channel.size(); ++i) {
+			const auto value = static_cast<uint16_t>(channel[i]);
+			const size_t offset = (i * out_channels + c) * 2;
+			expected[offset + (format == 1)] = value >> 8;
+			expected[offset + (format == 2)] = value;
+		}
+	}
+	return expected;
+}
+
+uint32_t audio_buffer(Mailbox &box, uint32_t bytes)
+{
+	uint8_t request[12] = {};
+	put32(request, bytes);
+	put32(request + 4, 16);
+	if (box.board.size() == 4 * 1024 * 1024)
+		put32(request + 8, 2); // Card-only buffers do not exhaust the Z2 host window.
+	return get32(box.call(0x0100, request, 12) + 16);
+}
+
+std::vector<uint8_t> stream_pcm(Mailbox &box, const std::vector<uint8_t> &input,
+	uint32_t codec, uint32_t format, uint32_t hz, uint32_t channels,
+	uint32_t expected_hz, uint32_t expected_channels, bool sliced = false, bool backpressure = false)
+{
+	assert(!input.empty());
+	const uint32_t size = static_cast<uint32_t>(input.size());
+	const uint32_t input_capacity = backpressure ? 1024 : size;
+	const uint32_t capacity = sliced ? (codec >= 2 ? 8194 : 8196) : 262144;
+	const uint32_t high_water = sliced ? 190 : 0;
+	const uint32_t source = audio_buffer(box, size);
+	const uint32_t ring = audio_buffer(box, capacity);
+	const auto *pcm = box.sdk.buffer_data(ring);
+	std::copy(input.begin(), input.end(), box.sdk.buffer_data(source));
+	uint8_t begin[48] = {};
+	put32(begin, codec);
+	put32(begin + 4, source);
+	put32(begin + 8, input_capacity);
+	put32(begin + 12, ring);
+	put32(begin + 16, capacity);
+	put32(begin + 20, hz);
+	put32(begin + 24, channels);
+	put32(begin + 28, format);
+	put32(begin + 36, high_water);
+	const uint8_t *reply = codec ? box.call(0x0516, begin, 48) :
+		box.call(0x0503, begin + 4, 40);
+	const uint32_t session = get32(reply + 16);
+	assert(session && !get32(reply + 24) && !get32(reply + 28));
+	const auto feed = [&](uint32_t offset, uint32_t length, uint32_t flags) {
+		uint8_t request[20] = {};
+		put32(request, session);
+		put32(request + 4, source);
+		put32(request + 8, offset);
+		put32(request + 12, length);
+		put32(request + 16, flags);
+		return box.call(0x0504, request, 20);
+	};
+	const auto read = [&](uint32_t count, uint16_t status = 0) {
+		uint8_t request[12] = {};
+		put32(request, session);
+		put32(request + 4, count);
+		return box.call(0x0505, request, 12, status);
+	};
+	std::vector<uint8_t> output;
+	uint32_t produced = 0;
+	const uint32_t frame = 2 * expected_channels;
+	const auto copy_pcm = [&](const uint8_t *result, bool collect = true) {
+		const uint32_t total = get32(result + 56);
+		assert(total >= produced && (!high_water || total - produced <= high_water));
+		produced = total;
+		assert(get32(result + 52) <= size);
+		assert(get32(result + 40) == total % capacity);
+		assert(get32(result + 44) == output.size() % capacity);
+		const uint32_t available = total - static_cast<uint32_t>(output.size());
+		assert(available <= capacity && available % frame == 0);
+		if (!available)
+			return 0u;
+		assert(get32(result + 24) == expected_hz && get32(result + 28) == expected_channels);
+		assert(get32(result + 32) == format);
+		if (!collect)
+			return available;
+		const uint32_t pos = get32(result + 44);
+		const uint32_t first = std::min(available, capacity - pos);
+		output.insert(output.end(), pcm + pos, pcm + pos + first);
+		output.insert(output.end(), pcm, pcm + available - first);
+		return available;
+	};
+	if (sliced) {
+		reply = feed(0, 3, 0);
+		assert(!get32(reply + 24) && !copy_pcm(reply));
+		reply = feed(0, 0, 2); // DRAIN does not consume an incomplete header.
+		assert(get32(reply + 60) & 16);
+		bool checked_partial = false;
+		int refused = 0;
+		for (uint32_t offset = 3; offset < size;) {
+			uint32_t bytes = std::min(997u, size - offset);
+			reply = feed(offset, bytes, 0);
+			if (get32(reply + 60) & 8) {
+				assert(backpressure && ++refused < 500);
+				const uint32_t available = copy_pcm(reply);
+				reply = read(available);
+				copy_pcm(reply, false);
+				bytes = std::min(bytes, input_capacity - (offset - get32(reply + 52)));
+				if (!bytes)
+					continue;
+				// Retry from the same offset; some space may still be
+				// occupied by the start of the decoder's next frame.
+				reply = feed(offset, bytes, 0);
+				assert(!(get32(reply + 60) & 8));
+			}
+			// Leave PCM queued through multiple feeds before reading it
+			// in small slices, including across ring wrap.
+			if (copy_pcm(reply, false) && !checked_partial) {
+				read(1, 4); // Never acknowledges part of a reduced frame.
+				checked_partial = true;
+			}
+			offset += bytes;
+		}
+		assert(!backpressure || refused > 0);
+	}
+	reply = sliced ? feed(0, 0, 1) : feed(0, size, 1);
+	for (int attempts = 0;; ++attempts) {
+		assert(attempts < 4000);
+		const uint32_t available = copy_pcm(reply);
+		if (get32(reply + 60) & 4) {
+			assert(!available && get32(reply + 52) == size);
+			break;
+		}
+		reply = read(available);
+	}
+	uint8_t request[8] = {};
+	put32(request, session);
+	box.call(0x0506, request, 8);
+	put32(request, ring);
+	box.call(0x0101, request, 4);
+	put32(request, source);
+	box.call(0x0101, request, 4);
+	assert(!output.empty());
+	return output;
+}
+
+void check_reduction_rejections(Mailbox &box)
+{
+	const uint32_t source = audio_buffer(box, 8192);
+	const uint32_t ring = audio_buffer(box, 8192);
+	uint8_t request[48] = {};
+	put32(request, 1);
+	put32(request + 4, source);
+	put32(request + 8, 8192);
+	put32(request + 12, ring);
+	put32(request + 16, 8192);
+	put32(request + 24, 3);
+	put32(request + 28, 1);
+	box.call(0x0503, request + 4, 40, 3);
+	box.call(0x0516, request, 48, 3);
+#ifdef AMIBERRY_WITH_FFMPEG
+	put32(request, 2);
+	box.call(0x0516, request, 48, 3);
+	put32(request + 24, 0);
+	put32(request + 20, 22050);
+	put32(request + 28, 4); // FLAC accepts S32BE only without reduction.
+	box.call(0x0516, request, 48, 3);
+	put32(request, 3);
+	box.call(0x0516, request, 48, 3);
+#endif
+	put32(request, ring);
+	box.call(0x0101, request, 4);
+	put32(request, source);
+	box.call(0x0101, request, 4);
+}
+
+void check_reduction_playback(const std::vector<uint8_t> &mp3, uint32_t source_pcm_bytes)
+{
+	Mailbox box(4 * 1024 * 1024);
+	for (const auto [target_rate, low_water] :
+	    {std::pair{12000u, 0u}, {12000u, 128u}, {0u, 0u}}) {
+		// Reduction divides the frame rate by four and mixes two channels into one.
+		const uint32_t expected_pcm = target_rate ? source_pcm_bytes / 8 : source_pcm_bytes;
+		const uint32_t size = static_cast<uint32_t>(mp3.size());
+		const uint32_t input = audio_buffer(box, size);
+		const uint32_t pcm = audio_buffer(box, 8192);
+		std::copy(mp3.begin(), mp3.end(), box.sdk.buffer_data(input));
+		uint8_t request[48] = {};
+		put32(request, input);
+		put32(request + 4, size);
+		put32(request + 8, pcm);
+		put32(request + 12, 8192);
+		put32(request + 16, target_rate);
+		put32(request + 20, target_rate ? 1 : 0);
+		put32(request + 24, 1);
+		put32(request + 28, low_water);
+		put32(request + 32, 2048);
+		const uint32_t session = get32(box.call(0x0503, request, 40) + 16);
+		put32(request, session);
+		put32(request + 4, input);
+		put32(request + 8, 0);
+		put32(request + 12, size);
+		put32(request + 16, 1);
+		const auto *reply = box.call(0x0504, request, 20);
+		assert(get32(reply + 24) == (target_rate ? target_rate : 48000));
+		assert(get32(reply + 28) == (target_rate ? 1u : 2u));
+		const uint32_t initial = get32(reply + 56);
+		assert(initial > 0 && initial <= 2048 && initial < expected_pcm);
+		put32(request + 4, 0);
+		reply = box.call(0x0507, request, 8);
+		// Observe playback only: neither FEED nor READ can drive a refill.
+		const uint64_t deadline = SDL_GetTicks() + 3000;
+		while (!(get32(reply + 60) & 4) && SDL_GetTicks() < deadline) {
+			SDL_Delay(12);
+			reply = box.call(0x0507, request, 8);
+		}
+		if (!(get32(reply + 60) & 4))
+			std::fprintf(stderr, "playback timeout: rate=%u low=%u input=%u/%u pcm=%u/%u cursors=%u/%u flags=%u\n",
+				target_rate, low_water, get32(reply + 52), size, get32(reply + 56), expected_pcm,
+				get32(reply + 40), get32(reply + 44), get32(reply + 60));
+		assert(get32(reply + 60) & 4); // DONE after the dummy device drains.
+		assert(get32(reply + 56) == expected_pcm);
+		assert(get32(reply + 44) == expected_pcm % 8192);
+		box.sdk.reset();
+		box.request_id = box.completion_head = 0;
+		box.call(0x0505, request, 12, 5); // Reset closes the active filter and sink.
+	}
+}
+#endif
 } // namespace
 
 int main(int argc, char **argv)
@@ -469,7 +732,7 @@ int main(int argc, char **argv)
 	put32(payload, 0);
 	z2.call(0x0101, payload, 4, 5);
 	put32(payload, 0x500);
-	z2.call(0x0004, payload, 4,
+	reply = z2.call(0x0004, payload, 4,
 #if defined(HAVE_MPG123) || defined(AMIBERRY_WITH_FFMPEG)
 		0
 #elif defined(AHI) && !defined(LIBRETRO)
@@ -478,6 +741,9 @@ int main(int argc, char **argv)
 		10
 #endif
 	);
+#if defined(HAVE_MPG123) || defined(AMIBERRY_WITH_FFMPEG)
+	assert(get32(reply + 28) & (1u << 27)); // AUDIO_STREAM_REDUCE
+#endif
 	z2.call(0x0002, payload, 49, 4);
 	for (int i = 0; i < 140; ++i)
 		z2.call(0x0002, payload, 4);
@@ -496,8 +762,7 @@ int main(int argc, char **argv)
 	assert(get32(reply + 20) == 0x061f0000);
 	assert(z3.sdk.buffer_data(get32(reply + 16)) == z3.board.data() + 0x06000000);
 #ifdef HAVE_MPG123
-	// The runner always passes every fixture; the ID3v2-tagged MP3 is last.
-	assert(argc == 16);
+	assert(argc == 17);
 	std::ifstream file(argv[1], std::ios::binary);
 	std::vector<uint8_t> mp3(std::istreambuf_iterator<char>{file}, {});
 	assert(!mp3.empty() && mp3.size() < 65536);
@@ -508,6 +773,17 @@ int main(int argc, char **argv)
 	std::vector<uint8_t> low_mp3(std::istreambuf_iterator<char>{low_file}, {});
 	assert(!low_mp3.empty() && low_mp3.size() < 65536);
 	assert(SDL_Init(SDL_INIT_AUDIO));
+	const auto mono_pcm = stream_pcm(z3, mono_mp3, 1, 2, 0, 0, 44100, 1);
+	assert(stream_pcm(z3, mono_mp3, 0, 1, 0, 2, 44100, 2, true) ==
+		reference_reduce(mono_pcm, 1, 2, 1, 1));
+	assert(stream_pcm(z2, mono_mp3, 1, 2, 32000, 2, 22050, 2, true) ==
+		reference_reduce(mono_pcm, 1, 2, 2, 2));
+	const auto stereo_pcm = stream_pcm(z3, mp3, 1, 2, 0, 0, 48000, 2);
+	assert(stream_pcm(z3, mp3, 1, 2, 48000, 2, 48000, 2, true) == stereo_pcm);
+	assert(stream_pcm(z3, mp3, 0, 1, 6000, 0, 12000, 2, true, true) ==
+		reference_reduce(stereo_pcm, 2, 2, 4, 1));
+	check_reduction_rejections(z3);
+	check_reduction_playback(mp3, static_cast<uint32_t>(stereo_pcm.size()));
 	decode_mp3_one_shot(z2, mp3);
 	decode_mp3_one_shot(z3, mp3);
 	check_mp3_expect_end(z3, mp3);
@@ -1038,6 +1314,25 @@ int main(int argc, char **argv)
 		assert(stream_frames(id3_mp3) == plain_frames);
 	}
 #ifdef AMIBERRY_WITH_FFMPEG
+	std::ifstream reduction_file(argv[16], std::ios::binary);
+	const std::vector<uint8_t> odd_flac(std::istreambuf_iterator<char>{reduction_file}, {});
+	assert(!odd_flac.empty());
+	const auto flac_native = stream_pcm(z3, odd_flac, 2, 2, 0, 0, 44102, 2);
+	assert(flac_native.size() == 10003 * 4);
+	assert(stream_pcm(z3, odd_flac, 2, 1, 0, 1, 44102, 1, true) ==
+		reference_reduce(flac_native, 2, 1, 1, 1));
+	assert(stream_pcm(z3, odd_flac, 2, 2, 20000, 1, 11026, 1, true) ==
+		reference_reduce(flac_native, 2, 1, 4, 2));
+	assert(stream_pcm(z3, odd_flac, 2, 1, 22051, 2, 22051, 2, true) ==
+		reference_reduce(flac_native, 2, 2, 2, 1));
+	std::ifstream vorbis_reduction_file(argv[6], std::ios::binary);
+	const std::vector<uint8_t> vorbis_bytes(std::istreambuf_iterator<char>{vorbis_reduction_file}, {});
+	const auto vorbis_native = stream_pcm(z3, vorbis_bytes, 3, 2, 0, 0, 32000, 2);
+	assert(stream_pcm(z3, vorbis_bytes, 3, 1, 22050, 1, 16000, 1, true) ==
+		reference_reduce(vorbis_native, 2, 1, 2, 1));
+	assert(stream_pcm(z3, vorbis_bytes, 3, 2, 1000, 0, 8000, 2, true) ==
+		reference_reduce(vorbis_native, 2, 2, 4, 2));
+
 	const uint32_t ex_compressed = audio_staging;
 
 	auto decode_ex = [&](const char *path, const char *reference_path, uint32_t codec,

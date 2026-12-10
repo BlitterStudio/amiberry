@@ -34,6 +34,8 @@ struct AudioCodecDecoder::Impl {
 	bool draining = false;
 	std::vector<uint8_t> input;
 	std::vector<uint8_t> output;
+	size_t output_pos = 0;
+	size_t output_size() const { return output.size() - output_pos; }
 	std::vector<uint8_t> packet;
 	std::vector<uint8_t> parse_buffer;
 	uint32_t metadata_remaining = 0;
@@ -188,6 +190,12 @@ uint16_t append_frame(AudioCodecDecoder::Impl &state)
 		for (size_t offset = 0; offset < converted.size(); offset += width)
 			std::reverse(converted.begin() + static_cast<std::ptrdiff_t>(offset),
 				converted.begin() + static_cast<std::ptrdiff_t>(offset + width));
+	// Small high-water passes can publish one frame at a time. Compact
+	// only when at least half the staging buffer has been consumed.
+	if (state.output_pos && state.output_pos >= state.output_size()) {
+		state.output.erase(state.output.begin(), state.output.begin() + state.output_pos);
+		state.output_pos = 0;
+	}
 	state.output.insert(state.output.end(), converted.begin(), converted.end());
 	state.decoded_frames += written;
 	return ok;
@@ -250,7 +258,7 @@ uint16_t flac_header(AudioCodecDecoder::Impl &state, const uint8_t *data)
 
 uint16_t process_flac(AudioCodecDecoder::Impl &state)
 {
-	while (state.status == ok && state.output.size() < state.output_limit) {
+	while (state.status == ok && state.output_size() < state.output_limit) {
 		if (!state.flac_marker_seen) {
 			if (state.input.size() < 4) {
 				if (!state.input.empty() &&
@@ -325,7 +333,7 @@ uint16_t process_flac(AudioCodecDecoder::Impl &state)
 		if (!consumed && !packet_size)
 			break;
 	}
-	if (state.eof && !state.flushed && state.output.size() < state.output_limit) {
+	if (state.eof && !state.flushed && state.output_size() < state.output_limit) {
 		if (!state.input.empty() || !state.context)
 			return io_error;
 		for (;;) {
@@ -411,7 +419,7 @@ uint16_t process_vorbis(AudioCodecDecoder::Impl &state)
 	const size_t frame_bytes = state.channels * (state.output_format == pcm_s32be ? 4 : 2);
 	const size_t trim_tail = 4096 * (frame_bytes ? frame_bytes : 4);
 	const size_t max_output = state.output_limit + trim_tail;
-	while (state.status == ok && state.output.size() < max_output) {
+	while (state.status == ok && state.output_size() < max_output) {
 		if (state.vorbis_eos) {
 			// After EOS the firmware refuses another complete page and
 			// discards anything else as trailing data.
@@ -513,7 +521,7 @@ uint16_t process_vorbis(AudioCodecDecoder::Impl &state)
 	}
 	// While PCM backpressure stops the loop, unparsed pages may still hold
 	// the rest of the stream; judge EOF only once parsing could continue.
-	if (state.eof && !state.flushed && state.output.size() < max_output) {
+	if (state.eof && !state.flushed && state.output_size() < max_output) {
 		// Like the card, the stream must end on its EOS page; EOF anywhere
 		// else means the track was cut short.
 		if (!state.vorbis_eos || !state.packet.empty() || state.vorbis_headers != 3)
@@ -529,8 +537,8 @@ uint16_t process_vorbis(AudioCodecDecoder::Impl &state)
 			const uint64_t granule_bytes = state.vorbis_granule * final_frame_bytes;
 			const size_t keep_bytes = static_cast<size_t>(granule_bytes > state.bytes_consumed ?
 				granule_bytes - state.bytes_consumed : 0);
-			if (keep_bytes < state.output.size())
-				state.output.resize(keep_bytes);
+			if (keep_bytes < state.output_size())
+				state.output.resize(state.output_pos + keep_bytes);
 		}
 		state.flushed = true;
 	}
@@ -558,7 +566,7 @@ uint16_t AudioCodecDecoder::decode(bool eof)
 		impl_->status = impl_->codec == 2 ? process_flac(*impl_) : process_vorbis(*impl_);
 	// Only output backpressure leaves work that can progress without more
 	// input; a partial frame or Ogg page needs the next feed.
-	impl_->blocked = impl_->output.size() >= output_cap(*impl_);
+	impl_->blocked = impl_->output_size() >= output_cap(*impl_);
 	return impl_->status;
 #else
 	return unsupported;
@@ -567,7 +575,10 @@ uint16_t AudioCodecDecoder::decode(bool eof)
 
 uint32_t AudioCodecDecoder::sample_rate() const { return impl_->sample_rate; }
 uint32_t AudioCodecDecoder::channels() const { return impl_->channels; }
-const uint8_t *AudioCodecDecoder::pcm_data() const { return impl_->output.data(); }
+const uint8_t *AudioCodecDecoder::pcm_data() const
+{
+	return impl_->output.data() + impl_->output_pos;
+}
 size_t AudioCodecDecoder::pcm_size() const
 {
 	// Vorbis keeps its newest 4096 frames back until EOF so they can be cut
@@ -578,17 +589,17 @@ size_t AudioCodecDecoder::pcm_size() const
 		const size_t frame_bytes = impl_->channels * (impl_->output_format == pcm_s32be ? 4 : 2);
 		if (!impl_->draining) {
 			const size_t trim_tail = 4096 * (frame_bytes ? frame_bytes : 4);
-			return impl_->output.size() > trim_tail ? (impl_->output.size() - trim_tail) : 0;
+			return impl_->output_size() > trim_tail ? (impl_->output_size() - trim_tail) : 0;
 		}
 		if (impl_->vorbis_eos && impl_->vorbis_granule &&
 		    impl_->decoded_frames > impl_->vorbis_granule) {
 			const uint64_t granule_bytes = impl_->vorbis_granule * frame_bytes;
 			return granule_bytes > impl_->bytes_consumed ?
-				static_cast<size_t>(std::min<uint64_t>(impl_->output.size(),
+				static_cast<size_t>(std::min<uint64_t>(impl_->output_size(),
 					granule_bytes - impl_->bytes_consumed)) : 0;
 		}
 	}
-	return impl_->output.size();
+	return impl_->output_size();
 }
 void AudioCodecDecoder::set_draining(bool draining) { impl_->draining = draining; }
 bool AudioCodecDecoder::has_pending() const
@@ -598,8 +609,11 @@ bool AudioCodecDecoder::has_pending() const
 size_t AudioCodecDecoder::input_size() const { return impl_->input.size(); }
 void AudioCodecDecoder::consume_pcm(size_t length)
 {
-	length = std::min(length, impl_->output.size());
-	impl_->output.erase(impl_->output.begin(), impl_->output.begin() + length);
+	impl_->output_pos += length;
+	if (impl_->output_pos == impl_->output.size()) {
+		impl_->output.clear();
+		impl_->output_pos = 0;
+	}
 	impl_->bytes_consumed += length;
 }
 
