@@ -728,6 +728,20 @@ void my_register_mount_root(const TCHAR* root)
 	mount_roots.push_back(std::move(entry));
 }
 
+#ifdef _WIN32
+bool my_nname_backslash_is_separator(const TCHAR* nname, size_t len)
+{
+	// A backslash byte at the end of an ANSI mount root can be part of a character.
+	const std::string_view path(nname, len);
+	const std::lock_guard<std::mutex> lock(mount_roots_mutex);
+	for (const auto& root : mount_roots) {
+		if (root.native == path)
+			return !root.utf8.empty() && root.utf8.back() == '\\';
+	}
+	return true;
+}
+#endif
+
 std::string nname_to_host(const std::string_view nname)
 {
 	const std::lock_guard<std::mutex> lock(mount_roots_mutex);

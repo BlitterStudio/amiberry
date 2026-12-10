@@ -21,6 +21,11 @@
 #define FSDB_DIR_SEPARATOR '/'
 #endif
 
+static inline bool nname_is_separator (TCHAR c)
+{
+	return c == FSDB_DIR_SEPARATOR || c == '/';
+}
+
 /* AmigaOS errors */
 #define ERROR_NO_FREE_STORE			103
 #define ERROR_BAD_NUMBER			115
@@ -223,6 +228,9 @@ bool copyfile(const char* target, const char* source, bool replace);
    in the configuration, followed by ISO-8859-1 Amiga names. Registering the
    root keeps it as it is when nnames are turned into host paths. */
 void my_register_mount_root(const TCHAR* root);
+#ifdef _WIN32
+bool my_nname_backslash_is_separator(const TCHAR* nname, size_t len);
+#endif
 FILE* my_fopen(const TCHAR* nname, const TCHAR* mode);
 int my_remove(const TCHAR* nname);
 #endif

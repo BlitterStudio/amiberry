@@ -2608,23 +2608,9 @@ void filesys_flush_cache (void)
 
 static void update_child_names (Unit *unit, a_inode *a, a_inode *parent)
 {
-	int l0 = uaetcslen (parent->nname) + 2;
-
 	while (a != 0) {
-		TCHAR *name_start;
-		TCHAR *new_name;
-		TCHAR dirsep[2] = { FSDB_DIR_SEPARATOR, '\0' };
-
 		a->parent = parent;
-		name_start = _tcsrchr (a->nname, FSDB_DIR_SEPARATOR);
-		if (name_start == 0) {
-			write_log (_T("malformed file name"));
-		}
-		name_start++;
-		new_name = xmalloc (TCHAR, uaetcslen (name_start) + l0);
-		_tcscpy (new_name, parent->nname);
-		_tcscat (new_name, dirsep);
-		_tcscat (new_name, name_start);
+		TCHAR *new_name = build_nname (parent->nname, nname_begin (a->nname));
 		xfree (a->nname);
 		a->nname = new_name;
 		if (a->child)
@@ -2774,11 +2760,17 @@ static a_inode *aino_from_lock(TrapContext *ctx, Unit *unit, uaecptr lock)
 
 TCHAR *build_nname (const TCHAR *d, const TCHAR *n)
 {
-	TCHAR dsep[2] = { FSDB_DIR_SEPARATOR, 0 };
-	TCHAR *p = xmalloc (TCHAR, uaetcslen (d) + 1 + uaetcslen (n) + 1);
-	_tcscpy (p, d);
-	_tcscat (p, dsep);
-	_tcscat (p, n);
+	size_t len = uaetcslen (d);
+	bool add_separator = len == 0 || !nname_is_separator (d[len - 1]);
+#if defined(_WIN32) && defined(AMIBERRY)
+	if (!add_separator && d[len - 1] == '\\')
+		add_separator = !my_nname_backslash_is_separator (d, len);
+#endif
+	TCHAR *p = xmalloc (TCHAR, len + add_separator + uaetcslen (n) + 1);
+	memcpy (p, d, len * sizeof (TCHAR));
+	if (add_separator)
+		p[len++] = FSDB_DIR_SEPARATOR;
+	_tcscpy (p + len, n);
 	return p;
 }
 
@@ -3120,7 +3112,7 @@ static a_inode *lookup_child_aino_for_exnext (Unit *unit, a_inode *base, TCHAR *
 		int l1 = uaetcslen (c->nname);
 		/* Note: using _tcscmp here.  */
 		if (l0 <= l1 && _tcscmp (rel, c->nname + l1 - l0) == 0
-			&& (l0 == l1 || c->nname[l1-l0-1] == FSDB_DIR_SEPARATOR) && c->mountcount == unit->mountcount)
+			&& (l0 == l1 || nname_is_separator (c->nname[l1-l0-1])) && c->mountcount == unit->mountcount)
 			break;
 		c = c->sibling;
 	}
@@ -4051,7 +4043,7 @@ static void action_make_link(TrapContext *ctx, Unit *unit, dpacket *packet)
 	int type = GET_PCK_ARG4 (packet);
 	a_inode *a1, *a2;
 	int err;
-	TCHAR tmp[256], tmp2[MAX_DPATH], tmp3[MAX_DPATH];
+	TCHAR tmp[256], tmp3[MAX_DPATH];
 
 	_tcscpy (tmp, bstr(ctx, unit, name));
 	a1 = aino_from_lock(ctx, unit, lock);
@@ -4086,15 +4078,14 @@ static void action_make_link(TrapContext *ctx, Unit *unit, dpacket *packet)
 			a3 = find_aino(ctx, u, 0, link, &err);
 			if (err || !a3)
 				continue;
-			_tcscpy (tmp2, a1->nname);
-			_tcscat (tmp2, FSDB_DIR_SEPARATOR_S);
-			_tcscat (tmp2, tmp);
+			TCHAR *tmp2 = build_nname (a1->nname, tmp);
 			tmp3[0] = 0;
 			action_read_link_add_parent (u, a3, tmp3);
 			if (!my_createshortcut (tmp2, a3->nname, tmp3)) {
 				PUT_PCK_RES1 (packet, DOS_FALSE);
 				PUT_PCK_RES2 (packet, dos_errno ());
 			}
+			xfree (tmp2);
 			return;
 		}
 		// real Amiga softlinks would accept invalid paths too, we won't.
@@ -9889,15 +9880,12 @@ static a_inode *restore_filesys_get_base (Unit *u, TCHAR *npath)
 
 static TCHAR *makenativepath (UnitInfo *ui, TCHAR *apath)
 {
-	TCHAR *pn;
 	/* create native path. FIXME: handle 'illegal' characters */
-	const size_t pn_len = uaetcslen (apath) + 1 + uaetcslen (ui->rootdir) + 1;
-	pn = xcalloc (TCHAR, pn_len);
-	_sntprintf (pn, pn_len, _T("%s/%s"), ui->rootdir, apath);
+	TCHAR *pn = build_nname (ui->rootdir, apath);
 	if (FSDB_DIR_SEPARATOR != '/') {
-		for (int i = 0; i < uaetcslen (pn); i++) {
-			if (pn[i] == '/')
-				pn[i] = FSDB_DIR_SEPARATOR;
+		for (TCHAR *p = pn + uaetcslen (ui->rootdir); *p; ++p) {
+			if (*p == '/')
+				*p = FSDB_DIR_SEPARATOR;
 		}
 	}
 	return pn;

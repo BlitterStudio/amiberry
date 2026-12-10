@@ -32,10 +32,10 @@
 
 TCHAR *nname_begin (TCHAR *nname)
 {
-	TCHAR *p = _tcsrchr (nname, FSDB_DIR_SEPARATOR);
-	if (p)
-		return p + 1;
-	return nname;
+	TCHAR *p = nname + uaetcslen (nname);
+	while (p != nname && !nname_is_separator (p[-1]))
+		--p;
+	return p;
 }
 
 #if !defined(_WIN32) || defined(AMIBERRY)
