@@ -7,6 +7,7 @@
 #include "zz9000_sdk.h"
 #include "zz9000_sdk_internal.h"
 #include "zz9000_sdk_voice.h"
+#include "zz9000_sdk_pcm.h"
 #include "zz9000_sdk_audio_codec.h"
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_console.h"
@@ -97,6 +98,8 @@ constexpr uint32_t voice_service_flags = 0;
 #endif
 constexpr bool voice_supported = voice_service_flags != 0;
 constexpr uint32_t supported_audio_services = audio_service_flags | voice_service_flags;
+constexpr uint32_t pcm_fabric_capability = 1u << 27;
+constexpr uint32_t pcm_fabric_service_flags = (1u << 22) | (1u << 23);
 // CARD_POOL_LIMIT_MEDIA_INPUT in the firmware's card_pool.h.
 constexpr uint32_t media_input_limit = 64 * 1024 * 1024;
 // The Transport Stream front end holds at most this much converted input
@@ -522,9 +525,19 @@ uint8_t *Engine::memory_at(uint32_t offset) const
 		vram_memory_ + offset - memory_base;
 }
 
+bool Engine::pcm_fabric_supported() const
+{
+	return voice_supported && board_size_ == 0x08000000;
+}
+
+uint32_t Engine::supported_audio_capabilities() const
+{
+	return audio_capabilities | (pcm_fabric_supported() ? pcm_fabric_capability : 0);
+}
+
 uint32_t Engine::supported_capabilities() const
 {
-	return base_capabilities | audio_capabilities |
+	return base_capabilities | supported_audio_capabilities() |
 		(board_size_ == 0x08000000 ? video_capabilities | (1u << 30) :
 		 (aperture_acked_ ? (1u << 20) | (1u << 24) : 0));
 }
@@ -534,6 +547,8 @@ void Engine::reset()
 	close_audio();
 	close_media();
 	close_voice();
+	if (pcm_fabric_)
+		pcm_fabric_->reset();
 	legacy_audio_playback_ = false;
 	image_.reset();
 	if (console_)
@@ -2206,26 +2221,28 @@ uint16_t Engine::dispatch_console(const uint8_t *request, uint16_t request_lengt
 		surface_format(be32(request)), output, buffer->length, reply, reply_length);
 }
 
-void Engine::set_voice_controls_provider(VoiceControls (*provider)())
+void Engine::set_audio_controls_provider(AudioControls (*provider)())
 {
-	voice_controls_provider_ = provider;
+	audio_controls_provider_ = provider;
 }
 
-Engine::VoiceControls Engine::voice_controls() const
+Engine::AudioControls Engine::audio_controls() const
 {
-	return voice_controls_provider_ ? voice_controls_provider_() : VoiceControls{};
+	return audio_controls_provider_ ? audio_controls_provider_() : AudioControls{};
 }
 
-void Engine::set_voice_paused(bool paused)
+void Engine::set_playback_paused(bool paused)
 {
-	voice_paused_ = paused;
+	playback_paused_ = paused;
+	if (pcm_fabric_)
+		pcm_fabric_->set_paused(paused);
 	if (voice_ && !voice_->set_paused(paused))
 		close_voice();
 }
 
 bool Engine::set_legacy_audio_playback(bool requested)
 {
-	legacy_audio_playback_ = requested && !voice_;
+	legacy_audio_playback_ = requested && !voice_ && !(pcm_fabric_ && pcm_fabric_->active());
 	return legacy_audio_playback_;
 }
 
@@ -2292,9 +2309,9 @@ uint16_t Engine::dispatch_voice(uint16_t opcode, const uint8_t *request,
 		} catch (const std::bad_alloc &) {
 			return no_memory;
 		}
-		const auto controls = voice_controls();
+		const auto controls = audio_controls();
 		const uint32_t next = voice_id_ == UINT32_MAX ? 1 : voice_id_ + 1;
-		if (!voice->open_output(next, controls.device, voice_paused_))
+		if (!voice->open_output(next, controls.device, playback_paused_))
 			return io_error;
 		voice_ = std::move(voice);
 		voice_buffers_ = {ring_handle, status_handle, staging_handle};
@@ -2343,6 +2360,20 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
 	if (opcode >= 0x0518 && opcode <= 0x051b)
 		return dispatch_voice(opcode, request, request_length, reply, reply_length);
+	if (opcode >= 0x0512 && opcode <= 0x0514) {
+		if (!pcm_fabric_supported())
+			return unsupported;
+		if (!pcm_fabric_) {
+			try {
+				pcm_fabric_ = std::make_unique<PcmFabric>(memory_at(z3_pcm_control_offset));
+			} catch (const std::bad_alloc &) {
+				return no_memory;
+			}
+			pcm_fabric_->set_paused(playback_paused_);
+		}
+		return pcm_fabric_->dispatch(opcode, request, request_length, reply, reply_length,
+			client_id_, legacy_audio_playback_);
+	}
 	if (opcode == 0x0000)
 		return ok;
 	if (opcode == 0x0002) {
@@ -2416,13 +2447,14 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			service == 0x200 ? ((1u << 3) | (1u << 4) | (1u << 15)) :
 			service == 0x400 ? ((1u << 5) | (1u << 6)) :
 			service == 0x0b00 ? video_capabilities :
-			service == 0x8200 ? 0 : audio_capabilities);
+			service == 0x8200 ? 0 : supported_audio_capabilities());
 		put32(reply + 12, service == 0x100 ?
 			(1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) :
 			service == 0x200 ? (1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) : // PALETTE_QUERY, Zorro III only
 			service == 0x400 ? image_service_flags :
 			service == 0x0b00 ? video_service_flags :
-			service == 0x500 ? supported_audio_services : 1u);
+			service == 0x500 ? supported_audio_services |
+				(pcm_fabric_supported() ? pcm_fabric_service_flags : 0) : 1u);
 		put32(reply + 16, service);
 		put32(reply + 20, service == 0x500 && voice_supported ? 28 :
 			service == 0 ? 6 : service == 0x100 ? 4 :
@@ -4028,6 +4060,8 @@ void Engine::release_client(uint16_t client)
 		close_media();
 	if (voice_ && voice_owner_ == client)
 		close_voice();
+	if (pcm_fabric_)
+		pcm_fabric_->release_client(client);
 	for (auto &audio : audios_)
 		if (audio && audio->owner == client)
 			close_audio(audio.get());
@@ -4067,10 +4101,12 @@ bool Engine::poll()
 {
 	bool dirty = false;
 	pump_audio();
-	if (voice_) {
-		const auto controls = voice_controls();
-		if (!voice_->pump(controls.device, controls.gain, controls.swap_channels, voice_paused_))
+	if (voice_ || (pcm_fabric_ && pcm_fabric_->active())) {
+		const auto controls = audio_controls();
+		if (voice_ && !voice_->pump(controls.device, controls.gain, controls.swap_channels, playback_paused_))
 			close_voice();
+		if (pcm_fabric_)
+			pcm_fabric_->pump(controls.device, controls.gain, controls.swap_channels);
 	}
 	auto *mb = memory_at(mailbox_offset_);
 	uint32_t head = be32(mb + 20);

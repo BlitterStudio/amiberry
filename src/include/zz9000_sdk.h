@@ -15,6 +15,7 @@ struct SDKSubpicBlend;
 namespace zz9000_sdk {
 
 class ConsoleEncoder;
+class PcmFabric;
 class VoiceSession;
 
 class Engine {
@@ -23,13 +24,13 @@ public:
 	Engine(uint8_t *io_memory, uint8_t *vram_memory, uint32_t board_size);
 	~Engine();
 	void reset();
-	struct VoiceControls {
+	struct AudioControls {
 		uint32_t device = 0; // 0 selects the SDL default output.
 		float gain = 1.0f;
 		bool swap_channels = false;
 	};
-	void set_voice_controls_provider(VoiceControls (*provider)());
-	void set_voice_paused(bool paused);
+	void set_audio_controls_provider(AudioControls (*provider)());
+	void set_playback_paused(bool paused);
 	bool set_legacy_audio_playback(bool requested);
 	// Primary CLUT shadow for QUERY_PALETTE (0x0205). The RTG driver calls
 	// this when it writes a primary entry, and again for all 256 entries
@@ -118,8 +119,9 @@ private:
 	uint32_t voice_id_ = 0;
 	uint16_t voice_owner_ = 0;
 	bool legacy_audio_playback_ = false;
-	bool voice_paused_ = false;
-	VoiceControls (*voice_controls_provider_)() = nullptr;
+	std::unique_ptr<PcmFabric> pcm_fabric_;
+	bool playback_paused_ = false;
+	AudioControls (*audio_controls_provider_)() = nullptr;
 	std::unique_ptr<Image> image_;
 	uint32_t next_image_session_ = 1;
 	std::unique_ptr<Media> media_;
@@ -166,7 +168,7 @@ private:
 	void pump_audio(Audio &audio);
 	void audio_result(const Audio &audio, uint8_t *reply, uint16_t *reply_length);
 	void close_voice();
-	VoiceControls voice_controls() const;
+	AudioControls audio_controls() const;
 	uint16_t dispatch_voice(uint16_t opcode, const uint8_t *request,
 	                       uint16_t request_length, uint8_t *reply,
 	                       uint16_t *reply_length);
@@ -192,6 +194,8 @@ private:
 	uint16_t dispatch_console(const uint8_t *request, uint16_t request_length,
 	                         uint8_t *reply, uint16_t *reply_length);
 	uint32_t supported_capabilities() const;
+	uint32_t supported_audio_capabilities() const;
+	bool pcm_fabric_supported() const;
 	uint16_t dispatch(uint16_t opcode, const uint8_t *request,
 	                  uint16_t request_length, uint8_t *reply,
 	                  uint16_t *reply_length);

@@ -1,4 +1,4 @@
-# ZZ9000AX AHI audio emulation
+# ZZ9000AX audio emulation
 
 Amiberry's ZZ9000 board model also exposes the AX audio registers and the
 legacy TX and RX rings. A real-system `zz9000ax.audio` subdriver uses the same
@@ -14,7 +14,7 @@ audio TX and RX rings are at board offsets `card_size - 0x10000` and
 
 | Offset | Meaning |
 |---|---|
-| `0x04` | Read pending interrupt flags (Ethernet = bit 0, audio = bit 1); write bits 3 and 5 to acknowledge audio |
+| `0x04` | Read pending interrupt flags (Ethernet = bit 0, audio = bit 1, vblank = bit 2); write `0x28` to acknowledge audio or `0x48` to acknowledge vblank. Write `0x82` to enable vblank or `0x80` to disable it without changing Ethernet. |
 | `0x70` | Write a TX period offset divided by 256 to convert the guest's BE samples; read the last collision flag |
 | `0x74` | Audio frames per 20 ms period; playback and capture run at `frames × 50` Hz |
 | `0xF4` | Read AX presence and TX status capability (`0x0003`); write playback and capture interrupt enables |
@@ -22,8 +22,7 @@ audio TX and RX rings are at board offsets `card_size - 0x10000` and
 | `0xF8` | Packed TX completed period and sequence |
 
 The status words have bit 15 set, the completed period in bits 12–14, and a
-12-bit sequence in bits 0–11. `0xE6` still reads zero, keeping the installed
-driver on its legacy aperture and register path.
+12-bit sequence in bits 0–11. The legacy aperture query at `0xE6` reads zero.
 
 The emulator advances the formatter at a host-time 20 ms cadence during
 emulation. TX slots contain guest big-endian stereo S16 samples; the `0x70`
@@ -45,6 +44,21 @@ reset. Ethernet and audio share the selected Paula line; a source that remains
 pending is asserted again after Exec services the other source. Set
 `zz9000_int2=true` when the guest has `ENV:ZZ9K_INT2` so both installed
 drivers use `INTB_PORTS` (bit 3, level 2).
+
+## WHDLoad CD audio (WAV)
+
+Use WHDLoad 21 or later with a `WHDLoad.Audio` plugin that includes the
+ZZ9000AX driver, `zz9k.library` 2.44 or later, and a Zorro III ZZ9000.
+Enable INT2 in both the Amiberry configuration and the guest. The card's
+vblank interrupt continues while the game uses the native chipset display.
+Point WHDLoad's `Audio` option at a directory containing `track01.wav`
+through `track99.wav` as needed. The plugin accepts 44.1 kHz PCM WAV in
+8-bit or 16-bit mono or stereo; the slave must use `resload_Audio`.
+Compressed tracks are not supported by the emulated ring.
+
+On Zorro III the RC1 AHI driver also uses PCM rings for playback. It can
+still use the legacy registers for capture. Older drivers and Zorro II
+keep the legacy playback path. The ring paths are not available in libretro.
 
 ## Hardware-mixing modes
 
@@ -80,5 +94,5 @@ subdriver: the guest booted, audio was heard, interrupt acknowledgements and
 SWAB kicks continued, and the TX sequence advanced beyond 1,250 with nonzero
 sample peaks. `ZZAXDuplexTest` passed full-duplex capture (240,000 frames, no
 callback type errors) with no sampler selected and with the host microphone,
-whose samples reached the guest's WAV file. The SDK audio fabric lease and
-DSP parameter operations remain unsupported.
+whose samples reached the guest's WAV file. These checks cover legacy
+playback and capture.

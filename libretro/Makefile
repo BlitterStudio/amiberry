@@ -378,6 +378,7 @@ SOURCES_CORE := $(AMIBERRY_DIR)/src/a2065.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_subpicture.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_subpicture_kernels.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_ts.cpp \
+               $(AMIBERRY_DIR)/src/zz9000_sdk_pcm.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_voice.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_voice_kernels.cpp \
                $(AMIBERRY_DIR)/src/fsdb.cpp \

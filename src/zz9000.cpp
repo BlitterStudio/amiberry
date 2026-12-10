@@ -23,13 +23,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <deque>
 #include <mutex>
 #include <new>
 #include <vector>
 #if defined(AHI) && !defined(LIBRETRO)
-#include <chrono>
 #include <SDL3/SDL.h>
 #include "sounddep/sound.h"
 struct zz_ax_audio_engine;
@@ -50,6 +50,7 @@ static constexpr int ZZ9000_MAX_SURFACES = 1024;
 static constexpr uae_u16 ZZ_GAMMA_IDENTITY = 100;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA = 35;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA_BOOT = 40;
+static constexpr auto ZZ_VBLANK_PERIOD = std::chrono::milliseconds(20);
 
 enum zz9000_color_mode {
 	ZZ_COLOR_CLUT,
@@ -239,6 +240,9 @@ struct zz9000_state {
 	std::array<uae_u8, 256> gamma_lut;
 	uae_u16 config_file_status = 0xffff; // ZZ_CONFIG_FILE_IDLE
 	bool vblank_read;
+	bool vblank_intreq_enabled;
+	bool vblank_intreq_pending;
+	std::chrono::steady_clock::time_point next_vblank;
 
 	int mode_id;
 	int color_mode;
@@ -1654,10 +1658,6 @@ static void zz_net_tick(zz9000_state *data)
     }
     if (net->irq_enabled && net->rx.ready() && !net->irq_pending)
         net->irq_pending = true;
-    // Exec can clear the shared Paula request after one interrupt server
-    // accepts it. Reassert a second source still pending on the next hsync.
-    if (net->irq_pending || data->audio_intreq_pending)
-        zz_card_raise_interrupt(data);
 }
 
 static void zz_net_reset(zz9000_state *data)
@@ -1850,9 +1850,9 @@ static void zz_ax_audio_close(zz9000_state *data)
     eng->play_gain = -1.0f;
 }
 
-static zz9000_sdk::Engine::VoiceControls zz_ax_voice_controls()
+static zz9000_sdk::Engine::AudioControls zz_ax_audio_controls()
 {
-	zz9000_sdk::Engine::VoiceControls controls;
+	zz9000_sdk::Engine::AudioControls controls;
 	const int card = currprefs.soundcard;
 	if (!currprefs.soundcard_default && card >= 0 &&
 	    card < MAX_SOUND_DEVICES && sound_devices[card])
@@ -1864,11 +1864,11 @@ static zz9000_sdk::Engine::VoiceControls zz_ax_voice_controls()
 	return controls;
 }
 
-void zz9000_set_voice_paused(bool paused)
+void zz9000_set_sdk_audio_paused(bool paused)
 {
 	for (auto *board : zz9000_boards)
 		if (board && board->sdk)
-			board->sdk->set_voice_paused(paused);
+			board->sdk->set_playback_paused(paused);
 }
 
 static void zz_ax_audio_start(zz9000_state *data)
@@ -2360,8 +2360,7 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 #endif
 			break;
 		case ZZ_REG_CONFIG:
-			// Bit 3 selects ack mode. Bits 4 and 5 independently
-			// acknowledge Ethernet and audio on the shared IRQ line.
+			// Bit 3 selects ack mode; bits 4-6 select pending sources.
 			if (value & 8) {
 				if ((value & 16) && data->net)
 					data->net->irq_pending = false;
@@ -2373,7 +2372,17 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 					}
 					zz_ax_clear_interrupt(data);
 				}
-			} else if (!(value & 128) && data->net) {
+				if (value & 64)
+					data->vblank_intreq_pending = false;
+			} else if (value & 128) {
+				// Vblank-only mode leaves Ethernet and AX unchanged.
+				const bool enabled = (value & 2) != 0;
+				if (enabled && !data->vblank_intreq_enabled)
+					data->next_vblank = std::chrono::steady_clock::now() + ZZ_VBLANK_PERIOD;
+				if (!enabled)
+					data->vblank_intreq_pending = false;
+				data->vblank_intreq_enabled = enabled;
+			} else if (data->net) {
 				data->net->irq_enabled = (value & 1) != 0;
 				if (!data->net->irq_enabled)
 					data->net->irq_pending = false;
@@ -2458,17 +2467,16 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 				data->audio_tx_seq);
 		case ZZ_REG_AUDIO_SWAB:
 			return data->audio_collision ? 1 : 0;
-		case ZZ_REG_CONFIG:
-			// Ethernet uses bit 0; AX audio uses bit 1. RTG does not
-			// use this interrupt register.
+		case ZZ_REG_CONFIG: {
+			const uae_u16 pending = (data->net && data->net->irq_pending ? 1 : 0) |
+				(data->audio_intreq_pending ? 2 : 0) |
+				(data->vblank_intreq_pending ? 4 : 0);
 			data->audio_cfg_reads++;
 			if (data->audio_cfg_reads % 500 == 1)
 				write_log(_T("ZZ9000: 0x04 read=%u (n=%u)\n"),
-					(data->audio_intreq_pending ? 2 : 0) |
-					(data->net && data->net->irq_pending ? 1 : 0),
-					data->audio_cfg_reads);
-			return (data->audio_intreq_pending ? 2 : 0) |
-				(data->net && data->net->irq_pending ? 1 : 0);
+					static_cast<unsigned>(pending), data->audio_cfg_reads);
+			return pending;
+		}
 		default:
 			if (offset / 2 < sizeof data->registers / sizeof data->registers[0])
 				return data->registers[offset / 2];
@@ -2851,7 +2859,7 @@ static void zz9000_configured(void *userdata, uae_u32 address)
 		data->io_memory, data->memory, data->card_size);
 #if defined(AHI) && !defined(LIBRETRO)
 	if (data->sdk)
-		data->sdk->set_voice_controls_provider(zz_ax_voice_controls);
+		data->sdk->set_audio_controls_provider(zz_ax_audio_controls);
 #endif
 	if (!data->sdk)
 		write_log(_T("ZZ9000: failed to create SDK engine\n"));
@@ -2877,6 +2885,21 @@ static void zz9000_hsync(void *userdata)
 			data->modified = true;
 	}
 	zz_net_tick(data);
+	if (data->vblank_intreq_enabled) {
+		const auto now = std::chrono::steady_clock::now();
+		if (now >= data->next_vblank) {
+			// Keep the board cadence unless hsync missed a whole period.
+			data->next_vblank += ZZ_VBLANK_PERIOD;
+			if (data->next_vblank <= now)
+				data->next_vblank = now + ZZ_VBLANK_PERIOD;
+			data->vblank_intreq_pending = true;
+		}
+	}
+	// Exec can clear the shared Paula request after one server accepts it.
+	// Reassert any card source that remains pending.
+	if (data->vblank_intreq_pending || data->audio_intreq_pending ||
+	    (data->net && data->net->irq_pending))
+		zz_card_raise_interrupt(data);
 #if defined(AHI) && !defined(LIBRETRO)
 	zz_ax_audio_tick(data);
 #endif
@@ -2909,6 +2932,8 @@ static void zz9000_reset(void *userdata)
 	data->scanout_rgb4444 = false;
 	data->sprite_visible = false;
 	data->split_position = 0;
+	data->vblank_intreq_enabled = false;
+	data->vblank_intreq_pending = false;
 	data->audio_play = false;
 	data->audio_record = false;
 	data->audio_scale = 0;
