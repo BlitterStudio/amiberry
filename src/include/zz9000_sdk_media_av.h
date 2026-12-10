@@ -20,8 +20,8 @@ struct MediaAvFrame {
 	uint32_t frame_rate_num = 0;
 	uint32_t frame_rate_den = 1;
 	uint64_t pts = UINT64_MAX;
-	uint64_t raw_pts = UINT64_MAX;
-	uint32_t display_fields = 2;
+	uint64_t raw_pts = UINT64_MAX; // resolved subtitle clock, not playback PTS
+	bool raw_pts_jump = false;
 	bool interlaced = false;
 	bool keyframe = false;
 	std::vector<uint8_t> yuy2;
@@ -44,8 +44,9 @@ public:
 	/* Copies up to the bounded input window and returns that byte count. */
 	uint32_t append(const uint8_t *data, uint32_t length);
 	void finish_input();
-	/* -1 malformed/unsupported, 0 need input, 1 frame, 2 end of stream. */
-	int decode(MediaAvFrame &frame, uint32_t flags = 0);
+	/* -1 malformed/unsupported, 0 need input, 1 frame, 2 end of stream.
+	 * raw_pts_jump includes skipped pictures drained by this call. */
+	int decode(MediaAvFrame &frame, uint32_t flags, bool &raw_pts_jump);
 	bool pop_audio(MediaAvAudio &audio);
 	/* True while decoded PCM is still queued for the guest ring. */
 	bool has_audio() const;

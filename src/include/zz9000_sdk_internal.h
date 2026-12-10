@@ -155,6 +155,21 @@ inline uint64_t monotonic_us()
 		std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
+// The subpicture clock follows decoded pictures, not the playback clock.
+class RawPictureClock {
+public:
+	// Advance from the previous picture's display duration; report a jump
+	// only when an actual stamp disagrees with that prediction.
+	bool advance(uint64_t stamp, uint32_t rate_num, uint32_t rate_den,
+	             uint32_t display_fields = 2);
+	uint64_t pts() const { return pts_; }
+
+private:
+	uint64_t pts_ = UINT64_MAX;
+	uint32_t rate_num_ = 0, rate_den_ = 1;
+	uint32_t display_fields_ = 2, remainder_ = 0;
+};
+
 // Mirrors the card's SDK_MEDIA_PACK_PAIR: two 16-bit geometry facts per
 // 64-bit status value. Signed coordinates travel as their two's-complement
 // pattern and are sign-extended by the reader (ZZ9K_MEDIA_PAIR_HI_S).

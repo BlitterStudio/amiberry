@@ -411,9 +411,9 @@ int sdk_subpic_blend_rows(const struct SDKSubpicBlend *b, uint32_t *first,
  * alpha is above 0. Each pair takes its chroma weight from the even pixel;
  * with `filter` that is the even pixel's filtered value, and the odd pixel
  * contributes luma only. Works at the coded size and at the half-size pack:
- * only target_w and target_h differ. Returns 1 when it wrote a pixel; with
- * `filter` set, a row in the range from sdk_subpic_blend_rows can still have
- * no pixel with a nonzero weight, and then nothing is written. */
+ * only target_w and target_h differ. Returns 1 if it wrote a pixel, or 0 if
+ * it did not. Even a row in the range from sdk_subpic_blend_rows can be fully
+ * transparent. */
 int sdk_subpic_blend_yuy2_row(const struct SDKSubpicBlend *b, uint32_t ty,
 	                      uint8_t *row);
 

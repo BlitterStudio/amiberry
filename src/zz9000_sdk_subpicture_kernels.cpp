@@ -9,6 +9,8 @@
  *
  * From BlitterStudio/zz9000-firmware v3.0.0-rc1 (be41f8ff515859d12693c902cd5c1d648565a7bf),
  * ZZ9000_proto.sdk/ZZ9000OS/src/sdk_media_subpicture.c.
+ * Unlike RC1, the nearest row mixers report pixel writes, not just a
+ * nonempty candidate span.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -1425,7 +1427,7 @@ int sdk_subpic_blend_yuy2_row(const struct SDKSubpicBlend *b, uint32_t ty,
 {
 	struct rowctx rc;
 	struct xmap m;
-	uint32_t t;
+	uint32_t t, wrote = 0U;
 
 	if (use_filter(b))
 		return filtered_yuy2_row(b, ty, row);
@@ -1448,11 +1450,14 @@ int sdk_subpic_blend_yuy2_row(const struct SDKSubpicBlend *b, uint32_t ty,
 			px[0] = mix(px[0], ce.y, ce.a);
 			px[1] = mix(px[1], ce.cb, ce.a);
 			px[3] = mix(px[3], ce.cr, ce.a);
+			wrote = 1U;
 		}
-		if (vo)
+		if (vo) {
 			px[2] = mix(px[2], co.y, co.a);
+			wrote = 1U;
+		}
 	}
-	return 1;
+	return wrote != 0U;
 }
 
 int sdk_subpic_blend_ycc_row(const struct SDKSubpicBlend *b, uint32_t ty,
@@ -1460,7 +1465,7 @@ int sdk_subpic_blend_ycc_row(const struct SDKSubpicBlend *b, uint32_t ty,
 {
 	struct rowctx rc;
 	struct xmap m;
-	uint32_t t;
+	uint32_t t, wrote = 0U;
 
 	if (use_filter(b))
 		return filtered_ycc_row(b, ty, y, cb, cr);
@@ -1475,8 +1480,9 @@ int sdk_subpic_blend_ycc_row(const struct SDKSubpicBlend *b, uint32_t ty,
 			y[t] = mix(y[t], c.y, c.a);
 			cb[t] = mix(cb[t], c.cb, c.a);
 			cr[t] = mix(cr[t], c.cr, c.a);
+			wrote = 1U;
 		}
 		xmap_next(&m);
 	}
-	return 1;
+	return wrote != 0U;
 }

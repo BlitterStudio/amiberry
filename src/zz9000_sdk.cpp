@@ -309,11 +309,10 @@ struct Engine::Media {
 	std::vector<uint8_t> last_picture;
 	uint64_t last_picture_pts = UINT64_MAX;
 	uint64_t raw_pts = UINT64_MAX;
-	uint32_t raw_rate_num = 0, raw_rate_den = 1, raw_remainder = 0;
-	uint32_t raw_display_fields = 2;
+	RawPictureClock plm_raw_clock;
+	bool raw_pts_jump_pending = false;
 	bool capture_nomem = false;
 
-	uint32_t track_raw_pts(uint64_t pts, uint32_t display_fields = 2);
 	media_output::Frame picture_planes(bool refresh);
 	void capture_picture();
 };
@@ -1177,36 +1176,6 @@ uint16_t Engine::media_output_config(const uint8_t *request,
 	return ok;
 }
 
-uint32_t Engine::Media::track_raw_pts(uint64_t pts, uint32_t display_fields)
-{
-	uint64_t predicted = UINT64_MAX;
-	uint64_t duration = 0;
-	uint32_t remainder = 0;
-	if (raw_pts != UINT64_MAX && raw_rate_num) {
-		const uint64_t ticks = 90000ull * raw_rate_den * raw_display_fields / 2 + raw_remainder;
-		duration = ticks / raw_rate_num;
-		remainder = static_cast<uint32_t>(ticks % raw_rate_num);
-		predicted = (raw_pts + duration) & SDK_SUBPIC_PTS_MASK;
-	}
-	raw_rate_num = frame_rate_num;
-	raw_rate_den = frame_rate_den;
-	raw_display_fields = display_fields;
-	if (pts == UINT64_MAX) {
-		if (predicted != UINT64_MAX) {
-			raw_pts = predicted;
-			raw_remainder = remainder;
-		}
-		return 0;
-	}
-	raw_pts = pts & SDK_SUBPIC_PTS_MASK;
-	raw_remainder = 0;
-	if (!subpicture || predicted == UINT64_MAX)
-		return 0;
-	const uint64_t delta = (raw_pts - predicted) & SDK_SUBPIC_PTS_MASK;
-	return std::min<uint64_t>(delta, SDK_SUBPIC_PTS_MASK + 1 - delta) > duration
-		? media_subpicture_pts_jump : 0;
-}
-
 uint16_t Engine::media_subpicture_command(const uint8_t *request, uint16_t request_length,
                                          uint8_t *reply, uint16_t *reply_length)
 {
@@ -1239,8 +1208,10 @@ uint16_t Engine::media_subpicture_command(const uint8_t *request, uint16_t reque
 			return no_memory;
 	}
 	const uint16_t status = layer->command(command, args, bytes, media_->width, media_->height);
-	if (!layer->configured())
+	if (!layer->configured()) {
 		layer.reset();
+		media_->raw_pts_jump_pending = false;
+	}
 	if (!layer || !layer->hold_last()) {
 		std::vector<uint8_t>().swap(media_->last_picture);
 		media_->capture_nomem = false;
@@ -1633,11 +1604,16 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 		uint32_t event_flags = 0;
 		if (media_->av) {
 			MediaAvFrame frame;
-			const int result = media_->av_decoder->decode(frame, flags);
+			bool raw_pts_jump;
+			const int result = media_->av_decoder->decode(frame, flags, raw_pts_jump);
 			if (result < 0) {
 				media_->state = 5;
 				return io_error;
 			}
+			// Hold a jump on a skipped picture until the guest has a
+			// picture to hold while it switches subpicture timelines.
+			if (media_->subpicture)
+				media_->raw_pts_jump_pending |= raw_pts_jump;
 			media_->header_ready = media_->av_decoder->header_ready();
 			if (result == 1) {
 				if (frame.width != media_->width || frame.height != media_->height) {
@@ -1652,7 +1628,11 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				media_->frame_rate_num = frame.frame_rate_num;
 				media_->frame_rate_den = frame.frame_rate_den;
 				media_->video_pts = frame.pts;
-				event_flags = media_->track_raw_pts(frame.raw_pts, frame.display_fields);
+				media_->raw_pts = frame.raw_pts;
+				if (media_->raw_pts_jump_pending) {
+					event_flags = media_subpicture_pts_jump;
+					media_->raw_pts_jump_pending = false;
+				}
 				// The WebM backend's raw PTS tracks every accepted
 				// frame, video included (sdk_video_webm.c:763).
 				if (media_->video_codec == 3 || media_->video_codec == 4)
@@ -1725,8 +1705,12 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 			}
 			media_->video_pts = static_cast<uint64_t>(
 				std::max(0.0, frame->time) * 90000.0 + 0.5);
-			event_flags = media_->track_raw_pts(frame->pts < 0 ? UINT64_MAX :
-				static_cast<uint64_t>(frame->pts * 90000.0 + 0.5));
+			const bool raw_pts_jump = media_->plm_raw_clock.advance(frame->pts < 0 ? UINT64_MAX :
+				static_cast<uint64_t>(frame->pts * 90000.0 + 0.5),
+				media_->frame_rate_num, media_->frame_rate_den);
+			media_->raw_pts = media_->plm_raw_clock.pts();
+			if (media_->subpicture && raw_pts_jump)
+				event_flags = media_subpicture_pts_jump;
 		} else {
 			media_->state = media_->eof && plm_has_ended(media_->decoder) ? 4 : 1;
 		}

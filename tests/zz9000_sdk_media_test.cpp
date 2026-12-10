@@ -1083,10 +1083,12 @@ struct SubpicturePlayback {
 		mailbox.call(0x0101, request, sizeof request);
 	}
 
-	void decode(bool jump = false)
+	void decode(uint32_t flags = 0, bool jump = false)
 	{
+		uint8_t request[48] = {};
+		put32(request, session); put32(request + 12, flags);
 		for (unsigned i = 0; i < 1000; ++i) {
-			const auto *reply = command(0x0b06, 0, 0xffff);
+			const auto *reply = mailbox.call(0x0b06, request, sizeof request, 0xffff);
 			assert(mailbox.last_status == 0 || mailbox.last_status == 2);
 			if (mailbox.last_status == 0 && get32(reply + 4) == 3) {
 				assert(bool(get32(reply + 44) & (1u << 18)) == jump);
@@ -1098,12 +1100,12 @@ struct SubpicturePlayback {
 		assert(false && "MPEG fixture did not yield a picture");
 	}
 
-	const uint8_t *draw(uint16_t opcode, bool shown, uint32_t slot = 0)
+	const uint8_t *draw(uint16_t opcode, bool selected, uint32_t slot = 0)
 	{
 		const auto *reply = command(opcode);
 		const uint32_t flags = get32(reply + 44);
 		assert(flags & (1u << 9)); // PRESENTED
-		assert(bool(flags & (1u << 17)) == shown);
+		assert(bool(flags & (1u << 17)) == selected);
 		if (!output) {
 			assert(mailbox.last_dirty);
 			return mailbox.board.data() + overlay_offset;
@@ -1144,6 +1146,47 @@ uint64_t fixture_video_pts(const std::vector<uint8_t> &input, size_t *pes_header
 	}
 	assert(false && "MPEG fixture has no video PTS");
 	return 0;
+}
+
+void check_transparent_dvd_subpicture(const std::vector<uint8_t> &input, uint32_t codec)
+{
+	const uint32_t start = static_cast<uint32_t>(fixture_video_pts(input));
+	const uint8_t spu[] = {
+		0x00, 0x1b, 0x00, 0x06,                  // size, control table offset
+		0x21, 0x21,                              // both fields: 8 pixels of value 1
+		0x00, 0x00, 0x00, 0x06, 0x01,            // start now, final control sequence
+		0x03, 0x00, 0x10,                        // CLUT entry 1; no SET_CONTR
+		0x05, 0x00, 0x80, 0x0f, 0x00, 0x80, 0x09, // x=8..15, y=8..9
+		0x06, 0x00, 0x04, 0x00, 0x05, 0xff,       // field offsets, CMD_END
+	};
+	for (bool shared : {false, true}) {
+		SubpicturePlayback p(shared, codec);
+		p.subpicture(1, {2, 0, 2}); // HOST | HOLD_LAST
+		p.feed(input);
+		auto *clut = p.mailbox.sdk.buffer_data(p.staging) + 16;
+		std::fill_n(clut, 64, 0);
+		put32(clut + 4, 0x00eb8080); // white, but the SPU's contrast defaults to zero
+		p.subpicture(2, {p.staging, 16, 0, start});
+		p.subpicture(3, {0x000c000f, 0x00080009, 0x00100000, 0, start, UINT32_MAX, UINT32_MAX});
+		p.unit(spu, sizeof spu, 1, start, 0, 0, 0, 0);
+		p.free_staging();
+
+		const auto expect = [&](uint16_t opcode, uint32_t slot) {
+			// Bit 17 counts selection, even though neither normal nor
+			// highlighted pixels are visible.
+			const auto *pixels = p.draw(opcode, true, slot);
+			for (uint32_t i = 0; i < p.picture_bytes; i += 4)
+				assert(get32(pixels + i) == (shared ? 0u : 0x10801080u));
+			const auto *status = p.command(0x0b0a, 7);
+			assert(get32(status + 12) == 9); // CONFIGURED | HELD_COPY
+			assert(get64(status + 16) == ((1ull << 32) | 1));
+			assert(get64(status + 24) == UINT64_MAX);
+		};
+		p.decode();
+		expect(p.present, 0);
+		expect(p.refresh, 1);
+		p.command(0x0b0d);
+	}
 }
 
 void check_pip_subpicture(const std::vector<uint8_t> &input, uint32_t codec, uint32_t cue_delay = 3600)
@@ -1215,7 +1258,7 @@ void check_pip_subpicture(const std::vector<uint8_t> &input, uint32_t codec, uin
 			p.decode();
 			assert(expect(p.present, Layer::none) == ((1ull << 32) | 1));
 		}
-		p.decode(true);
+		p.decode(0, true);
 		assert(expect(p.present, Layer::none) == ((1ull << 32) | 1));
 		p.decode();
 		assert(expect(p.present, Layer::normal) == ((1ull << 32) | 1));
@@ -1352,6 +1395,42 @@ void check_mpeg2_missing_pts(const std::vector<uint8_t> &input)
 	p.command(0x0b0d);
 }
 
+#ifdef AMIBERRY_WITH_FFMPEG
+void check_mpeg2_skip_pts(const std::vector<uint8_t> &input)
+{
+	const uint64_t anchor = fixture_video_pts(input);
+	unsigned timed_pes = 0;
+	for (size_t i = 0; i + 9 <= input.size(); ++i) {
+		if (get32(input.data() + i) == 0x000001e0 && (input[i + 7] & 0x80))
+			++timed_pes;
+	}
+	assert(timed_pes == 1 && "the next keyframe must not carry a PES PTS");
+
+	// I P P P I at 25 fps. The second I is four picture durations after
+	// the anchor, even when DECODE skips all three intervening pictures.
+	const uint64_t start = anchor + 4 * (90000 / 25);
+	SubpicturePlayback p(true, 2);
+	p.subpicture(1, {2, 0, 2}); // HOST | HOLD_LAST
+	p.feed(input);
+	uint8_t unit[1 + 1024] = {1};
+	put32(unit + 1 + 4, 0xffffffff); // white at the second keyframe
+	p.unit(unit, sizeof unit, 2, start, 0x00080008, 0x00010001, 0, 0);
+	put32(unit + 1 + 4, 0x7fffffff); // a different cue one tick later
+	p.unit(unit, sizeof unit, 2, start + 1, 0x00080008, 0x00010001, 0, 0);
+	p.free_staging();
+
+	p.decode();
+	assert(get16(p.draw(p.present, false, 0) + 8 * p.pitch + 16) == 0);
+	p.decode(2); // skip to keyframe
+	assert(get16(p.draw(p.present, true, 1) + 8 * p.pitch + 16) == 0xffff);
+	const auto *status = p.command(0x0b0a, 7);
+	assert(get32(status + 12) == 0x0b); // CONFIGURED | SHOWING | HELD_COPY
+	assert(get64(status + 16) == ((2ull << 32) | 1));
+	assert(get64(status + 24) == start);
+	p.command(0x0b0d);
+}
+#endif
+
 void check_subpictures(const char *path, uint32_t codec)
 {
 	{
@@ -1369,6 +1448,7 @@ void check_subpictures(const char *path, uint32_t codec)
 	const auto input = read_all(path);
 	check_pip_subpicture(input, codec);
 	check_shared_subpicture(input, codec);
+	check_transparent_dvd_subpicture(input, codec);
 	if (codec == 2) {
 		check_mpeg2_missing_pts(input);
 		auto repeated = input;
@@ -1417,6 +1497,12 @@ int main(int argc, char **argv)
 			return 0;
 #endif
 		check_subpictures(argv[2], codec);
+		return 0;
+	}
+	if (argc == 3 && std::strcmp(argv[1], "--subpicture-skip") == 0) {
+#ifdef AMIBERRY_WITH_FFMPEG
+		check_mpeg2_skip_pts(read_all(argv[2]));
+#endif
 		return 0;
 	}
 	if (argc == 3 && std::strcmp(argv[1], "--ts-backpressure") == 0) {

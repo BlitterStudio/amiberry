@@ -31,20 +31,24 @@ video_only="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.video_only.mpg"
 ts_big="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.big.ts"
 subpicture="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture.mpg"
 subpicture_vob="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture.vob"
-trap 'rm -f "$out" "$video" "$audio_only" "$vp8" "$vp9" "$mkv" "$ps" "$lpcm" "$audio_ac3" "$interlaced" "$large" "$large_odd_half" "$truncated" "$offset" "$mkv_pcm" "$mkv_mp3" "$mkv_pcm_big" "$switch_a" "$switch_b" "$switch" "$ac3_51" "$held" "$ts_mpeg1" "$ts_two_audio" "$mp2ps" "$ts_mpeg2" "$video_only" "$ts_big" "$subpicture" "$subpicture_vob"' EXIT
+subpicture_gop="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture_gop.vob"
+trap 'rm -f "$out" "$video" "$audio_only" "$vp8" "$vp9" "$mkv" "$ps" "$lpcm" "$audio_ac3" "$interlaced" "$large" "$large_odd_half" "$truncated" "$offset" "$mkv_pcm" "$mkv_mp3" "$mkv_pcm_big" "$switch_a" "$switch_b" "$switch" "$ac3_51" "$held" "$ts_mpeg1" "$ts_two_audio" "$mp2ps" "$ts_mpeg2" "$video_only" "$ts_big" "$subpicture" "$subpicture_vob" "$subpicture_gop"' EXIT
 . tests/lib/zz9000_sdk_build.sh
 zz9000_sdk_compile "$out" tests/zz9000_sdk_media_test.cpp
-# Black I-pictures make every blended byte predictable; a nonzero stream
+# Black pictures make every blended byte predictable; a nonzero stream
 # PTS makes raw-time cues distinguishable from the session's derived clock.
 make_subpicture_fixture() {
 	ffmpeg -nostdin -loglevel error -y -f lavfi -i 'color=c=black:s=64x48:r=25' \
-		-frames:v 5 -an -c:v "$1" -pix_fmt yuv420p -color_range tv -g 1 -bf 0 \
+		-frames:v 5 -an -c:v "$1" -pix_fmt yuv420p -color_range tv -g "${4:-1}" -bf 0 \
 		-output_ts_offset 5 -f "$2" "$3"
 }
 make_subpicture_fixture mpeg1video mpeg "$subpicture"
 "$out" --subpicture "$subpicture" 1
 make_subpicture_fixture mpeg2video vob "$subpicture_vob"
 "$out" --subpicture "$subpicture_vob" 2
+# Five pictures (I P P P I), small enough that only the first has a PES PTS.
+make_subpicture_fixture mpeg2video vob "$subpicture_gop" 4
+"$out" --subpicture-skip "$subpicture_gop"
 if [[ ${1:-} == --subpicture ]]; then
 	exit 0
 fi
