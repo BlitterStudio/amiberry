@@ -58,8 +58,8 @@ struct Mailbox {
 		  mb(zz9000_test_mailbox(sdk, board.data())), entries(be32(mb + 16))
 	{
 		ack_aperture();
-		sdk.set_voice_controls_provider([] {
-			zz9000_sdk::Engine::VoiceControls controls;
+		sdk.set_audio_controls_provider([] {
+			zz9000_sdk::Engine::AudioControls controls;
 			controls.device = output_device;
 			return controls;
 		});
@@ -240,7 +240,7 @@ void check_admission(Mailbox &mail, const Session &s, Buffer misaligned)
 	assert(be32(desc) == 0x0500 && be32(desc + 4) == 0x00020001);
 	assert(be32(desc + 20) == 28);
 	assert((be32(desc + 12) & (3u << 28)) == (3u << 28));
-	assert(!(be32(desc + 12) & (7u << 21))); // No control/fabric/rate lease.
+	assert(!(be32(desc + 12) & (1u << 21))); // No scene/meter control plane.
 
 	const auto request = s.open_request();
 	mail.call(open_voice, request, 47, bad_request);
@@ -333,7 +333,7 @@ void check_ring(Mailbox &mail)
 	const auto playing = s.until([](Progress p) { return p.playing >= 2 * period; });
 	assert(playing.playing % period == 0 && playing.horizon > playing.playing);
 	assert(playing.horizon - playing.playing <= s.lead);
-	mail.sdk.set_voice_paused(true);
+	mail.sdk.set_playback_paused(true);
 	mail.sdk.poll();
 	const auto frozen = s.progress();
 	int devices = 0;
@@ -346,7 +346,7 @@ void check_ring(Mailbox &mail)
 	SDL_Delay(mail.shared_flags() ? 75 : 2100); // Full heartbeat interval on Z3.
 	mail.sdk.poll();
 	assert(s.progress().state == live && s.progress().playing == frozen.playing);
-	mail.sdk.set_voice_paused(false);
+	mail.sdk.set_playback_paused(false);
 	s.until([&](Progress p) { return p.playing > frozen.playing; });
 	output_device = 0;
 	mail.sdk.poll();

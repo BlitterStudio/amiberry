@@ -715,7 +715,7 @@ bool sound_paused()
 void pause_sound()
 {
 #if defined(AHI) && !defined(LIBRETRO)
-	zz9000_set_voice_paused(true);
+	zz9000_set_sdk_audio_paused(true);
 #endif
 	if (sdp->paused)
 		return;
@@ -727,7 +727,7 @@ void pause_sound()
 void resume_sound()
 {
 #if defined(AHI) && !defined(LIBRETRO)
-	zz9000_set_voice_paused(false);
+	zz9000_set_sdk_audio_paused(false);
 #endif
 	if (!sdp->paused)
 		return;

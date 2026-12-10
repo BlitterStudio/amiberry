@@ -98,9 +98,8 @@ session while one is bound answers `BUSY`, exactly as the card's single
 output pump does.
 
 MHI's S16LE stream plays through the selected Amiberry playback device on a
-host output stream separate from the board's AHI path; the per-stream gain
-applies to that output. The SDK audio fabric is not emulated, so the
-installed guest drivers do not run AHI and MHI at the same time.
+host output stream separate from the board's AHI path. The per-stream gain
+applies to that output.
 Without a reduction request, `mpega.library` reads MP3 PCM in S16BE at the
 source rate and channel count.
 
@@ -139,11 +138,20 @@ feature flags are clear on libretro and builds without AHI. See
 [Hardware-mixing modes](zz9000-audio.md#hardware-mixing-modes) for the guest
 driver and output behavior.
 
-The fabric ring operations (`0x0512` to `0x0514`), output clock (`0x0517`),
-and audio control plane (`0x0509` to `0x050e`) return `UNSUPPORTED`. This
-includes the card's stereo separation (scene parameter 18 and
-`audio_separation` in `ZZ9000.CFG`). Amiberry's Stereo separation preference
-affects Paula, not ZZ9000AX playback.
+On Zorro III native AHI builds, `FABRIC_STATE_GET` (`0x0512`),
+`RING_ACQUIRE` (`0x0513`), and `RING_RELEASE` (`0x0514`) expose the two
+direct PCM slots. Each grant describes a 61,440-byte ring and two 64-byte
+control lines. Both slots accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or
+48 kHz source-rate stereo PCM. Source-rate leases accept either S16 byte
+order. A released, revoked, or reset lease cannot consume new data from
+the old generation. An `IDLE_PAUSED` lease keeps its grant without a
+heartbeat while the producer is paused. A codec-ring request returns
+`BAD_REQUEST` so WHDLoad.Audio retries with PCM.
+
+The audio output clock (`0x0517`) and scene and meter commands
+(`0x0509` to `0x050e`) return `UNSUPPORTED`. This includes the card's stereo
+separation. Amiberry's Stereo separation preference affects Paula, not
+ZZ9000AX playback.
 
 `DECODE_MP3` (`0x0500`) is the card's one-shot path (`handle_decode_mp3`,
 `mp3_decode_compute`), and only when mpg123 is compiled in. A payload

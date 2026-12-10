@@ -66,6 +66,7 @@ set(SOURCE_FILES
         src/zz9000_sdk_subpicture.cpp
         src/zz9000_sdk_subpicture_kernels.cpp
         src/zz9000_sdk_ts.cpp
+        src/zz9000_sdk_pcm.cpp
         src/zz9000_sdk_voice.cpp
         src/zz9000_sdk_voice_kernels.cpp
         src/fsdb.cpp
