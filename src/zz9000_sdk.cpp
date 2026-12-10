@@ -76,7 +76,7 @@ constexpr uint32_t audio_capabilities = 0;
 #endif
 #if defined(ZZ9000_SDK_AUDIO) || defined(AMIBERRY_WITH_FFMPEG)
 constexpr uint32_t audio_service_flags =
-	1u
+	1u | (1u << 27) // AUDIO_STREAM_REDUCE, available wherever a codec is built.
 #ifdef ZZ9000_SDK_AUDIO
 	| (1u << 16) | (1u << 18) | (1u << 19) | (1u << 20) | (1u << 24)
 #endif
@@ -151,6 +151,74 @@ bool copy_rect_fits(uint32_t x, uint32_t y, uint32_t rect_w, uint32_t rect_h,
 	return origin <= pitch && row <= pitch - origin;
 }
 
+// RC1 audio_reduce.c and audio_reduce_table.h: a 59-tap Q30 half-band
+// filter. Every second push produces a sample; divisor 4 cascades two
+// stages, each with its own rounding, saturation, and phase.
+struct AudioReduction {
+	struct Stage {
+		static constexpr uint32_t taps = 59;
+		std::array<std::array<int16_t, taps * 2>, 2> history{};
+		uint32_t pos = 0;
+		uint32_t phase = 0;
+
+		bool push(std::array<int16_t, 2> &samples, uint32_t channels)
+		{
+			for (uint32_t c = 0; c < channels; ++c)
+				history[c][pos] = history[c][pos + taps] = samples[c];
+			if (++pos == taps)
+				pos = 0;
+			phase ^= 1;
+			if (phase)
+				return false;
+
+			static constexpr int32_t side[] = {
+				340063466, -108859061, 60204437, -38001860, 24995891,
+				-16507693, 10721605, -6747790, 4061073, -2303664,
+				1208898, -570681, 230631, -71330, 10777,
+			};
+			for (uint32_t c = 0; c < channels; ++c) {
+				const auto *centre = &history[c][pos + taps / 2];
+				int64_t acc = int64_t{536872426} * centre[0];
+				for (int i = 0; i < 15; ++i) {
+					const int offset = 2 * i + 1;
+					acc += static_cast<int64_t>(side[i]) * (centre[-offset] + centre[offset]);
+				}
+				samples[c] = static_cast<int16_t>(
+					std::clamp<int64_t>((acc + (int64_t{1} << 29)) >> 30, -32768, 32767));
+			}
+			return true;
+		}
+	};
+
+	const uint32_t requested_hz;
+	const uint32_t requested_channels;
+	uint32_t divisor = 1;
+	std::array<Stage, 2> stages{};
+
+	AudioReduction(uint32_t hz, uint32_t channels)
+		: requested_hz(hz), requested_channels(channels) {}
+
+	void set_rate(uint32_t hz)
+	{
+		divisor = !requested_hz || hz <= requested_hz ? 1 :
+			hz <= uint64_t{requested_hz} * 2 ? 2 : 4;
+		stages = {};
+	}
+
+	uint32_t source_room(uint32_t frames) const
+	{
+		// The phase counts input frames already held for the next output.
+		const uint32_t phase = stages[0].phase + 2 * stages[1].phase;
+		return frames * divisor + (divisor - 1 - phase);
+	}
+
+	bool push(std::array<int16_t, 2> &samples, uint32_t channels)
+	{
+		return divisor == 1 || (stages[0].push(samples, channels) &&
+			(divisor == 2 || stages[1].push(samples, channels)));
+	}
+};
+
 } // namespace
 
 struct Engine::Audio {
@@ -179,6 +247,11 @@ struct Engine::Audio {
 	uint32_t channels = 0;
 	uint32_t sample_format = pcm_s16le;
 	uint32_t samples_per_frame = 1152;
+	uint32_t mp3_pcm_frames = 0;
+	uint32_t source_rate = 0;
+	uint32_t source_channels = 0;
+	uint32_t low_water_bytes = 0;
+	uint32_t high_water_bytes = 0;
 	uint32_t stream_gain = 128;
 	bool playing = false;
 	bool eof = false;
@@ -191,10 +264,107 @@ struct Engine::Audio {
 	std::chrono::steady_clock::time_point next_pump{};
 	float gain = -1.0f;
 	std::unique_ptr<AudioCodecDecoder> codec_decoder;
+	std::unique_ptr<AudioReduction> reduction;
 #ifdef ZZ9000_SDK_AUDIO
 	mpg123_handle *decoder = nullptr;
 	SDL_AudioStream *output = nullptr;
+	bool output_finalized = false;
 #endif
+
+	uint32_t frame_bytes() const
+	{
+		return channels * (sample_format == pcm_s32be ? 4 : 2);
+	}
+
+	uint32_t source_frame_bytes() const
+	{
+		return source_channels * (sample_format == pcm_s32be ? 4 : 2);
+	}
+
+	void set_format(uint32_t rate, uint32_t count)
+	{
+		if (rate == source_rate && count == source_channels)
+			return;
+		source_rate = sample_rate = rate;
+		source_channels = channels = count;
+		if (reduction) {
+			reduction->set_rate(rate);
+			const uint32_t divisor = reduction->divisor;
+			sample_rate = (rate + divisor / 2) / divisor;
+			if (reduction->requested_channels)
+				channels = reduction->requested_channels;
+		}
+	}
+
+	bool reducing() const
+	{
+		return reduction && (reduction->divisor > 1 || channels != source_channels);
+	}
+
+	uint32_t pcm_room(uint32_t previous_written) const
+	{
+		const uint32_t free = pcm_capacity - (pcm_written - pcm_read);
+		if (!high_water_bytes)
+			return free;
+		// A nonzero budget smaller than a frame must still let it through.
+		const uint32_t budget = std::max(high_water_bytes, frame_bytes());
+		return std::min(free, budget - (pcm_written - previous_written));
+	}
+
+	uint32_t source_room(uint32_t room) const
+	{
+		if (!channels)
+			return 0;
+		const uint32_t frames = room / frame_bytes();
+		return source_frame_bytes() * (reducing() ? reduction->source_room(frames) : frames);
+	}
+
+	void write_pcm(const uint8_t *input, uint32_t bytes)
+	{
+		const uint32_t pos = pcm_written % pcm_capacity;
+		const uint32_t first = std::min(bytes, pcm_capacity - pos);
+		std::memcpy(pcm_ring + pos, input, first);
+		if (bytes > first)
+			std::memcpy(pcm_ring, input + first, bytes - first);
+		pcm_written += bytes;
+		bytes_produced += bytes;
+	}
+
+	void write_reduced_pcm(const uint8_t *input, uint32_t bytes, bool input_be)
+	{
+		uint32_t pos = pcm_written % pcm_capacity;
+		uint32_t written = 0;
+		const bool output_be = sample_format == pcm_s16be;
+		const uint32_t input_frame = source_channels * 2;
+		const bool mix = source_channels == 2 && channels == 1;
+		const uint32_t filter_channels = mix ? 1 : source_channels;
+		const auto read_sample = [input_be](const uint8_t *p) {
+			const uint32_t sample = input_be ? be16(p) :
+				static_cast<uint32_t>(p[0] | (p[1] << 8));
+			return static_cast<int16_t>(sample);
+		};
+		for (const auto *end = input + bytes; input != end; input += input_frame) {
+			std::array<int16_t, 2> samples{read_sample(input), 0};
+			if (source_channels == 2) {
+				samples[1] = read_sample(input + 2);
+				if (mix)
+					samples[0] = (samples[0] + samples[1] + 1) >> 1;
+			}
+			if (!reduction->push(samples, filter_channels))
+				continue;
+			for (uint32_t c = 0; c < channels; ++c) {
+				const auto sample = static_cast<uint16_t>(samples[filter_channels == 1 ? 0 : c]);
+				pcm_ring[pos + !output_be] = sample >> 8;
+				pcm_ring[pos + output_be] = sample;
+				pos += 2;
+				if (pos == pcm_capacity)
+					pos = 0;
+			}
+			written += channels * 2;
+		}
+		pcm_written += written;
+		bytes_produced += written;
+	}
 };
 
 struct Engine::Image {
@@ -621,6 +791,7 @@ void Engine::decode_audio(Audio &audio, const uint8_t *input, uint32_t length)
 {
 	if (audio.faulted)
 		return;
+	const uint32_t previous_written = audio.pcm_written;
 	if (audio.codec_decoder) {
 		if (input && length)
 			audio.codec_decoder->append(input, length);
@@ -635,28 +806,20 @@ void Engine::decode_audio(Audio &audio, const uint8_t *input, uint32_t length)
 				audio.fault_status = status;
 				return;
 			}
-			if (audio.codec_decoder->sample_rate()) {
-				audio.sample_rate = audio.codec_decoder->sample_rate();
-				audio.channels = audio.codec_decoder->channels();
-			}
-			const uint32_t used = audio.pcm_written - audio.pcm_read;
-			const uint32_t free = audio.pcm_capacity - used;
-			const uint32_t bytes = static_cast<uint32_t>(
-				std::min<size_t>(audio.codec_decoder->pcm_size(), free));
+			if (audio.codec_decoder->sample_rate())
+				audio.set_format(audio.codec_decoder->sample_rate(),
+					audio.codec_decoder->channels());
+			const uint32_t bytes = static_cast<uint32_t>(std::min<size_t>(
+				audio.codec_decoder->pcm_size(), audio.source_room(audio.pcm_room(previous_written))));
 			if (!bytes)
 				break;
-			const uint32_t pos = audio.pcm_written % audio.pcm_capacity;
-			const uint32_t first = std::min<uint32_t>(bytes, audio.pcm_capacity - pos);
 			const auto *decoded = audio.codec_decoder->pcm_data();
-			std::memcpy(audio.pcm_ring + pos, decoded, first);
-			if (bytes > first)
-				std::memcpy(audio.pcm_ring, decoded + first, bytes - first);
+			if (audio.reducing())
+				audio.write_reduced_pcm(decoded, bytes, audio.sample_format == pcm_s16be);
+			else
+				audio.write_pcm(decoded, bytes);
 			audio.codec_decoder->consume_pcm(bytes);
-			audio.pcm_written += bytes;
-			audio.bytes_produced += bytes;
-			const uint32_t frame_bytes = audio.channels *
-				(audio.sample_format == pcm_s32be ? 4 : 2);
-			audio.frames_decoded = frame_bytes ? audio.bytes_produced / frame_bytes : 0;
+			audio.frames_decoded += bytes / audio.source_frame_bytes();
 		}
 		audio.decoder_pending = audio.codec_decoder->has_pending();
 		audio.bytes_consumed = audio.bytes_fed -
@@ -674,14 +837,21 @@ void Engine::decode_audio(Audio &audio, const uint8_t *input, uint32_t length)
 		(void)mpg123_feed(audio.decoder, input, length);
 	uint8_t decoded[16384];
 	for (;;) {
-		const uint32_t used = audio.pcm_written - audio.pcm_read;
-		const uint32_t free = audio.pcm_capacity - used;
-		if (free < 8192) {
+		const uint32_t room = audio.pcm_room(previous_written);
+		if (!audio.reduction && !audio.high_water_bytes && room < 8192) {
+			audio.decoder_pending = true;
+			break;
+		}
+		// Until NEW_FORMAT, allow at least one frame to discover the source
+		// geometry; no PCM has reached the ring at this point.
+		const uint32_t raw_room = audio.source_channels ? audio.source_room(room) :
+			std::max(room & ~3u, 4u);
+		if (!raw_room) {
 			audio.decoder_pending = true;
 			break;
 		}
 		size_t done = 0;
-		const size_t output_size = std::min<size_t>(free & ~3u, sizeof decoded);
+		const size_t output_size = std::min<size_t>(raw_room, sizeof decoded);
 		const int rc = mpg123_decode(audio.decoder, nullptr, 0,
 			decoded, output_size, &done);
 		if (rc == MPG123_NEW_FORMAT) {
@@ -691,15 +861,14 @@ void Engine::decode_audio(Audio &audio, const uint8_t *input, uint32_t length)
 			if (mpg123_getformat(audio.decoder, &rate, &channels, &encoding) != MPG123_OK ||
 			    rate <= 0 || (channels != 1 && channels != 2) ||
 			    encoding != MPG123_ENC_SIGNED_16 ||
-			    (audio.sample_rate &&
-			     (audio.sample_rate != static_cast<uint32_t>(rate) ||
-			      audio.channels != static_cast<uint32_t>(channels)))) {
+			    (audio.source_rate &&
+			     (audio.source_rate != static_cast<uint32_t>(rate) ||
+			      audio.source_channels != static_cast<uint32_t>(channels)))) {
 				audio.faulted = true;
 				break;
 			}
-			audio.sample_rate = static_cast<uint32_t>(rate);
-			audio.channels = static_cast<uint32_t>(channels);
-			if (audio.sample_format == pcm_s16be) {
+			audio.set_format(static_cast<uint32_t>(rate), static_cast<uint32_t>(channels));
+			if (audio.sample_format == pcm_s16be || audio.reduction) {
 				mpg123_frameinfo2 info{};
 				if (mpg123_info2(audio.decoder, &info) != MPG123_OK) {
 					audio.faulted = true;
@@ -710,22 +879,22 @@ void Engine::decode_audio(Audio &audio, const uint8_t *input, uint32_t length)
 			}
 		}
 		if (done) {
-			if (!audio.channels) {
+			if (!audio.source_channels) {
 				audio.faulted = true;
 				break;
 			}
-			if (audio.sample_format == pcm_s16be)
-				for (size_t i = 0; i + 1 < done; i += 2)
-					std::swap(decoded[i], decoded[i + 1]);
-			const uint32_t pos = audio.pcm_written % audio.pcm_capacity;
-			const uint32_t first = std::min<uint32_t>(done, audio.pcm_capacity - pos);
-			std::memcpy(audio.pcm_ring + pos, decoded, first);
-			if (done > first)
-				std::memcpy(audio.pcm_ring, decoded + first, done - first);
-			audio.pcm_written += static_cast<uint32_t>(done);
-			audio.bytes_produced += static_cast<uint32_t>(done);
-			audio.frames_decoded = audio.bytes_produced /
-				(audio.channels * 2 * audio.samples_per_frame);
+			const auto bytes = static_cast<uint32_t>(done);
+			constexpr bool host_big_endian = SDL_BYTEORDER == SDL_BIG_ENDIAN;
+			if (audio.reducing())
+				audio.write_reduced_pcm(decoded, bytes, host_big_endian);
+			else {
+				if ((audio.sample_format == pcm_s16be) != host_big_endian)
+					for (uint32_t i = 0; i < bytes; i += 2)
+						std::swap(decoded[i], decoded[i + 1]);
+				audio.write_pcm(decoded, bytes);
+			}
+			audio.mp3_pcm_frames += bytes / (audio.source_channels * 2);
+			audio.frames_decoded = audio.mp3_pcm_frames / audio.samples_per_frame;
 		}
 		if (rc == MPG123_NEW_FORMAT)
 			continue;
@@ -802,14 +971,27 @@ void Engine::pump_audio(Audio &audio)
 		if (gain != audio.gain && SDL_SetAudioStreamGain(audio.output, gain))
 			audio.gain = gain;
 	}
-	if (audio.decoder_pending &&
-	    audio.pcm_capacity - (audio.pcm_written - audio.pcm_read) >= 8192)
-		decode_audio(audio, nullptr, 0);
 	if (!audio.playing || !audio.output)
 		return;
+	const uint32_t used = audio.pcm_written - audio.pcm_read;
+	// A zero mark on a reduced or budgeted stream refills at empty.
+	// Keep the legacy free-space trigger for streams without either.
+	const bool custom_refill = audio.reduction || audio.high_water_bytes || audio.low_water_bytes;
+	const uint32_t refill_threshold = custom_refill ? audio.low_water_bytes : audio.pcm_capacity - 8192;
+	if (audio.decoder_pending && used <= refill_threshold)
+		decode_audio(audio, nullptr, 0);
 	const int queued = SDL_GetAudioStreamQueued(audio.output);
 	if (queued < 0) {
 		audio.faulted = true;
+		return;
+	}
+	if (custom_refill && queued && !audio.output_finalized && audio.eof &&
+	    !audio.decoder_pending && audio.pcm_written == audio.pcm_read &&
+	    audio.bytes_consumed == audio.bytes_fed) {
+		// SDL keeps a resampling tail queued until the source signals EOF.
+		audio.output_finalized = SDL_FlushAudioStream(audio.output);
+		if (!audio.output_finalized)
+			audio.faulted = true;
 		return;
 	}
 	const int rate = audio.sample_rate ? static_cast<int>(audio.sample_rate) : 48000;
@@ -820,6 +1002,8 @@ void Engine::pump_audio(Audio &audio)
 	uint32_t available = audio.pcm_written - audio.pcm_read;
 	available = std::min<uint32_t>(available, 16384);
 	available = std::min<uint32_t>(available, static_cast<uint32_t>(max_queued - queued));
+	const uint32_t frame = audio.frame_bytes();
+	available -= available % frame;
 	if (!available)
 		return;
 	const uint32_t pos = audio.pcm_read % audio.pcm_capacity;
@@ -829,6 +1013,7 @@ void Engine::pump_audio(Audio &audio)
 		return;
 	}
 	audio.pcm_read += first;
+	audio.output_finalized = false;
 	if (available > first) {
 		if (!SDL_PutAudioStreamData(audio.output, audio.pcm_ring, available - first))
 			audio.faulted = true;
@@ -2709,7 +2894,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		    pcm_capacity > pcm->length || (pcm_capacity & 3) ||
 		    be32(request + 28) >= pcm_capacity || be32(request + 32) >= pcm_capacity)
 			return bad_request;
-		if (be32(request + 16) || be32(request + 20) || be32(request + 36) ||
+		const uint32_t output_hz = be32(request + 16);
+		const uint32_t output_channels = be32(request + 20);
+		if (output_channels > 2 || be32(request + 36) ||
 		    (be32(request + 24) != pcm_s16le &&
 		     be32(request + 24) != pcm_s16be))
 			return unsupported;
@@ -2734,7 +2921,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		bool configured = mpg123_format_none(decoder) == MPG123_OK &&
 			mpg123_param(decoder, MPG123_RESYNC_LIMIT, -1, 0.0) == MPG123_OK &&
 			mpg123_param(decoder, MPG123_ADD_FLAGS, MPG123_QUIET, 0.0) == MPG123_OK;
-		if (sample_format == pcm_s16le) {
+		// Keep the legacy MHI format with neither reduction field set.
+		// RC1 requests must operate on the source rate and channel count.
+		if (sample_format == pcm_s16le && !output_hz && !output_channels) {
 			configured = configured &&
 				mpg123_param(decoder, MPG123_FORCE_RATE, 48000, 0.0) == MPG123_OK &&
 				mpg123_format(decoder, 48000, MPG123_STEREO,
@@ -2759,6 +2948,10 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		(*slot)->mp3_capacity = mp3_capacity;
 		(*slot)->pcm_capacity = pcm_capacity;
 		(*slot)->sample_format = sample_format;
+		(*slot)->low_water_bytes = be32(request + 28);
+		(*slot)->high_water_bytes = be32(request + 32);
+		if (output_hz || output_channels)
+			(*slot)->reduction = std::make_unique<AudioReduction>(output_hz, output_channels);
 		(*slot)->pcm_ring = pcm->card_only ? pcm->card_only->data() :
 			memory_at(pcm->board_offset);
 		(*slot)->pcm_ring_owned = pcm->card_only;
@@ -2788,7 +2981,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		const uint32_t input_capacity = be32(request + 8);
 		const uint32_t pcm_capacity = be32(request + 16);
 		const uint32_t format = be32(request + 28);
-		if (be32(request + 20) || be32(request + 24) || be32(request + 40))
+		const uint32_t output_hz = be32(request + 20);
+		const uint32_t output_channels = be32(request + 24);
+		if (be32(request + 40))
 			return unsupported;
 		if ((codec == 2 && format != pcm_s16le && format != pcm_s16be &&
 		     format != pcm_s32be) ||
@@ -2797,6 +2992,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				return unsupported;
 			return bad_request;
 		}
+		if ((output_hz || output_channels) &&
+		    (format == pcm_s32be || output_channels > 2))
+			return unsupported;
 		if (!input_capacity || input_capacity > input->length || pcm_capacity < 8192 ||
 		    pcm_capacity > pcm->length || (pcm_capacity & 1) ||
 		    be32(request + 32) >= pcm_capacity || be32(request + 36) >= pcm_capacity)
@@ -2816,6 +3014,10 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		(*slot)->mp3_capacity = input_capacity;
 		(*slot)->pcm_capacity = pcm_capacity;
 		(*slot)->sample_format = format;
+		(*slot)->low_water_bytes = be32(request + 32);
+		(*slot)->high_water_bytes = be32(request + 36);
+		if (output_hz || output_channels)
+			(*slot)->reduction = std::make_unique<AudioReduction>(output_hz, output_channels);
 		(*slot)->pcm_ring = pcm->card_only ? pcm->card_only->data() :
 			memory_at(pcm->board_offset);
 		(*slot)->pcm_ring_owned = pcm->card_only;
@@ -2876,12 +3078,14 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				audio->drain = true;
 				// The card holds no decoded PCM back; let the decoder
 				// publish what it kept for end-of-stream trimming.
-				if (audio->codec_decoder) {
+				if (audio->codec_decoder)
 					audio->codec_decoder->set_draining(true);
+				if (audio->codec_decoder || audio->decoder_pending)
 					decode_audio(*audio, nullptr, 0);
-				}
+			} else if (!length && !flags && audio->decoder_pending) {
+				decode_audio(*audio, nullptr, 0);
 			}
-			if (audio->codec_decoder && audio->faulted)
+			if (audio->faulted)
 				return audio->fault_status;
 		} else if (opcode == 0x0505) {
 			const uint32_t count = be32(request + 4);
@@ -2891,8 +3095,12 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				return audio->fault_status;
 			if (audio->playing)
 				return bad_request;
+			if (count && count % audio->frame_bytes())
+				return bad_request;
 			audio->pcm_read += count;
 			decode_audio(*audio, nullptr, 0);
+			if (audio->faulted)
+				return audio->fault_status;
 		} else {
 			if (be32(request + 4))
 				return bad_request;

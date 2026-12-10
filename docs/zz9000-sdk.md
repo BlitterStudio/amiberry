@@ -105,6 +105,34 @@ The SDK returns MP3 PCM at the source rate and channel count for S16BE
 reads. `mpega.library` 2.127 performs any requested downmix or rate
 reduction on the 68k because the card does not advertise stream reduction.
 
+**Stream rate and channel reduction**
+
+The audio service reports `ZZ9K_SERVICE_FLAG_AUDIO_STREAM_REDUCE` (bit 27)
+on Zorro II and Zorro III when the build can decode MP3, FLAC or Vorbis
+streams. Check the codec's own service flag as well. Both `Begin` (MP3)
+and `BeginEx` accept the reduction fields for S16LE and S16BE. Requests for
+more than two channels or for reduction with an S32 format return
+`UNSUPPORTED`. The one-shot `DECODE_MP3` call does not support reduction.
+
+With either field set, reduction starts from the source PCM. A zero
+`output_channels` keeps the source layout; 1 averages stereo as
+`(L + R + 1) >> 1` and 2 duplicates mono. A zero `output_hz` keeps the
+source rate. Otherwise the decoder uses the first divisor of 1, 2 or 4
+that fits under the requested maximum, or 4 if none fits. The reply
+reports the resulting rate rounded to the nearest hertz, and the ring
+keeps the requested byte order. Setting both fields to zero keeps the
+existing stream behavior, including the 48 kHz stereo S16LE MP3 path
+used by MHI.
+
+The card's 59-tap filter runs once for divisor 2 and twice for divisor 4.
+History and phase carry across feeds and reads. EOF leaves the filter
+tail unpublished. The reported rate and channel count remain zero until
+the decoder reads the stream header. Cursors and water marks count
+reduced PCM bytes, and read acknowledgements must cover whole output frames.
+`high_water_bytes` limits PCM publication per call; a mark smaller than one
+frame still allows one frame. A bound stream refills automatically at or
+below `low_water_bytes`; a zero mark refills when the ring is empty.
+
 The audio service lists 23 opcodes, `0x0500` to `0x0516`. The audio control
 plane (`0x0509` to `0x050e`), the fabric ring operations (`0x0512` to
 `0x0514`, with the `IDLE_PAUSED` acquire flag firmware PR 311 added) and the
@@ -400,8 +428,9 @@ command-line tool. `tests/test_zz9000_sdk_media_output.sh` and
 `tests/test_zz9000_sdk_ts.sh` build the shared-buffer converter and the
 Transport Stream front end alone. They cover mailbox completion, allocation, reset and
 preload buffers; MP3, FLAC and Vorbis PCM against FFmpeg-decoded references
-and chunked feeding; one-shot MP3 decode (result fields, S16BE against
-S16LE, rate and channel mismatch, a short destination); JPEG, PNG and WebP
+and chunked feeding; exact RC1 rate and channel reduction in both byte
+orders, partial reads, and water marks; one-shot MP3 decode (result fields,
+S16BE against S16LE, rate and channel mismatch, a short destination); JPEG, PNG and WebP
 pixels, limits and animation stepping; the one-shot PNG decode (exact pixels
 and alpha in every format, palette, 16-bit and grayscale pictures, every
 refusal, the framebuffer redraw); surface copy (including overlap,
