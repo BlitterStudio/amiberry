@@ -47,6 +47,9 @@ static constexpr uae_u32 ZZ9000_SURFACE_HEAP_SIZE = 0x02b00000;
 static constexpr uae_u32 ZZ9000_SURFACE_HEAP_END =
 	ZZ9000_SURFACE_HEAP + ZZ9000_SURFACE_HEAP_SIZE;
 static constexpr int ZZ9000_MAX_SURFACES = 1024;
+static constexpr uae_u16 ZZ_GAMMA_IDENTITY = 100;
+static constexpr uae_u16 ZZ_CONFIG_GAMMA = 35;
+static constexpr uae_u16 ZZ_CONFIG_GAMMA_BOOT = 40;
 
 enum zz9000_color_mode {
 	ZZ_COLOR_CLUT,
@@ -98,6 +101,7 @@ enum zz9000_register {
 	ZZ_REG_ACC_OP = 0x5c,
 	ZZ_REG_SPLIT_POS = 0x5e,
 	ZZ_REG_SET_FEATURE = 0x60,
+	ZZ_REG_GAMMA = 0x64,
 	ZZ_REG_SCANOUT_FORMAT = 0x66,
 	ZZ_REG_ETH_TX = 0x80,
 	ZZ_REG_ETH_RX = 0x82,
@@ -231,6 +235,8 @@ struct zz9000_state {
 	bool overlay_feature;
 	bool secondary_palette_feature;
 	uae_u16 config_key;
+	uae_u16 gamma = ZZ_GAMMA_IDENTITY;
+	std::array<uae_u8, 256> gamma_lut;
 	uae_u16 config_file_status = 0xffff; // ZZ_CONFIG_FILE_IDLE
 	bool vblank_read;
 
@@ -2043,6 +2049,22 @@ static void zz_sdk_update_framebuffer(zz9000_state *data)
 		overlay_geometry);
 }
 
+static void zz_set_gamma(zz9000_state *data, uae_u16 value)
+{
+	if (value == 0)
+		value = ZZ_GAMMA_IDENTITY;
+	if (value < 20 || value > 500 || value == data->gamma)
+		return;
+
+	if (value != ZZ_GAMMA_IDENTITY) {
+		const double exponent = 100.0 / value;
+		for (unsigned i = 0; i < data->gamma_lut.size(); ++i)
+			data->gamma_lut[i] = static_cast<uae_u8>(std::lround(255.0 * std::pow(i / 255.0, exponent)));
+	}
+	data->gamma = value;
+	data->modified = true;
+}
+
 static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 {
 	if (data->sdk && ((offset >= 0x100 && offset <= 0x10c) ||
@@ -2209,6 +2231,9 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			else if (data->user[0] == 4)
 				data->display_blank = value != 0;
 			data->modified = true;
+			break;
+		case ZZ_REG_GAMMA:
+			zz_set_gamma(data, value);
 			break;
 		case ZZ_REG_SCANOUT_FORMAT:
 			// 0 restores the mode's own format. 1 shows a 565 RTG screen as
@@ -2393,8 +2418,17 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_VBLANK:
 			data->vblank_read = !data->vblank_read;
 			return data->vblank_read ? 1 : 0;
+		case ZZ_REG_GAMMA:
+			return 0; // Write-only; read the applied value through config key 35.
 		case ZZ_REG_CONFIG_KEY:
+			if (data->config_key == ZZ_CONFIG_GAMMA)
+				return data->gamma;
+			if (data->config_key == ZZ_CONFIG_GAMMA_BOOT)
+				return ZZ_GAMMA_IDENTITY;
+			[[fallthrough]];
 		case ZZ_REG_CONFIG_PRESENT:
+			if (data->config_key == ZZ_CONFIG_GAMMA || data->config_key == ZZ_CONFIG_GAMMA_BOOT)
+				return 1;
 			// Bit 0 of key 39 is RGB 4-4-4-4. Key 41 reports masked
 			// planar blits (ABI 1); only Zorro III maps the DMA mailbox.
 			return (data->config_key == 5 && data->int2) ||
@@ -2662,6 +2696,12 @@ static void zz_composite_sprite_row(zz9000_state *data, uae_u8 *row, int screen_
 	}
 }
 
+static uae_u32 zz_gamma_pixel(const std::array<uae_u8, 256> &lut, uae_u32 pixel)
+{
+	return (pixel & 0xff000000) | (static_cast<uae_u32>(lut[(pixel >> 16) & 0xff]) << 16) |
+		(static_cast<uae_u32>(lut[(pixel >> 8) & 0xff]) << 8) | lut[pixel & 0xff];
+}
+
 static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 {
 	auto *data = static_cast<zz9000_state *>(userdata);
@@ -2681,13 +2721,16 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 	mode->mode = rgb_format;
 	mode->hlinedbl = 1;
 	mode->vlinedbl = 1;
+	const bool gamma_enabled = data->gamma != ZZ_GAMMA_IDENTITY;
 #ifdef AMIBERRY
 	const bool host_only_cursor = picasso_uses_host_cursor(data->monitor_id);
 	if (host_only_cursor && data->sprite_visible) {
 		uae_u32 cursor[32 * 48];
 		for (int y = 0; y < data->sprite_height; ++y) {
-			for (int x = 0; x < data->sprite_width; ++x)
-				cursor[y * 32 + x] = zz_sprite_pixel(data, y * 32 + x);
+			for (int x = 0; x < data->sprite_width; ++x) {
+				const auto pixel = zz_sprite_pixel(data, y * 32 + x);
+				cursor[y * 32 + x] = gamma_enabled ? zz_gamma_pixel(data->gamma_lut, pixel) : pixel;
+			}
 		}
 		picasso_update_external_host_cursor(data->monitor_id, cursor, 32,
 			data->sprite_width, data->sprite_height,
@@ -2707,6 +2750,12 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 	uae_u8 *surface = gfx_lock_picasso(data->monitor_id, false);
 	if (!surface)
 		return false;
+	// Hardware RTG uses a 32-bit host surface. Apply gamma after conversion,
+	// respecting the same surface bounds as fb_copyrow during a mode switch.
+	const auto &vidinfo = picasso_vidinfo[data->monitor_id];
+	const int gamma_width = gamma_enabled ? std::min(data->width, vidinfo.maxwidth) : 0;
+	const int gamma_height = gamma_width > 0 ?
+		std::min<int>({data->height, state.Height, vidinfo.maxheight}) : 0;
 	const size_t line_size = static_cast<size_t>(data->width) * output_bpp;
 	const uae_u32 source_size = static_cast<uae_u32>(data->width) * bpp;
 	if (data->line_buffer.size() != line_size)
@@ -2744,6 +2793,11 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 #endif
 		}
 		fb_copyrow(data->monitor_id, line, surface, 0, 0, data->width, output_bpp, y);
+		if (y < gamma_height) {
+			auto *pixels = reinterpret_cast<uae_u32 *>(surface + y * vidinfo.rowbytes);
+			for (int x = 0; x < gamma_width; ++x)
+				pixels[x] = zz_gamma_pixel(data->gamma_lut, pixels[x]);
+		}
 	}
 	if (secondary_palette_active)
 		zz_activate_palette(data, data->primary_palette);
@@ -2843,6 +2897,7 @@ static void zz9000_reset(void *userdata)
 				data->primary_palette[i].Green, data->primary_palette[i].Blue);
 	}
 	data->config_file_status = 0xffff;
+	data->gamma = ZZ_GAMMA_IDENTITY;
 #ifdef AMIBERRY
 	picasso_clear_external_host_cursor(data->monitor_id);
 #endif
