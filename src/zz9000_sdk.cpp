@@ -11,6 +11,7 @@
 #include "zz9000_sdk_audio_codec.h"
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_console.h"
+#include "zz9000_sdk_decompress.h"
 #include "zz9000_sdk_webp.h"
 #include "zz9000_sdk_media_output.h"
 #include "zz9000_sdk_ts.h"
@@ -100,6 +101,11 @@ constexpr bool voice_supported = voice_service_flags != 0;
 constexpr uint32_t supported_audio_services = audio_service_flags | voice_service_flags;
 constexpr uint32_t pcm_fabric_capability = 1u << 27;
 constexpr uint32_t pcm_fabric_service_flags = (1u << 22) | (1u << 23);
+constexpr uint16_t decompression_service = 0x0600;
+constexpr uint16_t decompression_ops = 6;
+constexpr uint32_t decompression_capability = 1u << 16;
+// Firmware; raw DEFLATE, zlib, gzip; CRC, test, stream, and feed for all three.
+constexpr uint32_t decompression_flags = 1u | (0x7u << 16) | (0x7fu << 21);
 // CARD_POOL_LIMIT_MEDIA_INPUT in the firmware's card_pool.h.
 constexpr uint32_t media_input_limit = 64 * 1024 * 1024;
 // The Transport Stream front end holds at most this much converted input
@@ -537,7 +543,7 @@ uint32_t Engine::supported_audio_capabilities() const
 
 uint32_t Engine::supported_capabilities() const
 {
-	return base_capabilities | supported_audio_capabilities() |
+	return base_capabilities | supported_audio_capabilities() | decompression_capability |
 		(board_size_ == 0x08000000 ? video_capabilities | (1u << 30) :
 		 (aperture_acked_ ? (1u << 20) | (1u << 24) : 0));
 }
@@ -551,6 +557,7 @@ void Engine::reset()
 		pcm_fabric_->reset();
 	legacy_audio_playback_ = false;
 	image_.reset();
+	decompression_.reset();
 	if (console_)
 		console_->reset();
 	for (auto &buffer : buffers_)
@@ -2356,6 +2363,16 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		return bad_request;
 	if (opcode == 0x8200)
 		return dispatch_console(request, request_length, reply, reply_length);
+	if (opcode >= decompression_service && opcode < decompression_service + decompression_ops) {
+		if (!decompression_) {
+			try {
+				decompression_ = std::make_unique<Decompression>();
+			} catch (const std::bad_alloc &) {
+				return no_memory;
+			}
+		}
+		return decompression_->dispatch(*this, client_id_, opcode, request, request_length, reply, reply_length);
+	}
 	if (opcode >= 0x0b04 && opcode <= 0x0b10)
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
 	if (opcode >= 0x0518 && opcode <= 0x051b)
@@ -2432,6 +2449,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		const uint32_t service = be32(request);
 		if (service != 0 && service != 0x100 && service != 0x200 &&
 		    service != 0x400 && service != 0x8200 &&
+		    service != decompression_service &&
 		    (service != 0x0b00 || board_size_ != 0x08000000) &&
 		    (service != 0x500 || supported_audio_services == 0))
 			return not_found;
@@ -2439,7 +2457,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		put32(reply + 4, service == 0x500 && voice_supported ? 0x00020001 : 0x00020000);
 		put32(reply + 8, service == 0 ? supported_capabilities() & ~((1u << 2) |
 			(1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) |
-			(1u << 7) | (1u << 15) | (1u << 19) | (1u << 21) |
+			(1u << 7) | (1u << 15) | decompression_capability | (1u << 19) | (1u << 21) |
 			(1u << 22) | (1u << 30)) :
 			service == 0x100 ? ((1u << 2) | (1u << 10) |
 				(board_size_ == 0x08000000 ? (1u << 30) :
@@ -2447,12 +2465,14 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			service == 0x200 ? ((1u << 3) | (1u << 4) | (1u << 15)) :
 			service == 0x400 ? ((1u << 5) | (1u << 6)) :
 			service == 0x0b00 ? video_capabilities :
+			service == decompression_service ? decompression_capability :
 			service == 0x8200 ? 0 : supported_audio_capabilities());
 		put32(reply + 12, service == 0x100 ?
 			(1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) :
 			service == 0x200 ? (1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) : // PALETTE_QUERY, Zorro III only
 			service == 0x400 ? image_service_flags :
 			service == 0x0b00 ? video_service_flags :
+			service == decompression_service ? decompression_flags :
 			service == 0x500 ? supported_audio_services |
 				(pcm_fabric_supported() ? pcm_fabric_service_flags : 0) : 1u);
 		put32(reply + 16, service);
@@ -2464,11 +2484,13 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 #else
 			8 :
 #endif
+			service == decompression_service ? decompression_ops :
 			service == 0x0b00 ? 17 : service == 0x8200 ? 1 : 23);
 		put32(reply + 24, 48);
 		const char *name = service == 0 ? "core" : service == 0x100 ?
 			"memory" : service == 0x200 ? "surface" : service == 0x400 ? "image" :
-			service == 0x0b00 ? "video" : service == 0x8200 ? "console" : "audio";
+			service == decompression_service ? "codec" : service == 0x0b00 ? "video" :
+			service == 0x8200 ? "console" : "audio";
 		std::memcpy(reply + 28, name, std::strlen(name));
 		*reply_length = 48;
 		return ok;
@@ -4062,6 +4084,8 @@ void Engine::release_client(uint16_t client)
 		close_voice();
 	if (pcm_fabric_)
 		pcm_fabric_->release_client(client);
+	if (decompression_)
+		decompression_->release_client(client);
 	for (auto &audio : audios_)
 		if (audio && audio->owner == client)
 			close_audio(audio.get());
