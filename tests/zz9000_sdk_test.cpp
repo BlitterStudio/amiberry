@@ -90,6 +90,7 @@ struct Mailbox {
 namespace codec_test {
 constexpr uint32_t capability = 1u << 16;
 constexpr uint32_t lzma_alone_flag = 1u << 20, lzma2_flag = 1u << 28;
+constexpr uint32_t lzh_flag = 1u << 29;
 constexpr uint32_t lzma_alone = 5, lzma2 = 6;
 constexpr uint32_t expect_end = 1, feed_input = 2, feed_eof = 1;
 constexpr uint32_t stream_end = 1, checksum_valid = 2, need_input = 4;
@@ -99,6 +100,39 @@ constexpr uint32_t buffer_size = 128, src_offset = 3, dst_offset = 5;
 constexpr uint8_t sentinel = 0xa5;
 constexpr uint8_t plain[] = "ZZ9000\0codec: archive payload\0ZZ9000 codec: archive payload";
 constexpr uint32_t plain_size = sizeof(plain) - 1;
+
+// Raw members of `plain`, generated with JCA LHa for UNIX 1.14i-ac20260723
+// using a0o/a0o[567]. The level-0 header gives the CRC-16/ARC and packed size.
+constexpr uint32_t lzh_crc = 0xa5dc;
+constexpr uint8_t lh1_member[] = {
+	0xf3, 0x62, 0xf1, 0x77, 0x98, 0x37, 0xf1, 0x9e, 0xff, 0xdf, 0xc3, 0xe3,
+	0x7f, 0xc6, 0xd6, 0x7b, 0x7f, 0xd6, 0xbe, 0x9f, 0x50, 0x2b, 0xcb, 0xaf,
+	0xe5, 0xc8, 0x2f, 0xe2, 0xfa, 0xad, 0xee, 0x04, 0x78, 0x76, 0xb4, 0xf8,
+	0x74,
+};
+constexpr uint8_t lh5_member[] = {
+	0x00, 0x21, 0x42, 0x72, 0x89, 0x45, 0x1e, 0x05, 0xbb, 0x3f, 0x2d, 0x70,
+	0x2d, 0xc7, 0xe2, 0xc1, 0x41, 0x03, 0x16, 0x08, 0x2e, 0x3a, 0xdb, 0x20,
+	0x56, 0x6a, 0x00, 0x11, 0xe6, 0x2c, 0xf5, 0x53, 0xb7, 0xbe, 0x39, 0x65,
+	0xd1, 0xee, 0x64, 0xc2, 0x7b, 0x57, 0xfa,
+};
+// LH6 and LH7 produce identical packed bytes for this short member.
+constexpr uint8_t lh67_member[] = {
+	0x00, 0x21, 0x42, 0x72, 0x89, 0x45, 0x1e, 0x05, 0xbb, 0x3f, 0x2d, 0x70,
+	0x2d, 0xc7, 0xe2, 0xc1, 0x41, 0x03, 0x16, 0x08, 0x2e, 0x3a, 0xdb, 0x20,
+	0x15, 0x9a, 0x80, 0x04, 0x79, 0x8b, 0x3d, 0x54, 0xed, 0xef, 0x8e, 0x59,
+	0x74, 0x7b, 0x99, 0x30, 0x9e, 0xd5, 0xfe, 0x80,
+};
+constexpr struct LzhMember {
+	uint32_t algorithm;
+	const uint8_t *bytes;
+	uint32_t length;
+} lzh_members[] = {
+	{7, lh1_member, sizeof(lh1_member)},
+	{8, lh5_member, sizeof(lh5_member)},
+	{9, lh67_member, sizeof(lh67_member)},
+	{10, lh67_member, sizeof(lh67_member)},
+};
 
 // Generated offline with liblzma and a 4 KiB dictionary. The LZMA2 fixture
 // prefixes the raw stream with its dictionary property byte.
@@ -170,19 +204,19 @@ void check_service(Mailbox &mailbox)
 	assert(get16(reply + 10) == 48);
 	const auto *info = reply + 16;
 	assert(get32(info) == 0x0600 && get32(info + 4) == 0x00020000);
-	// RC1 catalogue flags are not derived from the algorithm numbers: bit 21
-	// is CHECKSUM, and LZMA2 has its own flag at bit 28.
-	constexpr uint32_t flags = 1u | (7u << 16) | lzma_alone_flag | (0x7fu << 21) | lzma2_flag;
+	// RC1 catalogue flags are not derived from the algorithm numbers. Bit 29
+	// advertises per-member LZH, but bit 30 (batch LZH) must stay clear.
+	constexpr uint32_t flags = 1u | (7u << 16) | lzma_alone_flag | (0x7fu << 21) | lzma2_flag | lzh_flag;
 	assert(get32(info + 8) == capability && get32(info + 12) == flags);
 	assert(get32(info + 16) == 0x0600 && get32(info + 20) == 6 && get32(info + 24) == 48);
 	constexpr char name[] = "codec";
 	assert(std::equal(std::begin(name), std::end(name), info + 28));
 }
 
-void check_result(const uint8_t *result, uint32_t consumed, uint32_t written, uint32_t algorithm)
+void check_result(const uint8_t *result, uint32_t consumed, uint32_t written, uint32_t algorithm, uint32_t checksum)
 {
 	assert(get32(result) == consumed && get32(result + 4) == written);
-	assert(get32(result + 8) == crc32(0, plain, written));
+	assert(get32(result + 8) == checksum);
 	assert(get32(result + 12) == algorithm && get32(result + 16) == (stream_end | checksum_valid));
 }
 
@@ -276,12 +310,10 @@ void check_errors(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst,
 	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit});
 	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit}, bad_request);
 
-	for (uint32_t excluded : {4u, 7u, 8u, 9u, 10u}) // LZ4 and LZH
-		call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, excluded, expect_end}, unsupported);
+	call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, 4, expect_end}, unsupported); // LZ4
 	call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, algorithm, feed_input}, unsupported);
 	call(mailbox, 0x0601, {src, src_offset, length, spare_limit, algorithm, feed_input}, unsupported);
 	call(mailbox, 0x0602, {src, src_offset, length, spare_limit, algorithm, 4}, unsupported);
-	call(mailbox, 0x0606, {src, 0, buffer_size}, unsupported);
 	call(mailbox, 0x0600, {src, src_offset, length, src, src_offset + 1, spare_limit, algorithm, expect_end}, bad_request);
 }
 
@@ -314,12 +346,12 @@ void check_member(Mailbox &mailbox, uint32_t src, uint32_t dst, const uint8_t *b
 	std::fill_n(in + length, 2, 0x7e); // A member's trailing bytes are not consumed.
 	std::fill(out - 1, out + plain_size + 1, sentinel);
 	check_result(call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}),
-	             length, plain_size, algorithm);
+	             length, plain_size, algorithm, crc32(0, plain, plain_size));
 	assert(std::equal(bytes, bytes + length, in));
 	assert(std::all_of(out - 1, out + plain_size + 1, [](uint8_t b) { return b == sentinel; }));
 	check_result(call(mailbox, 0x0600,
 	                  {src, src_offset, length + 2, dst, dst_offset, plain_size, algorithm, expect_end}),
-	             length, plain_size, algorithm);
+	             length, plain_size, algorithm, crc32(0, plain, plain_size));
 	assert(std::equal(plain, plain + plain_size, out) && out[-1] == sentinel && out[plain_size] == sentinel);
 }
 
@@ -382,7 +414,7 @@ void check_lzma(Mailbox &mailbox, uint32_t src, uint32_t dst)
 	const auto test_size = [&](uint16_t status = 0) {
 		return call(mailbox, 0x0601, {src, src_offset, length, plain_size + 1, lzma_alone, expect_end}, status);
 	};
-	check_result(test_size(), length, plain_size, lzma_alone);
+	check_result(test_size(), length, plain_size, lzma_alone, crc32(0, plain, plain_size));
 	for (const uint32_t declared : {plain_size - 1, plain_size + 1}) {
 		in[5] = static_cast<uint8_t>(declared);
 		test_size(bad_request);
@@ -398,6 +430,70 @@ void check_lzma(Mailbox &mailbox, uint32_t src, uint32_t dst)
 	check_lifetime(mailbox, src, markerless_length, dst, lzma_alone);
 }
 
+void check_lzh(Mailbox &mailbox, uint32_t src, uint32_t dst)
+{
+	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
+	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
+	constexpr uint32_t trailing = 64; // Well beyond the bit reader's lookahead.
+	for (const auto &fixture : lzh_members) {
+		const auto length = fixture.length;
+		const auto algorithm = fixture.algorithm;
+		const auto member = [&](uint32_t packed, uint32_t unpacked, uint32_t flags,
+		                        uint16_t status = 0) {
+			return call(mailbox, 0x0600, {src, src_offset, packed, dst, dst_offset, unpacked,
+			                               algorithm, flags}, status);
+		};
+
+		std::copy_n(fixture.bytes, length, in);
+		std::fill_n(in + length, trailing, 0x7e);
+		std::fill_n(out - 1, plain_size + 2, sentinel);
+		check_result(member(length, plain_size, expect_end), length, plain_size, algorithm, lzh_crc);
+		assert(std::equal(plain, plain + plain_size, out));
+		assert(out[-1] == sentinel && out[plain_size] == sentinel);
+
+		out[0] = sentinel;
+		check_result(member(0, 0, 0), 0, 0, algorithm, 0);
+		assert(out[0] == sentinel);
+		check_result(call(mailbox, 0x0600, {src, buffer_size, 0, dst, buffer_size, 0, algorithm, expect_end}),
+		             0, 0, algorithm, 0);
+		call(mailbox, 0x0600, {invalid_handle, 0, 0, dst, dst_offset, 0, algorithm, expect_end}, bad_handle);
+		call(mailbox, 0x0600, {src, src_offset, 0, invalid_handle, 0, 0, algorithm, expect_end}, bad_handle);
+		call(mailbox, 0x0600, {src, buffer_size + 1, 0, dst, dst_offset, 0, algorithm, expect_end}, bad_request);
+		call(mailbox, 0x0600, {src, src_offset, 0, dst, buffer_size + 1, 0, algorithm, expect_end}, bad_request);
+		call(mailbox, 0x0600, {src, buffer_size - length + 1, length, dst, dst_offset, plain_size,
+		                       algorithm, expect_end}, bad_request);
+		call(mailbox, 0x0600, {src, src_offset, length, dst, buffer_size - plain_size + 1, plain_size,
+		                       algorithm, expect_end}, bad_request);
+		call(mailbox, 0x0600, {src, src_offset, length, src, src_offset + 1, plain_size,
+		                       algorithm, expect_end}, bad_request);
+		assert(std::equal(fixture.bytes, fixture.bytes + length, in));
+
+		member(0, plain_size, expect_end, bad_request);
+		member(length, 0, expect_end, bad_request);
+		member(length / 2, plain_size, expect_end, bad_request);
+		member(length + trailing, plain_size, expect_end, bad_request);
+		member(length, plain_size + 8, expect_end, bad_request); // Less output than claimed.
+		member(length, 1, expect_end, bad_request); // Stops well before the packed data ends.
+		member(length, plain_size, feed_input, unsupported);
+		call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}, unsupported);
+		call(mailbox, 0x0602, {src, src_offset, length, plain_size, algorithm, expect_end}, unsupported);
+	}
+	call(mailbox, 0x0606, {src, 0, buffer_size}, unsupported);
+
+	// One LH5 match of three initial dictionary spaces. The packed extent
+	// alone cannot show whether the caller clipped the decoded match.
+	constexpr uint8_t match[] = {0, 1, 0, 0, 0x10, 0, 0};
+	std::copy(std::begin(match), std::end(match), in);
+	check_result(call(mailbox, 0x0600,
+	                  {src, src_offset, sizeof(match), dst, dst_offset, 3, 8, expect_end}),
+	             sizeof(match), 3, 8, 0xd219);
+	assert(std::equal(out, out + 3, "   "));
+	out[2] = sentinel;
+	call(mailbox, 0x0600, {src, src_offset, sizeof(match), dst, dst_offset, 2, 8, expect_end},
+	     bad_request);
+	assert(out[2] == sentinel);
+}
+
 void check_z3(Mailbox &mailbox)
 {
 	check_service(mailbox);
@@ -411,7 +507,7 @@ void check_z3(Mailbox &mailbox)
 	out[0] = sentinel;
 	const auto length = static_cast<uint32_t>(empty.size());
 	check_result(call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, 1, 2, expect_end}),
-	             length, 0, 2);
+	             length, 0, 2, 0);
 	assert(out[0] == sentinel);
 
 	constexpr int window_bits[] = {-MAX_WBITS, MAX_WBITS, MAX_WBITS + 16};
@@ -426,6 +522,7 @@ void check_z3(Mailbox &mailbox)
 			assert(std::equal(bytes.begin(), bytes.end(), in)); // Rejected overlap did not clobber input.
 		}
 	}
+	check_lzh(mailbox, src, dst);
 	check_lzma(mailbox, src, dst);
 }
 
@@ -444,12 +541,24 @@ void check_z2(Mailbox &mailbox)
 	const auto bytes = encode(MAX_WBITS);
 	const auto length = static_cast<uint32_t>(bytes.size());
 	const uint32_t src = card_only(), dst = card_only();
-	std::copy(bytes.begin(), bytes.end(), window);
-	call_words(mailbox, 0x0103, 20, {src, src_offset, staging, 0, length});
-	check_result(call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, plain_size, 2, expect_end}),
-	             length, plain_size, 2);
-	call_words(mailbox, 0x0103, 20, {staging, 0, dst, dst_offset, plain_size});
-	assert(std::equal(plain, plain + plain_size, window));
+	const auto check_card_member = [&](const uint8_t *packed, uint32_t size,
+	                                   uint32_t algorithm, uint32_t checksum) {
+		std::fill_n(window, plain_size + 2, sentinel);
+		call_words(mailbox, 0x0103, 20, {dst, dst_offset - 1, staging, 0, plain_size + 2});
+		std::copy_n(packed, size, window);
+		call_words(mailbox, 0x0103, 20, {src, src_offset, staging, 0, size});
+		// The RC1 verifier gets the CRC from DECOMPRESS into a card-only buffer,
+		// without copying the output to the host. Read it back to check extraction too.
+		check_result(call(mailbox, 0x0600,
+		                  {src, src_offset, size, dst, dst_offset, plain_size, algorithm, expect_end}),
+		             size, plain_size, algorithm, checksum);
+		call_words(mailbox, 0x0103, 20, {staging, 0, dst, dst_offset - 1, plain_size + 2});
+		assert(std::equal(plain, plain + plain_size, window + 1));
+		assert(window[0] == sentinel && window[plain_size + 1] == sentinel);
+	};
+	check_card_member(bytes.data(), length, 2, crc32(0, plain, plain_size));
+	for (const auto &fixture : lzh_members)
+		check_card_member(fixture.bytes, fixture.length, fixture.algorithm, lzh_crc);
 	for (uint32_t handle : {src, dst, staging})
 		call_words(mailbox, 0x0101, 4, {handle});
 }

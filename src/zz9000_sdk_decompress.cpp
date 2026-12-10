@@ -8,11 +8,13 @@
 #include "zz9000_sdk_internal.h"
 
 #include "archivers/7z/Lzma2Dec.h"
+#include "public/lha_decoder.h"
 
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <new>
 #include <variant>
 #include <zlib.h>
@@ -60,15 +62,26 @@ bool supports_algorithm(uint32_t algorithm)
 	return window_bits(algorithm) || is_lzma(algorithm);
 }
 
+const LHADecoderType *lzh_decoder_type(uint32_t algorithm)
+{
+	switch (algorithm) {
+	case 7: return lha_decoder_for_name("-lh1-");
+	case 8: return lha_decoder_for_name("-lh5-");
+	case 9: return lha_decoder_for_name("-lh6-");
+	case 10: return lha_decoder_for_name("-lh7-");
+	default: return nullptr;
+	}
+}
+
 struct BufferSpan {
 	uint32_t handle = 0;
 	uint32_t offset = 0;
 	uint32_t length = 0;
 
-	bool valid(const Engine &engine) const
+	bool valid(const Engine &engine, bool allow_empty = false) const
 	{
 		const uint32_t size = engine.buffer_length(handle);
-		return length && offset <= size && length <= size - offset;
+		return (length || allow_empty) && offset <= size && length <= size - offset;
 	}
 
 	// Both spans have passed valid(), so their ends fit in u32.
@@ -310,8 +323,14 @@ private:
 	bool zlib_initialized_ = false;
 };
 
-void write_result(uint8_t *reply, uint16_t *length, const Decoder *decoder,
-                  uint32_t written, uint32_t algorithm, uint32_t flags,
+struct DecodeResult {
+	uint32_t consumed;
+	uint32_t written;
+	uint32_t checksum;
+};
+
+void write_result(uint8_t *reply, uint16_t *length, const DecodeResult &result,
+                  uint32_t algorithm, uint32_t flags,
                   uint32_t session = 0)
 {
 	*length = payload_size;
@@ -320,13 +339,46 @@ void write_result(uint8_t *reply, uint16_t *length, const Decoder *decoder,
 		put32(reply, session);
 		reply += 4;
 	}
-	if (decoder) {
-		put32(reply, decoder->consumed);
-		put32(reply + 4, written);
-		put32(reply + 8, decoder->checksum);
-	}
+	put32(reply, result.consumed);
+	put32(reply + 4, result.written);
+	put32(reply + 8, result.checksum);
 	put32(reply + 12, algorithm);
 	put32(reply + 16, flags);
+}
+
+struct LzhInput {
+	const uint8_t *next;
+	uint32_t remaining;
+};
+
+size_t read_lzh_input(void *buffer, size_t length, void *opaque)
+{
+	auto &input = *static_cast<LzhInput *>(opaque);
+	if (!length || !input.remaining)
+		return 0;
+	// Short reads are retried as needed by Lhasa's bit reader, which otherwise
+	// fills up to four bytes even when it needs only one.
+	*static_cast<uint8_t *>(buffer) = *input.next++;
+	--input.remaining;
+	return 1;
+}
+
+uint16_t decode_lzh_member(const LHADecoderType *type, const uint8_t *input, uint32_t length,
+                           uint8_t *output, uint32_t output_length, DecodeResult &result)
+{
+	LzhInput source{input, length};
+	std::unique_ptr<LHADecoder, decltype(&lha_decoder_free)> decoder(
+		lha_decoder_new(type, read_lzh_input, &source, output_length), lha_decoder_free);
+	if (!decoder)
+		return no_memory;
+
+	// LZH has no end marker. The declared size must finish a whole token
+	// and leave no unread packed bytes.
+	if (lha_decoder_read(decoder.get(), output, output_length) != output_length ||
+	    lha_decoder_has_pending_output(decoder.get()) || source.remaining)
+		return bad_request;
+	result = {length, output_length, lha_decoder_get_crc(decoder.get())};
+	return ok;
 }
 
 uint16_t test_member(Decoder &decoder, const uint8_t *input, BufferSpan &source)
@@ -349,15 +401,30 @@ uint16_t decode_member(Engine &engine, bool test, const uint8_t *request,
 	auto *output = test ? nullptr : engine.buffer_data(dest.handle);
 	if (!input || (!test && !output))
 		return bad_handle;
+	const uint32_t algorithm = be32(request + (test ? 16 : 24));
+	const auto *lzh = test ? nullptr : lzh_decoder_type(algorithm);
 	const uint32_t limit = test ? be32(request + 12) : dest.length;
-	if (!limit || !source.valid(engine) ||
-	    (!test && (!dest.valid(engine) || source.overlaps(dest))))
+	// As on the card, validate handles and ranges before flags, even for an empty member.
+	const bool empty_lzh = lzh && !source.length && !dest.length;
+	if ((!limit && !empty_lzh) || !source.valid(engine, empty_lzh) ||
+	    (!test && (!dest.valid(engine, empty_lzh) || source.overlaps(dest))))
 		return bad_request;
 
-	const uint32_t algorithm = be32(request + (test ? 16 : 24));
 	const uint32_t flags = be32(request + (test ? 20 : 28));
-	if (!supports_algorithm(algorithm) || (flags & ~expect_end))
+	if ((!lzh && !supports_algorithm(algorithm)) || (flags & ~expect_end))
 		return unsupported;
+
+	if (lzh) {
+		DecodeResult result{};
+		if (!empty_lzh) {
+			const auto status = decode_lzh_member(lzh, input + source.offset, source.length,
+			                                      output + dest.offset, limit, result);
+			if (status != ok)
+				return status;
+		}
+		write_result(reply, reply_length, result, algorithm, stream_end | checksum_valid);
+		return ok;
+	}
 
 	Decoder decoder(algorithm, limit);
 	const auto init_status = decoder.begin(input, source);
@@ -369,7 +436,8 @@ uint16_t decode_member(Engine &engine, bool test, const uint8_t *request,
 		return status;
 	if (!decoder.finished)
 		return bad_request;
-	write_result(reply, reply_length, &decoder, decoder.written, algorithm, stream_end | checksum_valid);
+	write_result(reply, reply_length, {decoder.consumed, decoder.written, decoder.checksum},
+	             algorithm, stream_end | checksum_valid);
 	return ok;
 }
 
@@ -456,7 +524,7 @@ uint16_t Decompression::dispatch(Engine &engine, uint16_t owner, uint16_t opcode
 				++last_session_;
 			} while (!last_session_ || find_session(last_session_));
 			slot->id = last_session_;
-			write_result(reply, reply_length, nullptr, 0, algorithm, 0, slot->id);
+			write_result(reply, reply_length, {}, algorithm, 0, slot->id);
 			return ok;
 		}
 		return busy;
@@ -501,7 +569,8 @@ uint16_t Decompression::dispatch(Engine &engine, uint16_t owner, uint16_t opcode
 			slot->reset();
 			return status;
 		}
-		write_result(reply, reply_length, &decoder, 0, session.algorithm, need_input, id);
+		write_result(reply, reply_length, {decoder.consumed, 0, decoder.checksum},
+		             session.algorithm, need_input, id);
 		return ok;
 	}
 
@@ -524,7 +593,7 @@ uint16_t Decompression::dispatch(Engine &engine, uint16_t owner, uint16_t opcode
 	}
 	const uint32_t result_flags = decoder.finished ? stream_end | checksum_valid :
 	                              !session.source.length && !session.eof ? need_input : 0;
-	write_result(reply, reply_length, &decoder, decoder.written - before,
+	write_result(reply, reply_length, {decoder.consumed, decoder.written - before, decoder.checksum},
 	             session.algorithm, result_flags, id);
 	return ok;
 }

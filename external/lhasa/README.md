@@ -26,6 +26,11 @@ marked "Amiberry change" in the source:
   (`process_level0_path()`, with the Mac OS byte of a level 0 extended
   area recognised in `decode_level0_header()`) and in level 2+ filenames
   (`convert_macos_name()`), before headers are validated.
+- `lha_decoder_read()` stops when its caller has all requested bytes.
+  Refilling past that point could consume unrelated trailing input before
+  the ZZ9000 codec checks the packed member size.
+  The pending-output query also lets the codec reject a final match that
+  would extend beyond the declared unpacked size without reading another token.
 
 The tree is otherwise unmodified.
 

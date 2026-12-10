@@ -16,11 +16,13 @@ zz9000_sdk_compile() (
 		modules="$modules libwebp libwebpdemux"
 		defines+=(-DAMIBERRY_WITH_WEBP)
 	fi
-	${CC:-cc} -c src/archivers/7z/LzmaDec.c -o "$build/LzmaDec.o"
-	${CC:-cc} -c src/archivers/7z/Lzma2Dec.c -o "$build/Lzma2Dec.o"
+	local sources=("$PWD"/src/archivers/7z/Lzma{,2}Dec.c)
+	# lha_decoder.c's method table references every raw decoder.
+	sources+=("$PWD"/external/lhasa/lib/{crc16,lha_decoder,null_decoder,lh1_decoder,lh5_decoder,lh6_decoder,lh7_decoder,lhx_decoder,lk7_decoder,lz5_decoder,lzs_decoder,pm1_decoder,pm2_decoder}.c)
+	(cd "$build" && ${CC:-cc} -c "${sources[@]}")
 	# shellcheck disable=SC2086
-	${CXX:-c++} -std=c++17 -Isrc -Isrc/include -Isrc/osdep "${defines[@]}" "$@" \
-		$(pkg-config --cflags $modules) \
-		-o "$out" "$test_source" src/zz9000_sdk*.cpp "$build"/Lzma{,2}Dec.o \
+	${CXX:-c++} -std=c++17 -Isrc -Isrc/include -Isrc/osdep -Iexternal/lhasa/lib \
+		"${defines[@]}" "$@" $(pkg-config --cflags $modules) \
+		-o "$out" "$test_source" src/zz9000_sdk*.cpp "$build"/*.o \
 		$(pkg-config --libs $modules) -lz -lpthread
 )
