@@ -101,9 +101,8 @@ MHI's S16LE stream plays through the selected Amiberry playback device on a
 host output stream separate from the board's AHI path; the per-stream gain
 applies to that output. The SDK audio fabric is not emulated, so the
 installed guest drivers do not run AHI and MHI at the same time.
-The SDK returns MP3 PCM at the source rate and channel count for S16BE
-reads. `mpega.library` 2.127 performs any requested downmix or rate
-reduction on the 68k because the card does not advertise stream reduction.
+Without a reduction request, `mpega.library` reads MP3 PCM in S16BE at the
+source rate and channel count.
 
 **Stream rate and channel reduction**
 
