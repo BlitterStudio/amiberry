@@ -107,6 +107,7 @@ constexpr uint32_t decompression_capability = 1u << 16;
 // Firmware; raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2 and LZH.
 constexpr uint32_t decompression_flags = 1u | (0x7u << 16) | (1u << 20) |
 	(0x7fu << 21) | (1u << 28) | (1u << 29);
+constexpr uint32_t decompression_batch_flag = 1u << 30;
 // CARD_POOL_LIMIT_MEDIA_INPUT in the firmware's card_pool.h.
 constexpr uint32_t media_input_limit = 64 * 1024 * 1024;
 // The Transport Stream front end holds at most this much converted input
@@ -2364,7 +2365,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		return bad_request;
 	if (opcode == 0x8200)
 		return dispatch_console(request, request_length, reply, reply_length);
-	if (opcode >= decompression_service && opcode < decompression_service + decompression_ops) {
+	const bool codec_batch = board_size_ == 0x08000000;
+	const uint16_t codec_ops = decompression_ops + codec_batch;
+	if (opcode >= decompression_service && opcode < decompression_service + codec_ops) {
 		if (!decompression_) {
 			try {
 				decompression_ = std::make_unique<Decompression>();
@@ -2473,7 +2476,8 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			service == 0x200 ? (1u | (board_size_ == 0x08000000 ? (1u << 16) : 0)) : // PALETTE_QUERY, Zorro III only
 			service == 0x400 ? image_service_flags :
 			service == 0x0b00 ? video_service_flags :
-			service == decompression_service ? decompression_flags :
+			service == decompression_service ?
+				(decompression_flags | (codec_batch ? decompression_batch_flag : 0)) :
 			service == 0x500 ? supported_audio_services |
 				(pcm_fabric_supported() ? pcm_fabric_service_flags : 0) : 1u);
 		put32(reply + 16, service);
@@ -2485,7 +2489,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 #else
 			8 :
 #endif
-			service == decompression_service ? decompression_ops :
+			service == decompression_service ? codec_ops :
 			service == 0x0b00 ? 17 : service == 0x8200 ? 1 : 23);
 		put32(reply + 24, 48);
 		const char *name = service == 0 ? "core" : service == 0x100 ?

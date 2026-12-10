@@ -1,4 +1,4 @@
-# ZZ9000 SDK mailbox, images, audio, and video
+# ZZ9000 SDK services
 
 The emulated ZZ9000 exposes the SDK v2 mailbox discovery registers and a
 polling completion ring. Amiberry targets the
@@ -15,7 +15,7 @@ older firmware can use their existing fallback paths.
 | MPEG-2, WebM and Matroska media sessions, MPEG-2 in a Transport Stream | FFmpeg, Zorro III |
 | WebP stills and animations | libwebp with libwebpdemux (`USE_WEBP`, default on) |
 | JPEG/PNG sessions and one-shot PNG, MPEG-1 media (Program and Transport Stream), shared-buffer output, surfaces, console encoder | always built |
-| Raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2, and per-member LHA decompression | always built |
+| Raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2, and LHA decompression | always built; LHA batching requires Zorro III |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
 genlock video input still uses it when both are enabled. Android, iOS and
@@ -202,7 +202,7 @@ The codec service (`0x0600`–`0x0605`) supports raw DEFLATE, zlib, gzip,
 LZMA-alone, LZMA2, and per-member LHA on both board models. `zz9k-archive`
 can offload supported payloads without changing which archive layouts it
 can read. LZMA dictionaries are limited to 64 MiB per decoder. Amiberry
-does not advertise LZ4 or batched decoding.
+does not advertise LZ4.
 
 A one-shot decode writes into a shared destination. For DEFLATE, zlib, gzip,
 and LZMA, the test request returns the decoded length and CRC32 without
@@ -218,6 +218,21 @@ packed and unpacked member sizes to the one-shot decode. The result carries
 the member's LHA CRC16 instead of CRC32. For `zz9k-archive t`, the destination
 stays on the card and the guest compares the checksum without reading back
 the decoded file. Members that do not fit fall back to guest software.
+
+On Zorro III, guests can use `DECOMPRESS_BATCH` (`0x0606`) to test or extract
+multiple LHA members in one call. Test mode discards output on the card.
+Extract mode writes to the shared arena. Each member has its own status,
+size, and CRC16; the guest checks the CRC16 against the archive. A rejected
+member does not stop the rest of the batch.
+
+A batch can describe up to 1,024 members. Amiberry returns `BUSY` without
+changing the arena if the valid members would exceed 64 MiB total packed
+input or 64 MiB total decoded output. The guest can fall back to per-member
+decoding. Zorro II does not advertise batching.
+
+The stock RC1 `zz9k-archive` tests and extracts ordinary LHA files one
+member at a time, even on Zorro III. It uses the batch command only in
+its in-memory fallback, and has no command-line option to select it.
 
 ## Surfaces
 
@@ -472,8 +487,9 @@ XOR and copy-rectangle layers are not produced.
 
 ## Not emulated
 
-The SDK's archive, crypto, module, and physical-card operations remain
-unadvertised and return `UNSUPPORTED`.
+The SDK's crypto, module, and physical-card operations remain unadvertised
+and return `UNSUPPORTED`. Archive parsing stays in the guest; the codec
+service handles compressed data.
 
 ## Tests
 
@@ -484,7 +500,9 @@ libraries `pkg-config` finds and generate their fixtures with the `ffmpeg`
 command-line tool. `tests/test_zz9000_sdk_media_output.sh` and
 `tests/test_zz9000_sdk_ts.sh` build the shared-buffer converter and the
 Transport Stream front end alone. They cover mailbox completion, allocation, reset and
-preload buffers; MP3, FLAC and Vorbis PCM against FFmpeg-decoded references
+preload buffers; codec one-shot and streaming decode, test-only decode, LHA
+CRC16 and per-member batch results, malformed batch rejection and Zorro II
+fallback; MP3, FLAC and Vorbis PCM against FFmpeg-decoded references
 and chunked feeding; exact RC1 rate and channel reduction in both byte
 orders, partial reads, and water marks; one-shot MP3 decode (result fields,
 S16BE against S16LE, rate and channel mismatch, a short destination); JPEG, PNG and WebP

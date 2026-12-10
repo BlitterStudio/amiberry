@@ -28,6 +28,7 @@ constexpr uint16_t stream_begin = 0x0602;
 constexpr uint16_t stream_read = 0x0603;
 constexpr uint16_t stream_close = 0x0604;
 constexpr uint16_t stream_feed = 0x0605;
+constexpr uint16_t decompress_batch = 0x0606;
 constexpr uint16_t payload_size = 48;
 constexpr uint16_t internal_error = 0xffff;
 constexpr uint32_t invalid_handle = 0xffffffff;
@@ -41,6 +42,17 @@ constexpr uint32_t lzma_alone = 5;
 constexpr uint32_t lzma2 = 6;
 constexpr uint32_t alone_header_size = LZMA_PROPS_SIZE + 8;
 constexpr size_t max_lzma_dictionary = 64 * 1024 * 1024;
+constexpr uint32_t decode_scratch_size = 32 * 1024;
+constexpr uint32_t batch_arena_magic = 0x5a424154; // ZBAT
+constexpr uint16_t batch_arena_version = 1;
+constexpr uint16_t batch_mode_test = 0;
+constexpr uint16_t batch_mode_extract = 1;
+constexpr uint32_t batch_header_size = 48;
+constexpr uint32_t batch_desc_size = 32;
+constexpr uint32_t batch_result_size = 16;
+constexpr uint32_t batch_member_limit = 1024;
+constexpr uint32_t batch_test_max_expected = 64 * 1024 * 1024;
+constexpr uint32_t batch_work_budget = 64 * 1024 * 1024;
 
 int window_bits(uint32_t algorithm)
 {
@@ -73,6 +85,25 @@ const LHADecoderType *lzh_decoder_type(uint32_t algorithm)
 	}
 }
 
+bool range_fits(uint32_t offset, uint32_t length, uint32_t size)
+{
+	return offset <= size && length <= size - offset;
+}
+
+struct ByteRange {
+	uint32_t offset;
+	uint32_t length;
+
+	bool fits(uint32_t size) const { return range_fits(offset, length, size); }
+
+	bool overlaps(const ByteRange &other) const
+	{
+		return length && other.length &&
+		       (offset <= other.offset ? other.offset - offset < length
+		                               : offset - other.offset < other.length);
+	}
+};
+
 struct BufferSpan {
 	uint32_t handle = 0;
 	uint32_t offset = 0;
@@ -80,8 +111,7 @@ struct BufferSpan {
 
 	bool valid(const Engine &engine, bool allow_empty = false) const
 	{
-		const uint32_t size = engine.buffer_length(handle);
-		return (length || allow_empty) && offset <= size && length <= size - offset;
+		return (length || allow_empty) && range_fits(offset, length, engine.buffer_length(handle));
 	}
 
 	// Both spans have passed valid(), so their ends fit in u32.
@@ -329,12 +359,17 @@ struct DecodeResult {
 	uint32_t checksum;
 };
 
+void prepare_reply(uint8_t *reply, uint16_t *length)
+{
+	*length = payload_size;
+	std::memset(reply, 0, payload_size);
+}
+
 void write_result(uint8_t *reply, uint16_t *length, const DecodeResult &result,
                   uint32_t algorithm, uint32_t flags,
                   uint32_t session = 0)
 {
-	*length = payload_size;
-	std::memset(reply, 0, payload_size);
+	prepare_reply(reply, length);
 	if (session) {
 		put32(reply, session);
 		reply += 4;
@@ -363,6 +398,20 @@ size_t read_lzh_input(void *buffer, size_t length, void *opaque)
 	return 1;
 }
 
+uint32_t discard_lzh_output(LHADecoder *decoder, uint32_t length)
+{
+	std::array<uint8_t, decode_scratch_size> scratch;
+	uint32_t written = 0;
+	while (written < length) {
+		const uint32_t chunk = std::min(length - written, decode_scratch_size);
+		const auto decoded = static_cast<uint32_t>(lha_decoder_read(decoder, scratch.data(), chunk));
+		written += decoded;
+		if (decoded != chunk)
+			break;
+	}
+	return written;
+}
+
 uint16_t decode_lzh_member(const LHADecoderType *type, const uint8_t *input, uint32_t length,
                            uint8_t *output, uint32_t output_length, DecodeResult &result)
 {
@@ -374,16 +423,20 @@ uint16_t decode_lzh_member(const LHADecoderType *type, const uint8_t *input, uin
 
 	// LZH has no end marker. The declared size must finish a whole token
 	// and leave no unread packed bytes.
-	if (lha_decoder_read(decoder.get(), output, output_length) != output_length ||
-	    lha_decoder_has_pending_output(decoder.get()) || source.remaining)
+	const uint32_t written = output
+		? static_cast<uint32_t>(lha_decoder_read(decoder.get(), output, output_length))
+		: discard_lzh_output(decoder.get(), output_length);
+	if (lha_decoder_has_pending_output(decoder.get()))
 		return bad_request;
-	result = {length, output_length, lha_decoder_get_crc(decoder.get())};
+	result = {length - source.remaining, written, lha_decoder_get_crc(decoder.get())};
+	if (written != output_length || source.remaining)
+		return bad_request;
 	return ok;
 }
 
 uint16_t test_member(Decoder &decoder, const uint8_t *input, BufferSpan &source)
 {
-	std::array<uint8_t, 32768> scratch;
+	std::array<uint8_t, decode_scratch_size> scratch;
 	while (!decoder.finished) {
 		const auto status = decoder.read(input, source, true, scratch.data(), scratch.size());
 		if (status != ok)
@@ -441,6 +494,107 @@ uint16_t decode_member(Engine &engine, bool test, const uint8_t *request,
 	return ok;
 }
 
+struct BatchMember {
+	const LHADecoderType *type;
+	ByteRange source;
+	ByteRange dest;
+
+	bool valid(uint32_t blob_length, uint32_t output_capacity, bool test) const
+	{
+		if (!type || (source.length == 0) != (dest.length == 0))
+			return false;
+		return source.fits(blob_length) &&
+		       (test ? dest.length <= batch_test_max_expected : dest.fits(output_capacity));
+	}
+};
+
+BatchMember read_batch_member(const uint8_t *desc, bool test)
+{
+	// The v1 expected CRC and flags are advisory, not decoder inputs.
+	return {lzh_decoder_type(be32(desc)), {be32(desc + 4), be32(desc + 8)},
+	        {test ? 0u : be32(desc + 12), be32(desc + 16)}};
+}
+
+uint16_t decode_batch(Engine &engine, const uint8_t *request,
+                      uint8_t *reply, uint16_t *reply_length)
+{
+	const BufferSpan arena = read_span(request);
+	auto *data = engine.buffer_data(arena.handle);
+	if (!data)
+		return bad_handle;
+	if (arena.length < batch_header_size || !arena.valid(engine))
+		return bad_request;
+	data += arena.offset;
+
+	if (be32(data) != batch_arena_magic)
+		return bad_request;
+	if (be16(data + 4) != batch_arena_version)
+		return unsupported;
+	const uint16_t mode = be16(data + 6);
+	const bool test = mode == batch_mode_test;
+	const uint32_t count = be32(data + 8);
+	if ((!test && mode != batch_mode_extract) || !count || count > batch_member_limit)
+		return bad_request;
+
+	const ByteRange header{0, batch_header_size};
+	const ByteRange descriptors{be32(data + 12), count * batch_desc_size};
+	const ByteRange blob{be32(data + 16), be32(data + 20)};
+	const ByteRange output = test ? ByteRange{} : ByteRange{be32(data + 24), be32(data + 28)};
+	const ByteRange results{be32(data + 32), count * batch_result_size};
+	const std::array ranges{header, descriptors, blob, output, results};
+	// RC1 allows gaps and arbitrary order. Only nonempty regions can alias.
+	for (size_t i = 0; i < ranges.size(); ++i) {
+		if (!ranges[i].fits(arena.length))
+			return bad_request;
+		for (size_t j = 0; j < i; ++j)
+			if (ranges[i].overlaps(ranges[j]))
+				return bad_request;
+	}
+
+	const auto *descs = data + descriptors.offset;
+	// Mailbox work is synchronous in the emulator. Count each valid row even
+	// when it reuses another row's bytes, before modifying any arena region.
+	uint32_t packed_left = batch_work_budget;
+	uint32_t expected_left = batch_work_budget;
+	for (uint32_t i = 0; i < count; ++i) {
+		const auto member = read_batch_member(descs + i * batch_desc_size, test);
+		if (!member.valid(blob.length, output.length, test))
+			continue;
+		if (member.source.length > packed_left || member.dest.length > expected_left)
+			return busy;
+		packed_left -= member.source.length;
+		expected_left -= member.dest.length;
+	}
+
+	uint32_t succeeded = 0;
+	for (uint32_t i = 0; i < count; ++i) {
+		const auto member = read_batch_member(descs + i * batch_desc_size, test);
+		DecodeResult result{};
+		uint16_t status = bad_request;
+		if (member.valid(blob.length, output.length, test)) {
+			status = member.source.length
+				? decode_lzh_member(member.type, data + blob.offset + member.source.offset,
+				                    member.source.length,
+				                    test ? nullptr : data + output.offset + member.dest.offset,
+				                    member.dest.length, result)
+				: ok;
+		}
+		auto *row = data + results.offset + i * batch_result_size;
+		put32(row, status);
+		put32(row + 4, result.written);
+		put32(row + 8, result.checksum);
+		put32(row + 12, 0);
+		if (status == ok)
+			++succeeded;
+	}
+
+	prepare_reply(reply, reply_length);
+	put32(reply, count);
+	put32(reply + 4, succeeded);
+	put32(reply + 8, count - succeeded);
+	return ok;
+}
+
 } // namespace
 
 struct Decompression::Session {
@@ -486,6 +640,8 @@ uint16_t Decompression::dispatch(Engine &engine, uint16_t owner, uint16_t opcode
 		return bad_request;
 	if (opcode == decompress || opcode == decompress_test)
 		return decode_member(engine, opcode == decompress_test, request, reply, reply_length);
+	if (opcode == decompress_batch)
+		return decode_batch(engine, request, reply, reply_length);
 
 	if (opcode == stream_begin) {
 		const BufferSpan source = read_span(request);
