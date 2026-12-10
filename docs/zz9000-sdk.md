@@ -15,7 +15,7 @@ older firmware can use their existing fallback paths.
 | MPEG-2, WebM and Matroska media sessions, MPEG-2 in a Transport Stream | FFmpeg, Zorro III |
 | WebP stills and animations | libwebp with libwebpdemux (`USE_WEBP`, default on) |
 | JPEG/PNG sessions and one-shot PNG, MPEG-1 media (Program and Transport Stream), shared-buffer output, surfaces, console encoder | always built |
-| Raw DEFLATE, zlib, gzip, LZMA-alone, and LZMA2 decompression | always built |
+| Raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2, and per-member LHA decompression | always built |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
 genlock video input still uses it when both are enabled. Android, iOS and
@@ -199,19 +199,25 @@ service word only in a build that can serve this op.
 ## Decompression offload
 
 The codec service (`0x0600`–`0x0605`) supports raw DEFLATE, zlib, gzip,
-LZMA-alone, and LZMA2 on both board models. `zz9k-archive` can offload
-`.lzma` payloads and supported `.7z` entries. The guest still parses archives;
-offload does not change which 7z layouts the guest tool can read. LZMA
-dictionaries are limited to 64 MiB per decoder. Amiberry does not advertise
-LZ4, LZH, or batched decoding.
+LZMA-alone, LZMA2, and per-member LHA on both board models. `zz9k-archive`
+can offload supported payloads without changing which archive layouts it
+can read. LZMA dictionaries are limited to 64 MiB per decoder. Amiberry
+does not advertise LZ4 or batched decoding.
 
-A one-shot decode writes into a shared destination, and a test request
-returns the decoded length and CRC32 without allocating that destination.
+A one-shot decode writes into a shared destination. For DEFLATE, zlib, gzip,
+and LZMA, the test request returns the decoded length and CRC32 without
+allocating that destination.
 Streams can read from a preloaded shared buffer or from a reusable input
 buffer fed in chunks. Keep the current input valid until the card consumes
 it. Each read reports cumulative compressed bytes consumed and the decoded
 bytes written by that call. The final result includes the stream CRC32.
 The advertised output limit applies across all reads.
+
+For LHA `-lh1-`, `-lh5-`, `-lh6-`, and `-lh7-`, the guest passes the exact
+packed and unpacked member sizes to the one-shot decode. The result carries
+the member's LHA CRC16 instead of CRC32. For `zz9k-archive t`, the destination
+stays on the card and the guest compares the checksum without reading back
+the decoded file. Members that do not fit fall back to guest software.
 
 ## Surfaces
 

@@ -155,6 +155,12 @@ void lha_decoder_monitor(LHADecoder *decoder,
 size_t lha_decoder_read(LHADecoder *decoder, uint8_t *buf, size_t buf_len);
 
 /**
+ * Amiberry change: report output already decoded but not returned to the
+ * caller. This does not read another token.
+ */
+int lha_decoder_has_pending_output(const LHADecoder *decoder);
+
+/**
  * Get the current 16-bit CRC of the decompressed data.
  *
  * This should be called at the end of decompression to check that the

@@ -232,6 +232,12 @@ size_t lha_decoder_read(LHADecoder *decoder, uint8_t *buf, size_t buf_len)
 		decoder->outbuf_pos += bytes;
 		filled += bytes;
 
+		// Amiberry change: do not read another token after satisfying
+		// this request. A raw member's packed extent is checked by its caller.
+		if (filled == buf_len) {
+			break;
+		}
+
 		// If we previously encountered a failure reading from
 		// the decoder, don't try to call the read function again.
 
@@ -272,6 +278,11 @@ size_t lha_decoder_read(LHADecoder *decoder, uint8_t *buf, size_t buf_len)
 	}
 
 	return filled;
+}
+
+int lha_decoder_has_pending_output(const LHADecoder *decoder)
+{
+	return decoder->outbuf_pos < decoder->outbuf_len;
 }
 
 uint16_t lha_decoder_get_crc(LHADecoder *decoder)

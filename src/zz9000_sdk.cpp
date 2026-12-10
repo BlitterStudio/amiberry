@@ -104,9 +104,9 @@ constexpr uint32_t pcm_fabric_service_flags = (1u << 22) | (1u << 23);
 constexpr uint16_t decompression_service = 0x0600;
 constexpr uint16_t decompression_ops = 6;
 constexpr uint32_t decompression_capability = 1u << 16;
-// Firmware; raw DEFLATE, zlib, gzip, LZMA-alone and LZMA2; CRC, test, stream, feed.
+// Firmware; raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2 and LZH.
 constexpr uint32_t decompression_flags = 1u | (0x7u << 16) | (1u << 20) |
-	(0x7fu << 21) | (1u << 28);
+	(0x7fu << 21) | (1u << 28) | (1u << 29);
 // CARD_POOL_LIMIT_MEDIA_INPUT in the firmware's card_pool.h.
 constexpr uint32_t media_input_limit = 64 * 1024 * 1024;
 // The Transport Stream front end holds at most this much converted input
