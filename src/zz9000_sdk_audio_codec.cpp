@@ -110,6 +110,20 @@ AudioCodecDecoder::~AudioCodecDecoder()
 #ifdef ZZ9000_CODEC_MPG123
 namespace {
 
+// The MinGW DLL does not export the legacy _64 aliases selected by
+// _FILE_OFFSET_BITS=64. mpg123 1.32 added a fixed-width API.
+#if MPG123_API_VERSION >= 48
+constexpr auto mp3_decode_frame = mpg123_decode_frame64;
+constexpr auto mp3_set_filesize = mpg123_set_filesize64;
+constexpr auto mp3_framelength = mpg123_framelength64;
+constexpr auto mp3_tellframe = mpg123_tellframe64;
+#else
+constexpr auto mp3_decode_frame = mpg123_decode_frame;
+constexpr auto mp3_set_filesize = mpg123_set_filesize;
+constexpr auto mp3_framelength = mpg123_framelength;
+constexpr auto mp3_tellframe = mpg123_tellframe;
+#endif
+
 uint16_t mp3_error(mpg123_handle *decoder, int result)
 {
 	const int error = result == MPG123_ERR ? mpg123_errcode(decoder) : result;
@@ -218,7 +232,7 @@ uint16_t process_mp3(AudioCodecDecoder::Impl &state)
 	while (state.output_size() < state.output_limit) {
 		unsigned char *pcm = nullptr;
 		size_t bytes = 0;
-		result = mpg123_decode_frame(state.mp3, nullptr, &pcm, &bytes);
+		result = mp3_decode_frame(state.mp3, nullptr, &pcm, &bytes);
 		if (result == MPG123_NEW_FORMAT) {
 			long rate = 0;
 			int channels = 0, encoding = 0;
@@ -272,8 +286,8 @@ uint16_t process_mp3(AudioCodecDecoder::Impl &state)
 	// when present. A shortfall is missing audio, not trailing metadata.
 	if (!state.sample_rate)
 		return io_error;
-	mpg123_set_filesize(state.mp3, 0);
-	if (mpg123_framelength(state.mp3) != mpg123_tellframe(state.mp3))
+	mp3_set_filesize(state.mp3, 0);
+	if (mp3_framelength(state.mp3) != mp3_tellframe(state.mp3))
 		return io_error;
 	state.flushed = true;
 	return ok;
