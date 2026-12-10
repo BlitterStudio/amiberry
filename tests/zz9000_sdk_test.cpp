@@ -1198,8 +1198,26 @@ void check_reduction_rejections(Mailbox &box)
 void check_reduction_playback(const std::vector<uint8_t> &mp3, uint32_t source_pcm_bytes)
 {
 	Mailbox box(4 * 1024 * 1024);
+	const auto clock = [&box] {
+		const uint8_t flags[4] = {};
+		const auto *reply = box.call(0x0517, flags, sizeof(flags));
+		assert(get16(reply + 10) == 48);
+		assert(get32(reply + 32) == 48000 && get32(reply + 36) == 0);
+		const auto get64 = [](const uint8_t *p) {
+			return (uint64_t{get32(p)} << 32) | get32(p + 4);
+		};
+		return std::pair(get64(reply + 16), get64(reply + 24));
+	};
+	const uint8_t invalid[4] = {0, 0, 0, 1};
+	box.call(0x0517, nullptr, 0, 4);
+	box.call(0x0517, invalid, sizeof(invalid), 4);
+	assert(box.sdk.set_legacy_audio_playback(true));
+	const uint8_t flags[4] = {};
+	box.call(0x0517, flags, sizeof(flags), 3);
+	box.sdk.set_legacy_audio_playback(false);
 	for (const auto [target_rate, low_water] :
 	    {std::pair{12000u, 0u}, {12000u, 128u}, {0u, 0u}}) {
+		assert(clock() == std::pair(uint64_t{0}, uint64_t{0}));
 		// Reduction divides the frame rate by four and mixes two channels into one.
 		const uint32_t expected_pcm = target_rate ? source_pcm_bytes / 8 : source_pcm_bytes;
 		const uint32_t size = static_cast<uint32_t>(mp3.size());
@@ -1227,8 +1245,18 @@ void check_reduction_playback(const std::vector<uint8_t> &mp3, uint32_t source_p
 		assert(get32(reply + 28) == (target_rate ? 1u : 2u));
 		const uint32_t initial = get32(reply + 56);
 		assert(initial > 0 && initial <= 2048 && initial < expected_pcm);
+		box.sdk.set_playback_paused(true);
 		put32(request + 4, 0);
 		reply = box.call(0x0507, request, 8);
+		// Decoded audio reaches the host queue, but a paused device
+		// must not retire it. The lead is normalized to 48 kHz even
+		// for a reduced mono stream.
+		SDL_Delay(25);
+		const auto [before, queued] = clock();
+		assert(before == 0 && queued > 0 && queued < source_pcm_bytes / 4);
+		SDL_Delay(25);
+		assert(clock().first == before);
+		box.sdk.set_playback_paused(false);
 		// Observe playback only: neither FEED nor READ can drive a refill.
 		const uint64_t deadline = SDL_GetTicks() + 3000;
 		while (!(get32(reply + 60) & 4) && SDL_GetTicks() < deadline) {
@@ -1242,6 +1270,33 @@ void check_reduction_playback(const std::vector<uint8_t> &mp3, uint32_t source_p
 		assert(get32(reply + 60) & 4); // DONE after the dummy device drains.
 		assert(get32(reply + 56) == expected_pcm);
 		assert(get32(reply + 44) == expected_pcm % 8192);
+		const auto [retired, lead] = clock();
+		assert(retired == source_pcm_bytes / 4 && lead == 0);
+		if (!target_rate) {
+			// A seek closes the old stream and starts a fresh queue.
+			box.call(0x0506, request, 8);
+			std::fill(std::begin(request), std::end(request), 0);
+			put32(request, input);
+			put32(request + 4, size);
+			put32(request + 8, pcm);
+			put32(request + 12, 8192);
+			put32(request + 24, 1);
+			const auto reopened = get32(box.call(0x0503, request, 40) + 16);
+			put32(request, reopened);
+			put32(request + 4, input);
+			put32(request + 8, 0);
+			put32(request + 12, size);
+			box.call(0x0504, request, 20);
+			box.sdk.set_playback_paused(true);
+			put32(request + 4, 0);
+			box.call(0x0507, request, 8);
+			SDL_Delay(25);
+			const auto [held, tail] = clock();
+			assert(held == retired && tail > 0);
+			box.call(0x0508, request, 8);
+			assert(clock() == std::pair(retired, uint64_t{0}));
+			box.sdk.set_playback_paused(false);
+		}
 		box.sdk.reset();
 		box.request_id = box.completion_head = 0;
 		box.call(0x0505, request, 12, 5); // Reset closes the active filter and sink.

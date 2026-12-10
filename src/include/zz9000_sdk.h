@@ -114,6 +114,7 @@ private:
 	// NO_MEMORY. One session at a time may be bound to playback (PLAY).
 	std::array<std::unique_ptr<Audio>, 4> audios_{};
 	uint32_t audio_playing_session_ = 0;
+	uint64_t audio_retired_frames_ = 0; // Retired frames of closed output streams at 48 kHz.
 	uint32_t next_audio_session_ = 1;
 	std::unique_ptr<VoiceSession> voice_;
 	std::array<uint32_t, 3> voice_buffers_{};
@@ -165,6 +166,7 @@ private:
 	Audio *find_audio(uint32_t session);
 	void close_audio();
 	void close_audio(Audio *audio);
+	void close_audio_output(Audio &audio);
 	void decode_audio(Audio &audio, const uint8_t *input, uint32_t length);
 	void pump_audio();
 	void pump_audio(Audio &audio);
