@@ -1844,6 +1844,27 @@ static void zz_ax_audio_close(zz9000_state *data)
     eng->play_gain = -1.0f;
 }
 
+static zz9000_sdk::Engine::VoiceControls zz_ax_voice_controls()
+{
+	zz9000_sdk::Engine::VoiceControls controls;
+	const int card = currprefs.soundcard;
+	if (!currprefs.soundcard_default && card >= 0 &&
+	    card < MAX_SOUND_DEVICES && sound_devices[card])
+		controls.device = static_cast<uint32_t>(sound_devices[card]->id);
+	const float master = (100 - std::clamp(currprefs.sound_volume_master, 0, 100)) / 100.0f;
+	const float board = (100 - std::clamp(currprefs.sound_volume_board, 0, 100)) / 100.0f;
+	controls.gain = sound_muted() || currprefs.produce_sound < 2 ? 0.0f : master * board;
+	controls.swap_channels = currprefs.sound_stereo_swap_ahi;
+	return controls;
+}
+
+void zz9000_set_voice_paused(bool paused)
+{
+	for (auto *board : zz9000_boards)
+		if (board && board->sdk)
+			board->sdk->set_voice_paused(paused);
+}
+
 static void zz_ax_audio_start(zz9000_state *data)
 {
     if (!data->ax_audio)
@@ -2292,6 +2313,10 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			break;
 		case ZZ_REG_AUDIO_CONFIG:
 			data->audio_play = (value & 1) != 0;
+#if defined(AHI) && !defined(LIBRETRO)
+			if (data->sdk)
+				data->audio_play = data->sdk->set_legacy_audio_playback(data->audio_play);
+#endif
 			data->audio_record = (value & 2) != 0;
 			if (!(data->audio_log_flags & (1u << 1))) {
 				data->audio_log_flags |= 1u << 1;
@@ -2770,6 +2795,10 @@ static void zz9000_configured(void *userdata, uae_u32 address)
 	data->configured = address;
 	data->sdk = new (std::nothrow) zz9000_sdk::Engine(
 		data->io_memory, data->memory, data->card_size);
+#if defined(AHI) && !defined(LIBRETRO)
+	if (data->sdk)
+		data->sdk->set_voice_controls_provider(zz_ax_voice_controls);
+#endif
 	if (!data->sdk)
 		write_log(_T("ZZ9000: failed to create SDK engine\n"));
 	write_log(_T("ZZ9000 %s configured at %08x (%u MB)\n"),

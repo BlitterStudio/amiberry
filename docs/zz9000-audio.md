@@ -46,6 +46,22 @@ pending is asserted again after Exec services the other source. Set
 `zz9000_int2=true` when the guest has `ENV:ZZ9K_INT2` so both installed
 drivers use `INTB_PORTS` (bit 3, level 2).
 
+## Hardware-mixing modes
+
+With the RC1 `zz9000ax.audio` driver and `zz9k.library` revision 42 or later,
+native builds expose the ZZ9000AX nearest, linear and cubic hardware-mixing
+AHI modes on both Zorro III and Zorro II. Use these modes for static samples,
+such as tracker or game sounds. Use the existing 16-bit stereo mode for
+streaming audio or microphone capture.
+
+The voice engine mixes up to 32 voices at 48 kHz. A voice session and legacy
+AX playback cannot own the board at the same time. The voice status's
+playing position advances as SDL consumes complete source periods, not as the
+engine renders ahead. It does not measure when the samples reach the DAC.
+Pausing emulation freezes the voice timeline. Changing the host audio device
+keeps the queued voice samples and playback position. Libretro does not
+advertise these modes.
+
 ## Validation
 
 Build Amiberry, then boot a ZZ9000 system drive using a configuration with a
@@ -64,6 +80,5 @@ subdriver: the guest booted, audio was heard, interrupt acknowledgements and
 SWAB kicks continued, and the TX sequence advanced beyond 1,250 with nonzero
 sample peaks. `ZZAXDuplexTest` passed full-duplex capture (240,000 frames, no
 callback type errors) with no sampler selected and with the host microphone,
-whose samples reached the guest's WAV file. The emulator currently models the
-legacy AHI register path, without the SDK audio fabric or DSP parameter
-operations.
+whose samples reached the guest's WAV file. The SDK audio fabric lease and
+DSP parameter operations remain unsupported.

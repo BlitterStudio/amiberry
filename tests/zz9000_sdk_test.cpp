@@ -6,11 +6,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <vector>
+#include "sysconfig.h"
 #ifdef HAVE_MPG123
 #include <cfenv>
 #include <fstream>
 #include <iterator>
-#include "sysconfig.h"
 #include "sysdeps.h"
 #include "options.h"
 #include "target.h"
@@ -471,6 +471,8 @@ int main(int argc, char **argv)
 	put32(payload, 0x500);
 	z2.call(0x0004, payload, 4,
 #if defined(HAVE_MPG123) || defined(AMIBERRY_WITH_FFMPEG)
+		0
+#elif defined(AHI) && !defined(LIBRETRO)
 		0
 #else
 		10
