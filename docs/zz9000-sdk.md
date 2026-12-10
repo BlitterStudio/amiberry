@@ -15,7 +15,7 @@ older firmware can use their existing fallback paths.
 | MPEG-2, WebM and Matroska media sessions, MPEG-2 in a Transport Stream | FFmpeg, Zorro III |
 | WebP stills and animations | libwebp with libwebpdemux (`USE_WEBP`, default on) |
 | JPEG/PNG sessions and one-shot PNG, MPEG-1 media (Program and Transport Stream), shared-buffer output, surfaces, console encoder | always built |
-| Raw DEFLATE, zlib, and gzip decompression | always built |
+| Raw DEFLATE, zlib, gzip, LZMA-alone, and LZMA2 decompression | always built |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
 genlock video input still uses it when both are enabled. Android, iOS and
@@ -198,10 +198,12 @@ service word only in a build that can serve this op.
 
 ## Decompression offload
 
-The codec service (`0x0600`–`0x0605`) supports raw DEFLATE, zlib, and gzip
-on both board models. `zz9k-archive` can offload supported payloads
-without moving archive parsing out of the guest. Amiberry does not
-advertise LZ4, LZMA, LZH, or batched decoding.
+The codec service (`0x0600`–`0x0605`) supports raw DEFLATE, zlib, gzip,
+LZMA-alone, and LZMA2 on both board models. `zz9k-archive` can offload
+`.lzma` payloads and supported `.7z` entries. The guest still parses archives;
+offload does not change which 7z layouts the guest tool can read. LZMA
+dictionaries are limited to 64 MiB per decoder. Amiberry does not advertise
+LZ4, LZH, or batched decoding.
 
 A one-shot decode writes into a shared destination, and a test request
 returns the decoded length and CRC32 without allocating that destination.

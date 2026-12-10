@@ -4,11 +4,8 @@ cd "$(dirname "$0")/.."
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zz9000_sdk_voice.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 # Build native AHI without any optional codecs, even when they are installed.
-# shellcheck disable=SC2046
-${CXX:-c++} -std=c++17 -Isrc -Isrc/include -Isrc/osdep \
-  $(pkg-config --cflags sdl3) -o "$tmp/test" \
-  tests/zz9000_sdk_voice_test.cpp src/zz9000_sdk*.cpp \
-  $(pkg-config --libs sdl3) -lz -lpthread
+. tests/lib/zz9000_sdk_build.sh
+ZZ9000_SDK_CORE_ONLY=1 zz9000_sdk_compile "$tmp/test" tests/zz9000_sdk_voice_test.cpp
 
 export SDL_AUDIO_FREQUENCY=48000 SDL_AUDIO_CHANNELS=2 SDL_AUDIO_FORMAT=S16LE
 export SDL_AUDIO_DEVICE_SAMPLE_FRAMES=480

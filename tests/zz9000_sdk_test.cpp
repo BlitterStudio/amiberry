@@ -89,6 +89,8 @@ struct Mailbox {
 
 namespace codec_test {
 constexpr uint32_t capability = 1u << 16;
+constexpr uint32_t lzma_alone_flag = 1u << 20, lzma2_flag = 1u << 28;
+constexpr uint32_t lzma_alone = 5, lzma2 = 6;
 constexpr uint32_t expect_end = 1, feed_input = 2, feed_eof = 1;
 constexpr uint32_t stream_end = 1, checksum_valid = 2, need_input = 4;
 constexpr uint32_t invalid_handle = 0xffffffffu;
@@ -97,6 +99,30 @@ constexpr uint32_t buffer_size = 128, src_offset = 3, dst_offset = 5;
 constexpr uint8_t sentinel = 0xa5;
 constexpr uint8_t plain[] = "ZZ9000\0codec: archive payload\0ZZ9000 codec: archive payload";
 constexpr uint32_t plain_size = sizeof(plain) - 1;
+
+// Generated offline with liblzma and a 4 KiB dictionary. The LZMA2 fixture
+// prefixes the raw stream with its dictionary property byte.
+constexpr uint8_t lzma_alone_marked[] = {
+	0x5d, 0x00, 0x10, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xff, 0x00, 0x2d, 0x60, 0xe0, 0x61, 0xa0, 0x00, 0x33, 0x2c, 0x5f, 0xba,
+	0x13, 0xf8, 0x8b, 0xf1, 0x2f, 0x32, 0x64, 0xcc, 0x30, 0x61, 0x7c, 0x59,
+	0x29, 0x54, 0x2e, 0xab, 0x13, 0x97, 0x2d, 0x20, 0x41, 0x63, 0xea, 0x77,
+	0x4a, 0xbe, 0xfa, 0xeb, 0xff, 0xfe, 0xfd, 0xd0, 0x00,
+};
+constexpr uint8_t lzma2_marked[] = {
+	0x00, 0xe0, 0x00, 0x3a, 0x00, 0x26, 0x5d, 0x00, 0x2d, 0x60, 0xe0, 0x61,
+	0xa0, 0x00, 0x33, 0x2c, 0x5f, 0xba, 0x13, 0xf8, 0x8b, 0xf1, 0x2f, 0x32,
+	0x64, 0xcc, 0x30, 0x61, 0x7c, 0x59, 0x29, 0x54, 0x2e, 0xab, 0x13, 0x97,
+	0x2d, 0x20, 0x41, 0x63, 0xea, 0x77, 0x48, 0xba, 0x20, 0x00, 0x00,
+};
+// LZMA1EXT with ext_flags=0 omits the marker; the .lzma header stores 59.
+constexpr uint8_t lzma_alone_markerless[] = {
+	0x5d, 0x00, 0x10, 0x00, 0x00, 0x3b, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	0x00, 0x00, 0x2d, 0x60, 0xe0, 0x61, 0xa0, 0x00, 0x33, 0x2c, 0x5f, 0xba,
+	0x13, 0xf8, 0x8b, 0xf1, 0x2f, 0x32, 0x64, 0xcc, 0x30, 0x61, 0x7c, 0x59,
+	0x29, 0x54, 0x2e, 0xab, 0x13, 0x97, 0x2d, 0x20, 0x41, 0x63, 0xea, 0x77,
+	0x48, 0xba, 0x20, 0x00,
+};
 
 const uint8_t *call_words(Mailbox &mailbox, uint16_t opcode, uint16_t length,
                           std::initializer_list<uint32_t> words, uint16_t status = 0)
@@ -144,8 +170,10 @@ void check_service(Mailbox &mailbox)
 	assert(get16(reply + 10) == 48);
 	const auto *info = reply + 16;
 	assert(get32(info) == 0x0600 && get32(info + 4) == 0x00020000);
-	// Firmware service, raw/zlib/gzip, checksum, TEST, STREAM, and FEED.
-	assert(get32(info + 8) == capability && get32(info + 12) == (1u | (7u << 16) | (0x7fu << 21)));
+	// RC1 catalogue flags are not derived from the algorithm numbers: bit 21
+	// is CHECKSUM, and LZMA2 has its own flag at bit 28.
+	constexpr uint32_t flags = 1u | (7u << 16) | lzma_alone_flag | (0x7fu << 21) | lzma2_flag;
+	assert(get32(info + 8) == capability && get32(info + 12) == flags);
 	assert(get32(info + 16) == 0x0600 && get32(info + 20) == 6 && get32(info + 24) == 48);
 	constexpr char name[] = "codec";
 	assert(std::equal(std::begin(name), std::end(name), info + 28));
@@ -169,9 +197,11 @@ uint32_t begin(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t limit,
 	return session;
 }
 
-void check_stream(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm, bool fed)
+void check_stream(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm,
+                  bool fed, bool split_marker = true, uint32_t read_size = 11)
 {
-	constexpr uint32_t read_size = 11;
+	const uint32_t header_size = algorithm == lzma_alone ? 13 : algorithm == lzma2 ? 1 : 0;
+	const uint32_t prefix = header_size ? header_size : 2;
 	const uint32_t session = begin(mailbox, fed ? invalid_handle : src,
 	                               fed ? 0u : length, plain_size, algorithm, fed);
 	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
@@ -180,15 +210,26 @@ void check_stream(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst,
 	for (uint32_t i = 0; i < plain_size + length + 1; ++i) {
 		if (flags & need_input) {
 			assert(fed && supplied < length && supplied == consumed);
-			// Split the header and leave the last byte for a separate EOF feed.
-			const uint32_t chunk = supplied < 2 || supplied == length - 1 ? 1 : length - supplied - 1;
+			// A full-size destination isolates the exact-limit split marker
+			// case. Small reads may still owe output from a decoded match.
+			if (header_size && read_size == plain_size && split_marker && supplied == length - 1)
+				assert(produced == plain_size);
+			const uint32_t tail = split_marker && supplied < length - 1 ? 1 : 0;
+			const uint32_t chunk = supplied < prefix ? 1 : length - supplied - tail;
 			const uint32_t eof = supplied + chunk == length ? feed_eof : 0;
 			const auto *result = call(mailbox, 0x0605, {session, src, src_offset + supplied, chunk, eof});
-			assert(get32(result) == session && get32(result + 4) == consumed && get32(result + 8) == 0);
+			const bool header_only = supplied < header_size;
+			const uint32_t fed_consumed = header_only ? supplied + chunk : consumed;
+			assert(get32(result) == session && get32(result + 4) == fed_consumed && get32(result + 8) == 0);
 			assert(get32(result + 16) == algorithm && get32(result + 20) == need_input);
-			// FEED's NEED_INPUT does not let the caller replace a pending chunk.
-			if (supplied == 0)
-				call(mailbox, 0x0605, {session, src, src_offset + chunk, 1, 0}, bad_request);
+			// FEED consumes the codec header immediately; only payload is pending.
+			if (header_only) {
+				supplied += chunk;
+				consumed = fed_consumed;
+				continue;
+			}
+			if (supplied == header_size)
+				call(mailbox, 0x0605, {session, src, src_offset + supplied + chunk, 1, 0}, bad_request);
 			supplied += chunk;
 		}
 		std::fill(out - 1, out + read_size + 1, sentinel);
@@ -235,7 +276,7 @@ void check_errors(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst,
 	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit});
 	call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit}, bad_request);
 
-	for (uint32_t excluded : {4u, 5u, 6u, 7u, 8u, 9u, 10u}) // LZ4, LZMA and LZH
+	for (uint32_t excluded : {4u, 7u, 8u, 9u, 10u}) // LZ4 and LZH
 		call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, excluded, expect_end}, unsupported);
 	call(mailbox, 0x0600, {src, src_offset, length, dst, dst_offset, spare_limit, algorithm, feed_input}, unsupported);
 	call(mailbox, 0x0601, {src, src_offset, length, spare_limit, algorithm, feed_input}, unsupported);
@@ -247,7 +288,8 @@ void check_errors(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst,
 void check_lifetime(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm)
 {
 	mailbox.client = 5;
-	const uint32_t released = begin(mailbox, invalid_handle, 0, plain_size, algorithm, true);
+	const uint32_t released = begin(mailbox, src, length, plain_size, algorithm);
+	call(mailbox, 0x0603, {released, dst, dst_offset, 1});
 	mailbox.client = 6;
 	const uint32_t kept = begin(mailbox, src, length, plain_size, algorithm);
 	assert(kept != released);
@@ -261,6 +303,99 @@ void check_lifetime(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t ds
 	mailbox.request_id = mailbox.completion_head = 0;
 	call(mailbox, 0x0604, {kept}, bad_handle);
 	mailbox.client = 0;
+}
+
+void check_member(Mailbox &mailbox, uint32_t src, uint32_t dst, const uint8_t *bytes,
+                  uint32_t length, uint32_t algorithm)
+{
+	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
+	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
+	std::copy_n(bytes, length, in);
+	std::fill_n(in + length, 2, 0x7e); // A member's trailing bytes are not consumed.
+	std::fill(out - 1, out + plain_size + 1, sentinel);
+	check_result(call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}),
+	             length, plain_size, algorithm);
+	assert(std::equal(bytes, bytes + length, in));
+	assert(std::all_of(out - 1, out + plain_size + 1, [](uint8_t b) { return b == sentinel; }));
+	check_result(call(mailbox, 0x0600,
+	                  {src, src_offset, length + 2, dst, dst_offset, plain_size, algorithm, expect_end}),
+	             length, plain_size, algorithm);
+	assert(std::equal(plain, plain + plain_size, out) && out[-1] == sentinel && out[plain_size] == sentinel);
+}
+
+void check_lzma_errors(Mailbox &mailbox, uint32_t src, uint32_t length, uint32_t dst, uint32_t algorithm)
+{
+	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
+	auto *out = mailbox.sdk.buffer_data(dst) + dst_offset;
+	constexpr uint32_t short_limit = plain_size - 1, spare_limit = plain_size + 1;
+	const auto reject = [&](uint32_t size, uint32_t limit, uint16_t status) {
+		call(mailbox, 0x0600, {src, src_offset, size, dst, dst_offset, limit, algorithm, expect_end}, status);
+		call(mailbox, 0x0601, {src, src_offset, size, limit, algorithm, expect_end}, status);
+	};
+	out[short_limit] = sentinel;
+	reject(length, short_limit, no_memory);
+	assert(out[short_limit] == sentinel);
+	const uint32_t capped = begin(mailbox, src, length, short_limit, algorithm);
+	call(mailbox, 0x0603, {capped, dst, dst_offset, spare_limit}, no_memory);
+	assert(out[short_limit] == sentinel);
+
+	reject(length - 1, spare_limit, bad_request); // EOF before the end marker.
+	const uint32_t truncated = begin(mailbox, invalid_handle, 0, spare_limit, algorithm, true);
+	if (algorithm == lzma_alone) {
+		call(mailbox, 0x0605, {truncated, src, src_offset, 12, feed_eof}, bad_request);
+	} else {
+		call(mailbox, 0x0605, {truncated, src, src_offset, 1, feed_eof});
+		call(mailbox, 0x0603, {truncated, dst, dst_offset, spare_limit}, bad_request);
+	}
+	call(mailbox, 0x0604, {truncated}, bad_handle);
+
+	const auto property = in[0];
+	in[0] = algorithm == lzma_alone ? 0xff : 41;
+	reject(length, spare_limit, unsupported);
+	in[0] = property;
+
+	auto &dict = in[algorithm == lzma_alone ? 4 : 0];
+	const auto small_dict = dict;
+	dict = algorithm == lzma_alone ? 0x04 : 29; // 64 MiB + 4 KiB, or 96 MiB.
+	reject(length, spare_limit, no_memory);
+	dict = small_dict;
+}
+
+void check_lzma(Mailbox &mailbox, uint32_t src, uint32_t dst)
+{
+	for (const auto algorithm : {lzma_alone, lzma2}) {
+		const auto *bytes = algorithm == lzma_alone ? lzma_alone_marked : lzma2_marked;
+		const uint32_t length = algorithm == lzma_alone ? sizeof(lzma_alone_marked) : sizeof(lzma2_marked);
+		check_member(mailbox, src, dst, bytes, length, algorithm);
+		check_stream(mailbox, src, length, dst, algorithm, false);
+		check_stream(mailbox, src, length, dst, algorithm, true);
+		check_stream(mailbox, src, length, dst, algorithm, true, true, plain_size);
+		check_lzma_errors(mailbox, src, length, dst, algorithm);
+	}
+
+	// A declared size may accompany the end marker, but must agree with it.
+	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
+	const uint32_t length = sizeof(lzma_alone_marked);
+	std::copy_n(lzma_alone_marked, length, in);
+	std::fill_n(in + 5, 8, 0);
+	in[5] = plain_size;
+	const auto test_size = [&](uint16_t status = 0) {
+		return call(mailbox, 0x0601, {src, src_offset, length, plain_size + 1, lzma_alone, expect_end}, status);
+	};
+	check_result(test_size(), length, plain_size, lzma_alone);
+	for (const uint32_t declared : {plain_size - 1, plain_size + 1}) {
+		in[5] = static_cast<uint8_t>(declared);
+		test_size(bad_request);
+	}
+	in[5] = plain_size;
+	in[9] = 1; // High half of the LE64 size is significant.
+	test_size(no_memory);
+
+	const uint32_t markerless_length = sizeof(lzma_alone_markerless);
+	check_member(mailbox, src, dst, lzma_alone_markerless, markerless_length, lzma_alone);
+	check_stream(mailbox, src, markerless_length, dst, lzma_alone, false);
+	check_stream(mailbox, src, markerless_length, dst, lzma_alone, true, false);
+	check_lifetime(mailbox, src, markerless_length, dst, lzma_alone);
 }
 
 void check_z3(Mailbox &mailbox)
@@ -283,23 +418,15 @@ void check_z3(Mailbox &mailbox)
 	for (uint32_t algorithm = 1; algorithm <= 3; ++algorithm) {
 		const auto bytes = encode(window_bits[algorithm - 1]);
 		const auto length = static_cast<uint32_t>(bytes.size());
-		std::copy(bytes.begin(), bytes.end(), in);
-		std::fill_n(in + length, 2, 0x7e); // A member's trailing bytes are not consumed.
-		std::fill(out - 1, out + plain_size + 1, sentinel);
-		check_result(call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}),
-		             length, plain_size, algorithm);
-		assert(std::equal(bytes.begin(), bytes.end(), in) && out[0] == sentinel);
-		check_result(call(mailbox, 0x0600, {src, src_offset, length + 2, dst, dst_offset, plain_size, algorithm, expect_end}),
-		             length, plain_size, algorithm);
-		assert(std::equal(plain, plain + plain_size, out) && out[-1] == sentinel && out[plain_size] == sentinel);
+		check_member(mailbox, src, dst, bytes.data(), length, algorithm);
 		check_stream(mailbox, src, length, dst, algorithm, false);
 		check_stream(mailbox, src, length, dst, algorithm, true);
 		if (algorithm == 3) {
 			check_errors(mailbox, src, length, dst, algorithm);
 			assert(std::equal(bytes.begin(), bytes.end(), in)); // Rejected overlap did not clobber input.
-			check_lifetime(mailbox, src, length, dst, algorithm);
 		}
 	}
+	check_lzma(mailbox, src, dst);
 }
 
 void check_z2(Mailbox &mailbox)
