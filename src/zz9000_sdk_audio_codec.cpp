@@ -1,7 +1,8 @@
 /*
- * FFmpeg-backed FLAC and Vorbis decoder for the ZZ9000 SDK stream service.
+ * Host MP3, FLAC and Vorbis decoders for the ZZ9000 SDK stream service.
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
+#include "sysconfig.h"
 #include "zz9000_sdk_audio_codec.h"
 #include "zz9000_sdk_internal.h"
 
@@ -9,7 +10,12 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <vector>
+#if defined(AHI) && !defined(LIBRETRO) && defined(HAVE_MPG123) && defined(AMIBERRY_WITH_FFMPEG)
+#define ZZ9000_CODEC_MPG123
+#include <mpg123.h>
+#endif
 #ifdef AMIBERRY_WITH_FFMPEG
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -36,6 +42,14 @@ struct AudioCodecDecoder::Impl {
 	std::vector<uint8_t> output;
 	size_t output_pos = 0;
 	size_t output_size() const { return output.size() - output_pos; }
+	void compact_output()
+	{
+		// Small high-water passes can publish one frame at a time.
+		if (output_pos && output_pos >= output_size()) {
+			output.erase(output.begin(), output.begin() + output_pos);
+			output_pos = 0;
+		}
+	}
 	std::vector<uint8_t> packet;
 	std::vector<uint8_t> parse_buffer;
 	uint32_t metadata_remaining = 0;
@@ -59,6 +73,13 @@ struct AudioCodecDecoder::Impl {
 	SwrContext *resampler = nullptr;
 	AVFrame *frame = nullptr;
 #endif
+#ifdef ZZ9000_CODEC_MPG123
+	mpg123_handle *mp3 = nullptr;
+	size_t mp3_buffered = 0;
+	size_t mp3_tag_remaining = 0;
+	std::array<uint8_t, 10> mp3_prefix{};
+	size_t mp3_prefix_size = 0;
+#endif
 };
 
 AudioCodecDecoder::AudioCodecDecoder(uint32_t codec, uint32_t output_format,
@@ -72,6 +93,10 @@ AudioCodecDecoder::AudioCodecDecoder(uint32_t codec, uint32_t output_format,
 
 AudioCodecDecoder::~AudioCodecDecoder()
 {
+#ifdef ZZ9000_CODEC_MPG123
+	if (impl_->mp3)
+		mpg123_delete(impl_->mp3);
+#endif
 #ifdef AMIBERRY_WITH_FFMPEG
 	if (impl_) {
 		av_parser_close(impl_->parser);
@@ -82,15 +107,219 @@ AudioCodecDecoder::~AudioCodecDecoder()
 #endif
 }
 
+#ifdef ZZ9000_CODEC_MPG123
+namespace {
+
+// The MinGW DLL does not export the legacy _64 aliases selected by
+// _FILE_OFFSET_BITS=64. mpg123 1.32 added a fixed-width API.
+#if MPG123_API_VERSION >= 48
+constexpr auto mp3_decode_frame = mpg123_decode_frame64;
+constexpr auto mp3_set_filesize = mpg123_set_filesize64;
+constexpr auto mp3_framelength = mpg123_framelength64;
+constexpr auto mp3_tellframe = mpg123_tellframe64;
+#else
+constexpr auto mp3_decode_frame = mpg123_decode_frame;
+constexpr auto mp3_set_filesize = mpg123_set_filesize;
+constexpr auto mp3_framelength = mpg123_framelength;
+constexpr auto mp3_tellframe = mpg123_tellframe;
+#endif
+
+uint16_t mp3_error(mpg123_handle *decoder, int result)
+{
+	const int error = result == MPG123_ERR ? mpg123_errcode(decoder) : result;
+	if (error == MPG123_BAD_OUTFORMAT)
+		return unsupported;
+	return error == MPG123_OUT_OF_MEM ? no_memory : io_error;
+}
+
+uint16_t open_mp3(AudioCodecDecoder::Impl &state)
+{
+	if (state.output_format != pcm_s16le)
+		return unsupported;
+	HostNearestRounding host_rounding;
+	static const bool mpg123_ready = mpg123_init() == MPG123_OK;
+	if (!mpg123_ready)
+		return io_error;
+	int error = MPG123_OK;
+	state.mp3 = mpg123_new(nullptr, &error);
+	if (!state.mp3)
+		return mp3_error(nullptr, error);
+	// Preserve the native rate, channel count and mpg123's default gapless
+	// handling of Xing/Info data. ID3 metadata isn't needed for playback.
+	bool configured = mpg123_format_none(state.mp3) == MPG123_OK &&
+		mpg123_param(state.mp3, MPG123_RESYNC_LIMIT, -1, 0) == MPG123_OK &&
+		mpg123_param(state.mp3, MPG123_ADD_FLAGS, MPG123_QUIET | MPG123_SKIP_ID3V2, 0) ==
+			MPG123_OK;
+	for (const long rate : {8000L, 11025L, 12000L, 16000L, 22050L, 24000L,
+	                       32000L, 44100L, 48000L})
+		configured = configured && mpg123_format(state.mp3, rate, MPG123_MONO | MPG123_STEREO,
+			MPG123_ENC_SIGNED_16) == MPG123_OK;
+	const int result = configured ? mpg123_open_feed(state.mp3) : MPG123_ERR;
+	return result == MPG123_OK ? ok : mp3_error(state.mp3, result);
+}
+
+uint16_t feed_mp3(AudioCodecDecoder::Impl &state, const uint8_t *data, size_t length)
+{
+	// With a valid feeder, a nonempty bounded span can fail only when
+	// mpg123 cannot allocate its next input block (no specific error code).
+	if (mpg123_feed(state.mp3, data, length) != MPG123_OK)
+		return no_memory;
+	state.mp3_buffered += length;
+	return ok;
+}
+
+uint16_t append_mp3(AudioCodecDecoder::Impl &state, const uint8_t *data, size_t length)
+{
+	while (!state.mp3 && length) {
+		if (state.mp3_tag_remaining) {
+			const size_t skip = std::min(state.mp3_tag_remaining, length);
+			state.mp3_tag_remaining -= skip;
+			data += skip;
+			length -= skip;
+			continue;
+		}
+
+		// In feed mode even MPG123_SKIP_ID3V2 waits for an entire tag.
+		// Drop leading tags incrementally so cover art cannot fill the ring.
+		auto &prefix = state.mp3_prefix;
+		auto &used = state.mp3_prefix_size;
+		const size_t target = used < 3 ? 3 : prefix.size();
+		const size_t take = std::min(target - used, length);
+		std::memcpy(prefix.data() + used, data, take);
+		used += take;
+		data += take;
+		length -= take;
+		if (used < target)
+			return ok;
+		if (used == 3) {
+			if (std::memcmp(prefix.data(), "ID3", 3) == 0)
+				continue;
+			const uint16_t status = open_mp3(state);
+			if (status != ok)
+				return status;
+			const uint16_t fed = feed_mp3(state, prefix.data(), used);
+			used = 0;
+			if (fed != ok)
+				return fed;
+			break;
+		}
+		if (prefix[3] == 0xff || prefix[4] == 0xff ||
+		    ((prefix[6] | prefix[7] | prefix[8] | prefix[9]) & 0x80))
+			return io_error;
+		state.mp3_tag_remaining = (static_cast<size_t>(prefix[6]) << 21) |
+			(static_cast<size_t>(prefix[7]) << 14) |
+			(static_cast<size_t>(prefix[8]) << 7) | prefix[9];
+		if (prefix[5] & 0x10)
+			state.mp3_tag_remaining += 10;
+		used = 0;
+	}
+	return length ? feed_mp3(state, data, length) : ok;
+}
+
+uint16_t process_mp3(AudioCodecDecoder::Impl &state)
+{
+	if (state.flushed)
+		return ok;
+	if (!state.mp3) {
+		if (state.eof && (state.mp3_prefix_size || state.mp3_tag_remaining))
+			return io_error;
+		state.flushed = state.eof;
+		return ok;
+	}
+
+	int result = MPG123_OK;
+	bool retry_final_frame = state.eof;
+	while (state.output_size() < state.output_limit) {
+		unsigned char *pcm = nullptr;
+		size_t bytes = 0;
+		result = mp3_decode_frame(state.mp3, nullptr, &pcm, &bytes);
+		if (result == MPG123_NEW_FORMAT) {
+			long rate = 0;
+			int channels = 0, encoding = 0;
+			const int format = mpg123_getformat(state.mp3, &rate, &channels, &encoding);
+			if (format != MPG123_OK)
+				return mp3_error(state.mp3, format);
+			if (rate < 8000 || rate > 48000 || (channels != 1 && channels != 2) ||
+			    encoding != MPG123_ENC_SIGNED_16 ||
+			    (state.sample_rate && (state.sample_rate != static_cast<uint32_t>(rate) ||
+			     state.channels != static_cast<uint32_t>(channels))))
+				return unsupported;
+			state.sample_rate = static_cast<uint32_t>(rate);
+			state.channels = static_cast<uint32_t>(channels);
+			continue;
+		}
+		if (result == MPG123_NEED_MORE) {
+			// A single complete frame can end before the parser has the
+			// next header it wants for initial sync. Retry only after EOF,
+			// so normal sync and free-format inference stay enabled.
+			if (retry_final_frame && !state.sample_rate) {
+				retry_final_frame = false;
+				if (mpg123_param(state.mp3, MPG123_ADD_FLAGS, MPG123_NO_READAHEAD, 0) != MPG123_OK)
+					return io_error;
+				continue;
+			}
+			break;
+		}
+		if (result != MPG123_OK)
+			return mp3_error(state.mp3, result);
+		if (!bytes)
+			continue; // A frame entirely trimmed by gapless playback.
+		const uint16_t endian = 1;
+		if (*reinterpret_cast<const unsigned char *>(&endian) == 0)
+			for (size_t i = 0; i < bytes; i += 2)
+				std::swap(pcm[i], pcm[i + 1]);
+		// One MPEG audio frame at most above the staging limit.
+		state.compact_output();
+		state.output.insert(state.output.end(), pcm, pcm + bytes);
+	}
+
+	long buffered = 0;
+	if (mpg123_getstate(state.mp3, MPG123_BUFFERFILL, &buffered, nullptr) != MPG123_OK)
+		return io_error;
+	state.mp3_buffered = static_cast<size_t>(buffered);
+	if (result != MPG123_NEED_MORE)
+		return ok; // Output backpressure, not the end of the bitstream.
+	if (!state.eof)
+		return state.mp3_buffered == state.input_limit ? io_error : ok;
+	// Like RC1, discard undecodable padding and tags after complete audio.
+	// With the file size unset, framelength is the Xing/Info frame count
+	// when present. A shortfall is missing audio, not trailing metadata.
+	if (!state.sample_rate)
+		return io_error;
+	mp3_set_filesize(state.mp3, 0);
+	if (mp3_framelength(state.mp3) != mp3_tellframe(state.mp3))
+		return io_error;
+	state.flushed = true;
+	return ok;
+}
+
+} // namespace
+#endif
+
 void AudioCodecDecoder::append(const uint8_t *data, size_t length)
 {
-	// FEED refuses input that does not fit the session's input ring, so the
-	// retained input never exceeds the ring.
-	if (impl_->input.size() + length > impl_->input_limit + 65536u) {
+	if (!length || impl_->status != ok)
+		return;
+#ifdef ZZ9000_CODEC_MPG123
+	if (impl_->codec == 1) {
+		if (length > impl_->input_limit - input_size()) {
+			impl_->status = io_error;
+			return;
+		}
+		impl_->status = append_mp3(*impl_, data, length);
+		return;
+	}
+#endif
+	// FLAC and Vorbis may retain a partial packet past the input ring.
+	if (length > static_cast<size_t>(impl_->input_limit) + 65536 - impl_->input.size()) {
 		impl_->status = io_error;
 		return;
 	}
-	impl_->input.insert(impl_->input.end(), data, data + length);
+	try {
+		impl_->input.insert(impl_->input.end(), data, data + length);
+	} catch (const std::bad_alloc &) {
+		impl_->status = no_memory;
+	}
 }
 
 #ifdef AMIBERRY_WITH_FFMPEG
@@ -190,12 +419,7 @@ uint16_t append_frame(AudioCodecDecoder::Impl &state)
 		for (size_t offset = 0; offset < converted.size(); offset += width)
 			std::reverse(converted.begin() + static_cast<std::ptrdiff_t>(offset),
 				converted.begin() + static_cast<std::ptrdiff_t>(offset + width));
-	// Small high-water passes can publish one frame at a time. Compact
-	// only when at least half the staging buffer has been consumed.
-	if (state.output_pos && state.output_pos >= state.output_size()) {
-		state.output.erase(state.output.begin(), state.output.begin() + state.output_pos);
-		state.output_pos = 0;
-	}
+	state.compact_output();
 	state.output.insert(state.output.end(), converted.begin(), converted.end());
 	state.decoded_frames += written;
 	return ok;
@@ -560,17 +784,32 @@ size_t output_cap(const AudioCodecDecoder::Impl &state)
 uint16_t AudioCodecDecoder::decode(bool eof)
 {
 	impl_->eof = impl_->eof || eof;
-#ifdef AMIBERRY_WITH_FFMPEG
-	HostNearestRounding host_rounding;
-	if (impl_->status == ok)
-		impl_->status = impl_->codec == 2 ? process_flac(*impl_) : process_vorbis(*impl_);
-	// Only output backpressure leaves work that can progress without more
-	// input; a partial frame or Ogg page needs the next feed.
-	impl_->blocked = impl_->output_size() >= output_cap(*impl_);
-	return impl_->status;
-#else
-	return unsupported;
+	if (impl_->status != ok)
+		return impl_->status;
+	try {
+#ifdef ZZ9000_CODEC_MPG123
+		if (impl_->codec == 1) {
+			HostNearestRounding host_rounding;
+			impl_->status = process_mp3(*impl_);
+			impl_->blocked = impl_->output_size() >= impl_->output_limit;
+			return impl_->status;
+		}
 #endif
+#ifdef AMIBERRY_WITH_FFMPEG
+		if (impl_->codec == 2 || impl_->codec == 3) {
+			HostNearestRounding host_rounding;
+			impl_->status = impl_->codec == 2 ? process_flac(*impl_) : process_vorbis(*impl_);
+			// A partial frame or Ogg page needs the next feed; only
+			// output backpressure leaves work that can proceed without it.
+			impl_->blocked = impl_->output_size() >= output_cap(*impl_);
+			return impl_->status;
+		}
+#endif
+		impl_->status = unsupported;
+	} catch (const std::bad_alloc &) {
+		impl_->status = no_memory;
+	}
+	return impl_->status;
 }
 
 uint32_t AudioCodecDecoder::sample_rate() const { return impl_->sample_rate; }
@@ -606,7 +845,18 @@ bool AudioCodecDecoder::has_pending() const
 {
 	return pcm_size() != 0 || (impl_->blocked && !impl_->flushed);
 }
-size_t AudioCodecDecoder::input_size() const { return impl_->input.size(); }
+bool AudioCodecDecoder::finished() const
+{
+	return impl_->flushed || impl_->status != ok;
+}
+size_t AudioCodecDecoder::input_size() const
+{
+#ifdef ZZ9000_CODEC_MPG123
+	if (impl_->codec == 1)
+		return impl_->mp3_buffered + impl_->mp3_prefix_size;
+#endif
+	return impl_->input.size();
+}
 void AudioCodecDecoder::consume_pcm(size_t length)
 {
 	impl_->output_pos += length;

@@ -45,16 +45,17 @@ pending is asserted again after Exec services the other source. Set
 `zz9000_int2=true` when the guest has `ENV:ZZ9K_INT2` so both installed
 drivers use `INTB_PORTS` (bit 3, level 2).
 
-## WHDLoad CD audio (WAV)
+## WHDLoad CD audio
 
 Use WHDLoad 21 or later with a `WHDLoad.Audio` plugin that includes the
 ZZ9000AX driver, `zz9k.library` 2.44 or later, and a Zorro III ZZ9000.
 Enable INT2 in both the Amiberry configuration and the guest. The card's
 vblank interrupt continues while the game uses the native chipset display.
-Point WHDLoad's `Audio` option at a directory containing `track01.wav`
-through `track99.wav` as needed. The plugin accepts 44.1 kHz PCM WAV in
-8-bit or 16-bit mono or stereo; the slave must use `resload_Audio`.
-Compressed tracks are not supported by the emulated ring.
+Point WHDLoad's `Audio` option at a directory with tracks numbered `track01`
+through `track99`. Builds with mpg123 and FFmpeg accept FLAC, 44.1 kHz PCM
+WAV, MP3 and Ogg Vorbis. When files share a track number, the plugin picks
+the first in that order. On other builds it looks for WAV only. WAV tracks
+can use 8-bit or 16-bit mono or stereo. The slave must use `resload_Audio`.
 
 On Zorro III the RC1 AHI driver also uses PCM rings for playback. It can
 still use the legacy registers for capture. Older drivers and Zorro II

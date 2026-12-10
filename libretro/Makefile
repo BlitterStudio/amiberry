@@ -371,6 +371,7 @@ SOURCES_CORE := $(AMIBERRY_DIR)/src/a2065.cpp \
                $(AMIBERRY_DIR)/src/zz9000.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_audio_codec.cpp \
+               $(AMIBERRY_DIR)/src/zz9000_sdk_codec_ring.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_webp.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_media_av.cpp \
                $(AMIBERRY_DIR)/src/zz9000_sdk_console.cpp \
