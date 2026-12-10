@@ -19,7 +19,8 @@ flac_long="${TMPDIR:-/tmp}/zz9000_sdk_audio_flac_long.$$.flac"
 flac_long_ref="${TMPDIR:-/tmp}/zz9000_sdk_audio_flac_long.$$.s16le"
 id3_mp3="${TMPDIR:-/tmp}/zz9000_sdk_audio_id3_test.$$.mp3"
 flac_reduce="${TMPDIR:-/tmp}/zz9000_sdk_audio_reduce.$$.flac"
-trap 'rm -f "$out" "$mp3" "$mono_mp3" "$low_mp3" "$flac16" "$flac24" "$vorbis" "$flac16_ref" "$flac24_ref" "$vorbis_ref" "$picture_png" "$flac_picture" "$vorbis_long" "$vorbis_long_ref" "$flac_long" "$flac_long_ref" "$id3_mp3" "$flac_reduce"' EXIT
+single_mp3="${TMPDIR:-/tmp}/zz9000_sdk_audio_single_frame.$$.mp3"
+trap 'rm -f "$out" "$mp3" "$mono_mp3" "$low_mp3" "$flac16" "$flac24" "$vorbis" "$flac16_ref" "$flac24_ref" "$vorbis_ref" "$flac_picture" "$vorbis_long" "$vorbis_long_ref" "$flac_long" "$flac_long_ref" "$id3_mp3" "$flac_reduce" "$single_mp3"' EXIT
 # FFmpeg builds without libvorbis (Homebrew 9.x) still ship the native
 # experimental Vorbis encoder; it needs stereo input and -strict -2.
 vorbis_args=libvorbis
@@ -31,6 +32,8 @@ if ! grep -q libvorbis <<<"$encoders"; then
 fi
 ffmpeg -nostdin -loglevel error -f lavfi -i 'sine=frequency=440:duration=0.35' \
   -ar 48000 -ac 2 -b:a 128k "$mp3"
+ffmpeg -nostdin -loglevel error -f lavfi -i 'sine=frequency=440:sample_rate=48000' \
+  -ac 2 -b:a 128k -frames:a 1 -write_xing 0 -id3v2_version 0 "$single_mp3"
 ffmpeg -nostdin -loglevel error -f lavfi -i 'sine=frequency=440:duration=0.2' \
   -ar 44100 -ac 1 -b:a 64k "$mono_mp3"
 ffmpeg -nostdin -loglevel error -f lavfi -i 'sine=frequency=440:duration=0.2' \
@@ -70,4 +73,4 @@ ffmpeg -nostdin -loglevel error -f lavfi \
 zz9000_sdk_compile "$out" tests/zz9000_sdk_test.cpp libmpg123 -DHAVE_MPG123
 # SDL3 reads SDL_AUDIO_DRIVER first and SDL2 only SDL_AUDIODRIVER, so set both
 # or an inherited SDL3 name wins.
-SDL_AUDIO_DRIVER=dummy SDL_AUDIODRIVER=dummy "$out" "$mp3" "$mono_mp3" "$low_mp3" "$flac16" "$flac24" "$vorbis" "$flac16_ref" "$flac24_ref" "$vorbis_ref" "$flac_picture" "$vorbis_long" "$vorbis_long_ref" "$flac_long" "$flac_long_ref" "$id3_mp3" "$flac_reduce"
+SDL_AUDIO_DRIVER=dummy SDL_AUDIODRIVER=dummy "$out" "$mp3" "$mono_mp3" "$low_mp3" "$flac16" "$flac24" "$vorbis" "$flac16_ref" "$flac24_ref" "$vorbis_ref" "$flac_picture" "$vorbis_long" "$vorbis_long_ref" "$flac_long" "$flac_long_ref" "$id3_mp3" "$flac_reduce" "$single_mp3"

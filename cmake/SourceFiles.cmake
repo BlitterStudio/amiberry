@@ -59,6 +59,7 @@ set(SOURCE_FILES
         src/zz9000.cpp
         src/zz9000_sdk.cpp
         src/zz9000_sdk_audio_codec.cpp
+        src/zz9000_sdk_codec_ring.cpp
         src/zz9000_sdk_webp.cpp
         src/zz9000_sdk_media_av.cpp
         src/zz9000_sdk_console.cpp

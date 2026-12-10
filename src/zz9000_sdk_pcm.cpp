@@ -1,5 +1,5 @@
 /*
- * ZZ9000AX SDK direct-ring PCM leases (zz9000-firmware v3.0.0-rc1).
+ * ZZ9000AX SDK direct-ring leases (zz9000-firmware v3.0.0-rc1).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "sysconfig.h"
@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <new>
+#include <utility>
 
 #if defined(AHI) && !defined(LIBRETRO)
 #include <SDL3/SDL.h>
@@ -31,6 +33,7 @@ static_assert(control_bytes + ring_bytes <= slot_stride);
 constexpr uint32_t source_rate = 1;
 constexpr uint32_t source_s16be = 2;
 constexpr uint32_t idle_paused = 4;
+constexpr uint32_t codec_stream = 8;
 constexpr uint32_t producer_paused = 1;
 constexpr uint32_t hold_reset = 1;
 constexpr uint32_t slot_free = 0;
@@ -64,8 +67,9 @@ uint32_t age_ms(uint64_t elapsed_us)
 }
 
 struct ProducerLine {
-	uint32_t heartbeat, flags, marker;
-	uint64_t write, start;
+	uint32_t heartbeat, flags;
+	uint64_t write;
+	CodecRing::Marker stream;
 };
 
 enum class Publication { unchanged, invalid, valid };
@@ -84,8 +88,12 @@ Publication read_producer(const uint8_t *control, uint32_t generation,
 	line.write = read64(control + 8);
 	line.heartbeat = be32(control + 16);
 	line.flags = be32(control + 20);
-	line.marker = be32(control + 24);
-	line.start = read64(control + 32);
+	line.stream.serial = be32(control + 24);
+	line.stream.codec = be32(control + 28);
+	line.stream.start = read64(control + 32);
+	line.stream.flags = be32(control + 40);
+	line.stream.param = be32(control + 44);
+	line.stream.gain = be32(control + 48);
 	std::atomic_signal_fence(std::memory_order_acq_rel);
 	if (be32(control) != seq)
 		return Publication::unchanged;
@@ -142,16 +150,31 @@ unsigned PcmFabric::Slot::pending() const
 	return static_cast<unsigned>((submitted - credit) / period_bytes);
 }
 
+uint64_t PcmFabric::Slot::guest_credit() const
+{
+	return codec ? codec->input_credit() : credit;
+}
+
 void PcmFabric::Slot::publish(uint32_t status)
 {
 	auto *fw = control + line_bytes;
+	const auto stream = codec ? codec->status() : CodecRing::Status{marker, 0, 0, 0, 0};
+	const auto cursor = guest_credit();
+	if (codec && status == ok && be32(fw + 4) == generation && read64(fw + 8) == cursor &&
+	    be32(fw + 20) == stream.serial && be32(fw + 24) == stream.state &&
+	    be32(fw + 28) == stream.error && be32(fw + 32) == stream.rate && be32(fw + 36) == stream.channels)
+		return;
 	firmware_sequence += 2;
 	put32(fw, firmware_sequence | 1);
 	std::atomic_signal_fence(std::memory_order_acq_rel);
 	put32(fw + 4, generation);
-	put64(fw + 8, credit);
+	put64(fw + 8, cursor);
 	put32(fw + 16, status);
-	put32(fw + 20, marker);
+	put32(fw + 20, stream.serial);
+	put32(fw + 24, stream.state);
+	put32(fw + 28, stream.error);
+	put32(fw + 32, stream.rate);
+	put32(fw + 36, stream.channels);
 	std::atomic_signal_fence(std::memory_order_acq_rel);
 	put32(fw, firmware_sequence);
 }
@@ -183,6 +206,7 @@ void PcmFabric::Slot::set_output_paused(bool pause)
 void PcmFabric::Slot::detach()
 {
 	close_output();
+	codec.reset();
 	generation = next_generation(generation);
 	state = slot_free;
 }
@@ -273,7 +297,7 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 					age_ms(active_now() - slot.heartbeat_at);
 				put32(reply + 12, age);
 				put64(reply + 16, slot.write);
-				put64(reply + 24, slot.credit);
+				put64(reply + 24, slot.guest_credit());
 				put32(reply + 40, slot.peak);
 				put32(reply + 44, slot.clips);
 				slot.peak_reset |= (flags & hold_reset) != 0;
@@ -303,17 +327,29 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 	const uint32_t rate = be32(request + 16);
 	const bool has_rate = (flags & source_rate) != 0;
 	const bool big_endian = (flags & source_s16be) != 0;
-	// CODEC is not part of this grant. BAD_REQUEST makes WHDLoad retry in PCM mode.
-	if (gain > 255 || (flags & ~(source_rate | source_s16be | idle_paused)) ||
+	const bool has_codec = (flags & codec_stream) != 0;
+	// RC1 WHDLoad.Audio advertises every format as soon as it gets a codec
+	// grant. BAD_REQUEST makes it fall back to WAV on partial builds.
+	if (gain > 255 || (flags & ~(source_rate | source_s16be | idle_paused | codec_stream)) ||
+	    (has_codec && (!codec_ring_supported || has_rate || big_endian)) ||
 	    (has_rate ? !known_rate(rate) : (rate != 0 || big_endian)))
 		return bad_request;
 	if (slot.live() || legacy_playback)
 		return busy;
 
 	auto *control = slot.control;
+	std::unique_ptr<CodecRing> codec;
+	if (has_codec) {
+		try {
+			codec = std::make_unique<CodecRing>(control + control_bytes, ring_bytes);
+		} catch (const std::bad_alloc &) {
+			return no_memory;
+		}
+	}
 	const uint32_t generation = next_generation(slot.generation);
 	slot = {};
 	slot.control = control;
+	slot.codec = std::move(codec);
 	slot.generation = generation;
 	slot.state = slot_leased;
 	slot.owner = owner;
@@ -334,11 +370,11 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 	put32(reply + 16, offset);
 	put32(reply + 20, period_bytes);
 	put32(reply + 24, period_us);
-	put32(reply + 28, has_rate ? (big_endian ? 4 : 2) : 1);
+	put32(reply + 28, has_codec ? 8 : has_rate ? (big_endian ? 4 : 2) : 1);
 	put32(reply + 32, gain);
 	put32(reply + 36, static_cast<uint32_t>(slots_.size()));
 	put32(reply + 40, 0); // No gain bounding or Zorro II geometry.
-	put32(reply + 44, slot.rate);
+	put32(reply + 44, has_codec ? 0 : slot.rate);
 	*reply_length = payload_bytes;
 	return ok;
 }
@@ -364,11 +400,20 @@ void PcmFabric::poll(Slot &slot, uint64_t now, uint32_t device, float gain, bool
 	bool flush = false;
 	if (valid) {
 		producer_is_paused = (line.flags & producer_paused) != 0;
-		flush = line.marker != 0 && line.marker != slot.marker &&
-			line.start >= slot.credit && line.start <= line.write && line.start % frame_bytes == 0;
-		const uint64_t base = flush ? line.start : slot.credit;
-		if (line.write < slot.write || line.write < base || line.write - base > ring_bytes ||
-		    line.write % frame_bytes != 0) {
+		bool cursor_fault;
+		if (slot.codec) {
+			const auto update = slot.codec->publish(line.write, line.stream);
+			flush = update == CodecRing::Update::flush;
+			cursor_fault = update == CodecRing::Update::fault_cursor;
+		} else {
+			flush = line.stream.serial != 0 && line.stream.serial != slot.marker &&
+				line.stream.start >= slot.credit && line.stream.start <= line.write &&
+				line.stream.start % frame_bytes == 0;
+			const uint64_t base = flush ? line.stream.start : slot.credit;
+			cursor_fault = line.write < slot.write || line.write < base ||
+				line.write - base > ring_bytes || line.write % frame_bytes != 0;
+		}
+		if (cursor_fault) {
 			slot.revoke(fault_cursor, slot.idle_paused && slot.paused ? 0 : now - slot.heartbeat_at);
 			return;
 		}
@@ -399,12 +444,15 @@ void PcmFabric::poll(Slot &slot, uint64_t now, uint32_t device, float gain, bool
 			if (slot.output && !SDL_ClearAudioStream(slot.output))
 				slot.close_output();
 #endif
-			slot.credit = line.start;
-			slot.metered = line.start;
-			slot.marker = line.marker;
-			slot.reset_queue(line.start);
+			const uint64_t start = slot.codec ? 0 : line.stream.start;
+			slot.credit = start;
+			slot.metered = start;
+			slot.marker = line.stream.serial;
+			slot.reset_queue(start);
 			slot.clip_open = false;
 			slot.next_service = 0;
+			slot.publish(ok);
+		} else if (slot.codec) {
 			slot.publish(ok);
 		}
 	}
@@ -447,13 +495,16 @@ void PcmFabric::Slot::meter(const uint8_t *pcm, uint32_t bytes)
 
 void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, bool swap_channels)
 {
+	if (slot.codec && slot.line_valid)
+		slot.codec->poll(slot.credit);
+	const uint64_t available = slot.codec ? slot.codec->pcm_written() : slot.write;
 #if defined(AHI) && !defined(LIBRETRO)
 	if (device != slot.requested_device) {
 		slot.close_output();
 		slot.requested_device = device;
 		slot.output_retry_at = 0;
 	}
-	if (slot.line_valid && !slot.output && slot.write - slot.credit >= slot.period_bytes &&
+	if (slot.line_valid && !slot.output && available - slot.credit >= slot.period_bytes &&
 	    now >= slot.output_retry_at) {
 		slot.output_retry_at = now + output_retry_us;
 		slot.output = open_output(device, slot.rate, slot.big_endian);
@@ -479,7 +530,7 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 	if (slot.output && slot.pending()) {
 		// Release SDL's resampler tail only if no full period follows by
 		// the expected end. Do not flush between steady-state periods.
-		if ((!slot.line_valid || slot.write - slot.submitted < slot.period_bytes) &&
+		if ((!slot.line_valid || available - slot.submitted < slot.period_bytes) &&
 		    now >= slot.timeline_end &&
 		    !slot.output_flushed) {
 			slot.output_flushed = SDL_FlushAudioStream(slot.output);
@@ -518,10 +569,10 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 		slot.first_period = (slot.first_period + 1) % max_lead_periods;
 		slot.credit += slot.period_bytes;
 	}
-	if (slot.credit != old_credit)
+	if (!slot.codec && slot.credit != old_credit)
 		slot.publish(ok);
 
-	if (!slot.pending() && slot.write - slot.submitted < slot.period_bytes && slot.timeline_end) {
+	if (!slot.pending() && available - slot.submitted < slot.period_bytes && slot.timeline_end) {
 		const uint64_t missed = (now - slot.timeline_end) / period_us;
 		slot.underruns += static_cast<uint32_t>(std::min<uint64_t>(missed, UINT32_MAX - slot.underruns));
 		slot.timeline_end += missed * period_us;
@@ -529,11 +580,11 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 
 	const auto *ring = slot.control + control_bytes;
 	for (unsigned n = slot.pending(); slot.line_valid && n < slot.lead_limit &&
-	     slot.write - slot.submitted >= slot.period_bytes; ++n) {
+	     available - slot.submitted >= slot.period_bytes; ++n) {
 		const uint32_t offset = static_cast<uint32_t>(slot.submitted % ring_bytes);
-		const uint32_t first = std::min(slot.period_bytes, ring_bytes - offset);
+		const uint32_t first = slot.codec ? slot.period_bytes : std::min(slot.period_bytes, ring_bytes - offset);
 		const uint32_t rest = slot.period_bytes - first;
-		const auto *pcm = ring + offset;
+		const auto *pcm = slot.codec ? slot.codec->period(slot.submitted) : ring + offset;
 		if (slot.submitted >= slot.metered) {
 			slot.meter(pcm, first);
 			if (rest)
@@ -543,7 +594,8 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 #if defined(AHI) && !defined(LIBRETRO)
 		if (slot.output) {
 			uint8_t scratch[period_bytes];
-			if (rest || swap_channels) {
+			const float stream_scale = slot.codec ? slot.codec->period_scale(slot.submitted) : 1.0f;
+			if (rest || swap_channels || stream_scale != 1.0f) {
 				std::memcpy(scratch, pcm, first);
 				if (rest)
 					std::memcpy(scratch + first, ring, rest);
@@ -551,6 +603,14 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 					for (uint32_t i = 0; i < slot.period_bytes; i += frame_bytes) {
 						std::swap(scratch[i], scratch[i + 2]);
 						std::swap(scratch[i + 1], scratch[i + 3]);
+					}
+				if (stream_scale != 1.0f)
+					for (uint32_t i = 0; i < first; i += 2) {
+						const int sample = (static_cast<int>(scratch[i] | scratch[i + 1] << 8)
+							^ 0x8000) - 0x8000;
+						const auto scaled = static_cast<uint16_t>(static_cast<int>(sample * stream_scale));
+						scratch[i] = static_cast<uint8_t>(scaled);
+						scratch[i + 1] = static_cast<uint8_t>(scaled >> 8);
 					}
 				pcm = scratch;
 			}
@@ -567,6 +627,8 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 		slot.submitted += slot.period_bytes;
 	}
 	slot.set_output_paused(false);
+	if (slot.codec)
+		slot.publish(ok);
 }
 
 } // namespace zz9000_sdk

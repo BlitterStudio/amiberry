@@ -7,6 +7,9 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
+
+#include "zz9000_sdk_codec_ring.h"
 
 struct SDL_AudioStream;
 
@@ -79,6 +82,9 @@ private:
 		bool output_paused = false;
 		bool output_flushed = false;
 
+		std::unique_ptr<CodecRing> codec;
+
+		uint64_t guest_credit() const;
 		bool live() const;
 		unsigned pending() const;
 		void publish(uint32_t status);

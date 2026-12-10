@@ -636,6 +636,111 @@ void check_reduction_playback(const std::vector<uint8_t> &mp3, uint32_t source_p
 		box.call(0x0505, request, 12, 5); // Reset closes the active filter and sink.
 	}
 }
+
+#ifdef AMIBERRY_WITH_FFMPEG
+void check_codec_ring(Mailbox &mail, const std::vector<uint8_t> &mp3,
+                      const char *flac_path, const char *vorbis_path, const char *single_mp3_path)
+{
+	uint8_t request[48] = {};
+	put32(request, 1);
+	put32(request + 4, 2);   // Media producer.
+	put32(request + 8, 128); // Unity.
+	put32(request + 12, 12); // CODEC | IDLE_PAUSED.
+	const auto *grant = mail.call(0x0513, request, 48) + 16;
+	const uint32_t generation = get32(grant + 4);
+	auto *ring = mail.board.data() + get32(grant + 8);
+	auto *control = mail.board.data() + get32(grant + 16);
+	const auto *fw = control + 64;
+	const uint64_t capacity = get32(grant + 12);
+	assert(get32(grant + 28) == 8 && get32(grant + 44) == 0);
+
+	// Force the first compressed feed to straddle the end of the grant
+	// and to use both cursor words (the data size need not be PCM-aligned).
+	uint64_t cursor = ((UINT64_C(1) << 32) / capacity + 1) * capacity - 17;
+	uint32_t sequence = 0, serial = 0;
+	const auto send = [&](const std::vector<uint8_t> &data, uint32_t decoder, uint32_t flags) {
+		const uint64_t start = cursor;
+		for (uint8_t byte : data)
+			ring[cursor++ % capacity] = byte;
+		put32(control, ++sequence);
+		put32(control + 4, generation);
+		put32(control + 8, static_cast<uint32_t>(cursor >> 32));
+		put32(control + 12, static_cast<uint32_t>(cursor));
+		put32(control + 16, sequence);
+		put32(control + 24, ++serial);
+		put32(control + 28, decoder);
+		put32(control + 32, static_cast<uint32_t>(start >> 32));
+		put32(control + 36, static_cast<uint32_t>(start));
+		put32(control + 40, flags);
+		put32(control + 48, 32767);
+		put32(control, ++sequence);
+	};
+	const auto wait = [&](uint32_t expected) {
+		const auto deadline = SDL_GetTicks() + 1800;
+		do {
+			mail.sdk.poll();
+			assert(get32(fw + 4) == generation && get32(fw + 16) == 0);
+			if (get32(fw + 20) == serial && get32(fw + 24) == expected)
+				return;
+			SDL_Delay(2);
+		} while (SDL_GetTicks() < deadline);
+		std::fprintf(stderr, "Codec ring serial %u: seen=%u state=%u expected=%u error=%u\n",
+			serial, get32(fw + 20), get32(fw + 24), expected, get32(fw + 28));
+		abort();
+	};
+	const auto check_credit = [&] {
+		assert(((uint64_t{get32(fw + 8)} << 32) | get32(fw + 12)) == cursor);
+	};
+	const auto load = [](const char *name) {
+		std::ifstream f(name, std::ios::binary);
+		assert(f);
+		return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), {});
+	};
+
+	const auto start_at = SDL_GetTicks();
+	auto padded = mp3;
+	padded.insert(padded.end(), {1, 0, 'T', 'A', 'I', 'L'});
+	send(padded, 1, 0);
+	wait(1);              // Wait for the marker echo before appending, like WHDLoad.
+	send(mp3, 1, 3);      // APPEND | END: play both copies without truncating the first.
+	wait(2);
+	check_credit();
+	assert(get32(fw + 32) == 48000 && get32(fw + 36) == 2);
+	assert(SDL_GetTicks() - start_at >= 650); // The two 350-ms tracks must reach playback.
+
+	auto single = load(single_mp3_path);
+	// One MPEG-1 Layer III frame at 128 kbps / 48 kHz, with no Xing frame.
+	assert(single.size() >= 384);
+	single.resize(384);
+	send(single, 1, 2);
+	wait(2);
+	check_credit();
+	assert(get32(fw + 32) == 48000 && get32(fw + 36) == 2);
+
+	auto truncated = mp3;
+	truncated.resize(truncated.size() - 128); // Keep the Xing count, cut the last frame.
+	send(truncated, 1, 2);
+	wait(3);
+	assert(get32(fw + 28) == 4);
+
+	send({'f', 'L', 'a', 'C'}, 2, 2);
+	wait(3);              // A malformed track ends, but does not revoke the lease.
+	assert(get32(fw + 28) != 0);
+	send(load(flac_path), 2, 2);
+	wait(2);
+	check_credit();
+	assert(get32(fw + 32) == 44100 && get32(fw + 36) == 1);
+	send(load(vorbis_path), 3, 2);
+	wait(2);
+	check_credit();
+	assert(get32(fw + 32) == 32000 && get32(fw + 36) == 2);
+
+	std::fill(std::begin(request), std::end(request), 0);
+	put32(request, 1);
+	put32(request + 4, generation);
+	mail.call(0x0514, request, 48);
+}
+#endif
 #endif
 } // namespace
 
@@ -762,7 +867,7 @@ int main(int argc, char **argv)
 	assert(get32(reply + 20) == 0x061f0000);
 	assert(z3.sdk.buffer_data(get32(reply + 16)) == z3.board.data() + 0x06000000);
 #ifdef HAVE_MPG123
-	assert(argc == 17);
+	assert(argc == 18);
 	std::ifstream file(argv[1], std::ios::binary);
 	std::vector<uint8_t> mp3(std::istreambuf_iterator<char>{file}, {});
 	assert(!mp3.empty() && mp3.size() < 65536);
@@ -1899,6 +2004,7 @@ int main(int argc, char **argv)
 	put32(invalid_begin + 16, 262144);
 	put32(invalid_begin + 28, 3);
 	z3.call(0x0516, invalid_begin, 48, 3);
+	check_codec_ring(z3, mp3, argv[4], argv[6], argv[17]);
 #endif
 	put32(payload, z2_session);
 	put32(payload + 4, 0);

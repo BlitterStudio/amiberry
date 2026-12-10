@@ -140,13 +140,19 @@ driver and output behavior.
 
 On Zorro III native AHI builds, `FABRIC_STATE_GET` (`0x0512`),
 `RING_ACQUIRE` (`0x0513`), and `RING_RELEASE` (`0x0514`) expose the two
-direct PCM slots. Each grant describes a 61,440-byte ring and two 64-byte
+direct audio slots. Each grant describes a 61,440-byte ring and two 64-byte
 control lines. Both slots accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or
 48 kHz source-rate stereo PCM. Source-rate leases accept either S16 byte
 order. A released, revoked, or reset lease cannot consume new data from
 the old generation. An `IDLE_PAUSED` lease keeps its grant without a
-heartbeat while the producer is paused. A codec-ring request returns
-`BAD_REQUEST` so WHDLoad.Audio retries with PCM.
+heartbeat while the producer is paused.
+
+Builds with mpg123 and FFmpeg also accept the codec-ring flag. Each stream
+starts at a byte cursor and identifies raw PCM, MP3, native FLAC or Ogg
+Vorbis. End-of-stream is reported after the last scheduled samples play.
+A new marker can replace the track or append the next copy without
+discarding the queued tail. A codec-ring request on a build without both
+decoders returns `BAD_REQUEST` so WHDLoad.Audio retries with WAV.
 
 The audio output clock (`0x0517`) and scene and meter commands
 (`0x0509` to `0x050e`) return `UNSUPPORTED`. This includes the card's stereo
