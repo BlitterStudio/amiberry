@@ -4,6 +4,7 @@
  */
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_internal.h"
+#include "zz9000_sdk_subpicture_kernels.h"
 
 #include <algorithm>
 #include <chrono>
@@ -341,6 +342,10 @@ void MediaAv::worker_loop()
 	state_->format->flags |= AVFMT_FLAG_CUSTOM_IO;
 	const bool program_stream = container_ == container_mpeg_ps ||
 		container_ == container_mpeg_ts;
+	// Keep an absent PES PTS absent. The decoder's best-effort timestamp
+	// still serves the playback clock, but cannot establish a subtitle clock.
+	if (program_stream)
+		state_->format->flags |= AVFMT_FLAG_NOFILLIN;
 	// A Program Stream has no header that names its streams, so the probe
 	// has to see a packet of each. A Transport Stream's audio can trail the
 	// video by much more than the 4 KiB a muxed Program Stream needs: its
@@ -458,6 +463,7 @@ void MediaAv::worker_loop()
 	auto drained = [](int result) {
 		return result == AVERROR(EAGAIN) || result == AVERROR_EOF;
 	};
+	uint64_t next_video_pts = 0;
 	auto drain_video = [&]() -> bool {
 		if (!state_->video) return true;
 		int result;
@@ -478,12 +484,30 @@ void MediaAv::worker_loop()
 			frame.width = static_cast<uint32_t>(state_->frame->width);
 			frame.height = static_cast<uint32_t>(state_->frame->height);
 			AVStream *stream = state_->format->streams[state_->video_stream];
-			const AVRational rate = av_guess_frame_rate(state_->format, stream, state_->frame);
+			// The MPEG sequence supplies the actual frame rate. A demuxer
+			// with too few timestamps can only guess the field rate.
+			AVRational rate = program_stream ? state_->video->framerate : AVRational{};
+			if (rate.num <= 0 || rate.den <= 0)
+				rate = av_guess_frame_rate(state_->format, stream, state_->frame);
 			if (rate.num > 0 && rate.den > 0) {
 				frame.frame_rate_num = static_cast<uint32_t>(rate.num);
 				frame.frame_rate_den = static_cast<uint32_t>(rate.den);
 			}
 			frame.pts = stream_pts(state_->frame, stream);
+			if (state_->frame->pts != AV_NOPTS_VALUE)
+				frame.raw_pts = static_cast<uint64_t>(av_rescale_q(
+					state_->frame->pts, stream->time_base, AVRational{1, 90000})) &
+					SDK_SUBPIC_PTS_MASK;
+			frame.display_fields = 2 + static_cast<uint32_t>(std::max(0, state_->frame->repeat_pict));
+			if (program_stream) {
+				if (frame.pts == UINT64_MAX)
+					frame.pts = next_video_pts;
+				// Without the demuxer's PTS interpolation, advance the playback
+				// clock from the last displayed picture. This is not a raw PTS.
+				next_video_pts = frame.pts;
+				if (rate.num > 0 && rate.den > 0)
+					next_video_pts += 90000ull * rate.den * frame.display_fields / (2ull * rate.num);
+			}
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
 			frame.interlaced = (state_->frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
 			frame.keyframe = (state_->frame->flags & AV_FRAME_FLAG_KEY) != 0;

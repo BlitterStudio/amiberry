@@ -12,12 +12,14 @@
 #include "zz9000_sdk_webp.h"
 #include "zz9000_sdk_media_output.h"
 #include "zz9000_sdk_ts.h"
+#include "zz9000_sdk_subpicture.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <new>
 
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
@@ -108,6 +110,12 @@ constexpr uint32_t video_service_flags = 1u | (1u << 16) | (1u << 17) |
 	| (1u << 27) | (1u << 28) | (1u << 29) | (1u << 30) | (1u << 31)
 #endif
 	;
+
+constexpr uint32_t media_subpicture_config = 1;
+constexpr uint32_t media_subpicture_clut = 2;
+constexpr uint32_t media_subpicture_unit = 4;
+constexpr uint32_t media_subpicture_shown = 1u << 17;
+constexpr uint32_t media_subpicture_pts_jump = 1u << 18;
 
 uint8_t clamp_byte(int32_t value)
 {
@@ -295,6 +303,19 @@ struct Engine::Media {
 	std::unique_ptr<media_output::Converter> converter;
 	// A MediaAv frame is packed YUY2; the converter reads planes.
 	std::vector<uint8_t> planes;
+	std::unique_ptr<MediaSubpicture> subpicture;
+	// A still is kept before any subpicture blending: packed YUY2 for AV
+	// and tightly packed 4:2:0 planes for the MPEG-1 decoder.
+	std::vector<uint8_t> last_picture;
+	uint64_t last_picture_pts = UINT64_MAX;
+	uint64_t raw_pts = UINT64_MAX;
+	uint32_t raw_rate_num = 0, raw_rate_den = 1, raw_remainder = 0;
+	uint32_t raw_display_fields = 2;
+	bool capture_nomem = false;
+
+	uint32_t track_raw_pts(uint64_t pts, uint32_t display_fields = 2);
+	media_output::Frame picture_planes(bool refresh);
+	void capture_picture();
 };
 
 Engine::Engine(uint8_t *board_memory, uint32_t board_size)
@@ -1156,11 +1177,198 @@ uint16_t Engine::media_output_config(const uint8_t *request,
 	return ok;
 }
 
+uint32_t Engine::Media::track_raw_pts(uint64_t pts, uint32_t display_fields)
+{
+	uint64_t predicted = UINT64_MAX;
+	uint64_t duration = 0;
+	uint32_t remainder = 0;
+	if (raw_pts != UINT64_MAX && raw_rate_num) {
+		const uint64_t ticks = 90000ull * raw_rate_den * raw_display_fields / 2 + raw_remainder;
+		duration = ticks / raw_rate_num;
+		remainder = static_cast<uint32_t>(ticks % raw_rate_num);
+		predicted = (raw_pts + duration) & SDK_SUBPIC_PTS_MASK;
+	}
+	raw_rate_num = frame_rate_num;
+	raw_rate_den = frame_rate_den;
+	raw_display_fields = display_fields;
+	if (pts == UINT64_MAX) {
+		if (predicted != UINT64_MAX) {
+			raw_pts = predicted;
+			raw_remainder = remainder;
+		}
+		return 0;
+	}
+	raw_pts = pts & SDK_SUBPIC_PTS_MASK;
+	raw_remainder = 0;
+	if (!subpicture || predicted == UINT64_MAX)
+		return 0;
+	const uint64_t delta = (raw_pts - predicted) & SDK_SUBPIC_PTS_MASK;
+	return std::min<uint64_t>(delta, SDK_SUBPIC_PTS_MASK + 1 - delta) > duration
+		? media_subpicture_pts_jump : 0;
+}
+
+uint16_t Engine::media_subpicture_command(const uint8_t *request, uint16_t request_length,
+                                         uint8_t *reply, uint16_t *reply_length)
+{
+	if (request_length != 48)
+		return bad_request;
+	if (!media_ || media_->session != be32(request))
+		return bad_handle;
+	const uint32_t command = be32(request + 4);
+	uint32_t args[10];
+	for (unsigned i = 0; i < 10; ++i)
+		args[i] = be32(request + 8 + 4 * i);
+
+	auto &layer = media_->subpicture;
+	const uint8_t *bytes = nullptr;
+	if (command == media_subpicture_clut || command == media_subpicture_unit) {
+		const auto *buffer = find_buffer(args[0]);
+		const uint32_t length = command == media_subpicture_clut ? SDK_SUBPIC_CLUT_BYTES : args[2];
+		if (!buffer || args[1] > buffer->length || length > buffer->length - args[1]) {
+			if (layer && command == media_subpicture_unit)
+				layer->drop_partial();
+			return buffer ? bad_request : bad_handle;
+		}
+		bytes = buffer_data(args[0]) + args[1];
+	}
+	if (!layer) {
+		if (command != media_subpicture_config)
+			return bad_request;
+		layer.reset(new (std::nothrow) MediaSubpicture);
+		if (!layer)
+			return no_memory;
+	}
+	const uint16_t status = layer->command(command, args, bytes, media_->width, media_->height);
+	if (!layer->configured())
+		layer.reset();
+	if (!layer || !layer->hold_last()) {
+		std::vector<uint8_t>().swap(media_->last_picture);
+		media_->capture_nomem = false;
+	}
+	if (status == ok || status == busy)
+		media_result(reply, reply_length, 0, status == busy ? 1u << 8 : 0);
+	return status;
+}
+
+media_output::Frame Engine::Media::picture_planes(bool refresh)
+{
+	media_output::Frame frame;
+	frame.width = width;
+	frame.height = height;
+	if (!av && !refresh) {
+		frame.y = held_frame->y.data;
+		frame.cb = held_frame->cb.data;
+		frame.cr = held_frame->cr.data;
+		frame.y_pitch = held_frame->y.width;
+		frame.chroma_pitch = held_frame->cb.width;
+		return frame;
+	}
+	const uint32_t cw = width / 2, ch = (height + 1) / 2;
+	const size_t luma_len = static_cast<size_t>(width) * height;
+	const size_t chroma_len = static_cast<size_t>(cw) * ch;
+	const uint8_t *y = last_picture.data();
+	if (av) {
+		// 4:2:0 pictures were packed to YUY2 with each chroma row repeated.
+		planes.resize(luma_len + 2 * chroma_len);
+		const uint8_t *yuy2 = (refresh ? last_picture : held_yuy2).data();
+		uint8_t *cb = planes.data() + luma_len;
+		uint8_t *cr = cb + chroma_len;
+		for (uint32_t row = 0; row < height; ++row) {
+			const uint8_t *src = yuy2 + static_cast<size_t>(row) * width * 2;
+			uint8_t *dst = planes.data() + static_cast<size_t>(row) * width;
+			for (uint32_t x = 0; x < width; ++x)
+				dst[x] = src[x * 2];
+			if (row & 1)
+				continue;
+			for (uint32_t x = 0; x < cw; ++x) {
+				cb[x] = src[x * 4 + 1];
+				cr[x] = src[x * 4 + 3];
+			}
+			cb += cw;
+			cr += cw;
+		}
+		y = planes.data();
+	}
+	frame.y = y;
+	frame.cb = y + luma_len;
+	frame.cr = frame.cb + chroma_len;
+	frame.y_pitch = width;
+	frame.chroma_pitch = cw;
+	return frame;
+}
+
+void Engine::Media::capture_picture()
+{
+	capture_nomem = false;
+	if (av) {
+		last_picture = std::move(held_yuy2);
+	} else {
+		const auto frame = picture_planes(false);
+		const uint32_t cw = width / 2, ch = (height + 1) / 2;
+		const size_t luma_len = static_cast<size_t>(width) * height;
+		const size_t chroma_len = static_cast<size_t>(cw) * ch;
+		try {
+			last_picture.resize(luma_len + 2 * chroma_len);
+		} catch (const std::bad_alloc &) {
+			last_picture.clear();
+			capture_nomem = true;
+			return;
+		}
+		auto copy = [](uint8_t *dst, const uint8_t *src, uint32_t row_bytes,
+		               uint32_t pitch, uint32_t rows) {
+			for (uint32_t y = 0; y < rows; ++y)
+				std::memcpy(dst + static_cast<size_t>(y) * row_bytes,
+				            src + static_cast<size_t>(y) * pitch, row_bytes);
+		};
+		uint8_t *dst = last_picture.data();
+		copy(dst, frame.y, width, frame.y_pitch, height);
+		copy(dst + luma_len, frame.cb, cw, frame.chroma_pitch, ch);
+		copy(dst + luma_len + chroma_len, frame.cr, cw, frame.chroma_pitch, ch);
+	}
+	last_picture_pts = raw_pts;
+}
+
+bool Engine::media_prepare_subpicture(bool refresh, uint32_t width, uint32_t height,
+                                      SDKSubpicBlend &blend, uint64_t &elapsed)
+{
+	if (!media_->subpicture)
+		return false;
+	const auto start = monotonic_us();
+	const bool blending = media_->subpicture->prepare(
+		refresh ? media_->last_picture_pts : media_->raw_pts, width, height, blend);
+	elapsed = monotonic_us() - start;
+	return blending;
+}
+
+uint32_t Engine::media_complete_subpicture(bool refresh, bool shown, uint64_t elapsed)
+{
+	if (!media_->subpicture)
+		return 0;
+	if (!refresh && media_->subpicture->hold_last()) {
+		const auto start = monotonic_us();
+		media_->capture_picture();
+		elapsed += monotonic_us() - start;
+	}
+	const bool selected = media_->subpicture->presented(
+		shown, static_cast<uint32_t>(std::min<uint64_t>(elapsed, UINT32_MAX)));
+	return selected ? media_subpicture_shown : 0;
+}
+
+void Engine::media_release_picture(bool present)
+{
+	media_->held = false;
+	media_->held_interlaced = false;
+	media_->held_frame = nullptr;
+	media_->state = 2;
+	if (present)
+		media_->presented_frames++;
+}
+
 // PRESENT of a shared-buffer session: converts the held picture into the
 // next slot. The card queues the conversion on core 1 and publishes the slot
 // when it is done; here it is done before the reply, so status page 6 never
 // shows it pending.
-uint16_t Engine::media_present_shared(uint8_t *reply, uint16_t *reply_length)
+uint16_t Engine::media_present_shared(bool refresh, uint8_t *reply, uint16_t *reply_length)
 {
 	auto &output = media_->output;
 	if (!output.configured)
@@ -1177,47 +1385,14 @@ uint16_t Engine::media_present_shared(uint8_t *reply, uint16_t *reply_length)
 			return bad_handle;
 		palette = data + output.palette_offset;
 	}
-	media_output::Frame frame;
-	frame.width = media_->width;
-	frame.height = media_->height;
-	if (media_->av) {
-		// 4:2:0 pictures were packed to YUY2 with each chroma row repeated:
-		// the planes come back from every second row.
-		const uint32_t width = media_->width, height = media_->height;
-		const uint32_t chroma_width = width / 2, chroma_height = (height + 1) / 2;
-		auto &planes = media_->planes;
-		planes.resize(static_cast<size_t>(width) * height +
-			2 * static_cast<size_t>(chroma_width) * chroma_height);
-		uint8_t *luma = planes.data();
-		uint8_t *cb = luma + static_cast<size_t>(width) * height;
-		uint8_t *cr = cb + static_cast<size_t>(chroma_width) * chroma_height;
-		const uint8_t *yuy2 = media_->held_yuy2.data();
-		for (uint32_t y = 0; y < height; ++y) {
-			const uint8_t *row = yuy2 + static_cast<size_t>(y) * width * 2;
-			for (uint32_t x = 0; x < width; ++x)
-				luma[static_cast<size_t>(y) * width + x] = row[x * 2];
-			if (y & 1)
-				continue;
-			for (uint32_t x = 0; x < chroma_width; ++x) {
-				cb[static_cast<size_t>(y / 2) * chroma_width + x] = row[x * 4 + 1];
-				cr[static_cast<size_t>(y / 2) * chroma_width + x] = row[x * 4 + 3];
-			}
-		}
-		frame.y = luma;
-		frame.cb = cb;
-		frame.cr = cr;
-		frame.y_pitch = width;
-		frame.chroma_pitch = chroma_width;
-	} else {
-		const auto *held = media_->held_frame;
-		frame.y = held->y.data;
-		frame.cb = held->cb.data;
-		frame.cr = held->cr.data;
-		frame.y_pitch = held->y.width;
-		frame.chroma_pitch = held->cb.width;
-	}
+	const auto frame = media_->picture_planes(refresh);
+	SDKSubpicBlend blend;
+	uint64_t layer_us = 0, blend_us = 0;
+	bool shown = false;
+	const bool blending = media_prepare_subpicture(refresh, output.job.width, output.job.height, blend, layer_us);
 	const uint64_t start = monotonic_us();
-	const uint16_t status = media_->converter->convert(output.job, frame, dst, palette);
+	const uint16_t status = media_->converter->convert(output.job, frame, dst, palette,
+		blending ? &blend : nullptr, &shown, &blend_us);
 	const uint64_t elapsed = monotonic_us() - start;
 	if (status != ok) {
 		media_->state = 5;
@@ -1230,16 +1405,15 @@ uint16_t Engine::media_present_shared(uint8_t *reply, uint16_t *reply_length)
 	output.complete = true;
 	output.newest_slot = slot;
 	output.next_slot = output.slots == 2 ? slot ^ 1u : 0;
-	output.written++;
-	output.presented++;
-	media_->held = false;
-	media_->held_interlaced = false;
-	media_->held_frame = nullptr;
-	media_->state = 2;
-	media_->presented_frames++;
+	const uint32_t layer_flags = media_complete_subpicture(refresh, shown, layer_us + blend_us);
+	if (!refresh) {
+		output.written++;
+		output.presented++;
+		media_release_picture(true);
+	}
 	// PRESENTED, OUTPUT_PENDING and, for the second slot, OUTPUT_SLOT1.
 	media_result(reply, reply_length, output.picture_bytes,
-		(1u << 9) | (1u << 16) | (slot ? 1u << 15 : 0));
+		(1u << 9) | (1u << 16) | (slot ? 1u << 15 : 0) | layer_flags);
 	return ok;
 }
 
@@ -1343,6 +1517,11 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 	}
 	if (opcode == 0x0b0e)
 		return media_output_config(request, request_length, reply, reply_length);
+	if (opcode == 0x0b0f)
+		return media_subpicture_command(request, request_length, reply, reply_length);
+	if (opcode == 0x0b10 && (request_length != 48 || be32(request) == 0 ||
+		be32(request + 4) || be32(request + 8) || be32(request + 12)))
+		return bad_request;
 	if (request_length < 16 || !media_ || be32(request) != media_->session)
 		return request_length < 16 ? bad_request : bad_handle;
 	if (opcode == 0x0b05) {
@@ -1451,6 +1630,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 		pump_media_ts();
 		if (media_->held)
 			return busy;
+		uint32_t event_flags = 0;
 		if (media_->av) {
 			MediaAvFrame frame;
 			const int result = media_->av_decoder->decode(frame, flags);
@@ -1472,6 +1652,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				media_->frame_rate_num = frame.frame_rate_num;
 				media_->frame_rate_den = frame.frame_rate_den;
 				media_->video_pts = frame.pts;
+				event_flags = media_->track_raw_pts(frame.raw_pts, frame.display_fields);
 				// The WebM backend's raw PTS tracks every accepted
 				// frame, video included (sdk_video_webm.c:763).
 				if (media_->video_codec == 3 || media_->video_codec == 4)
@@ -1499,7 +1680,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				media_result(reply, reply_length, 0, 1u << 8);
 				return busy;
 			}
-			media_result(reply, reply_length);
+			media_result(reply, reply_length, 0, event_flags);
 			return ok;
 		}
 		HostNearestRounding host_rounding;
@@ -1544,10 +1725,12 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 			}
 			media_->video_pts = static_cast<uint64_t>(
 				std::max(0.0, frame->time) * 90000.0 + 0.5);
+			event_flags = media_->track_raw_pts(frame->pts < 0 ? UINT64_MAX :
+				static_cast<uint64_t>(frame->pts * 90000.0 + 0.5));
 		} else {
 			media_->state = media_->eof && plm_has_ended(media_->decoder) ? 4 : 1;
 		}
-		media_result(reply, reply_length);
+		media_result(reply, reply_length, 0, event_flags);
 		return ok;
 	}
 	if (opcode == 0x0b07) {
@@ -1576,14 +1759,25 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 		media_audio_result(reply, reply_length);
 		return ok;
 	}
-	if (opcode == 0x0b08 || opcode == 0x0b09) {
+	if (opcode == 0x0b08 || opcode == 0x0b09 || opcode == 0x0b10) {
+		const bool refresh = opcode == 0x0b10;
+		const bool present = opcode != 0x0b09;
 		if (be32(request + 4) || be32(request + 8) || be32(request + 12))
 			return bad_request;
-		if (!media_->held || (!media_->av && !media_->held_frame))
+		if (refresh) {
+			if (media_->state == 5)
+				return io_error;
+			if (media_->last_picture.empty())
+				return bad_request;
+		} else if (!media_->held || (!media_->av && !media_->held_frame)) {
 			return bad_request;
-		if (opcode == 0x0b08 && media_->shared)
-			return media_present_shared(reply, reply_length);
-		if (opcode == 0x0b08) {
+		}
+		if (present && media_->shared)
+			return media_present_shared(refresh, reply, reply_length);
+		SDKSubpicBlend blend;
+		uint64_t blend_us = 0;
+		bool shown = false;
+		if (present) {
 			if (!overlay_.active)
 				return busy;
 			const bool half = overlay_.width < media_->width ||
@@ -1594,6 +1788,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 			if (!packed_width || !packed_height || overlay_.width < packed_width ||
 			    overlay_.height < packed_height || (!media_->av && half))
 				return busy;
+			const bool blending = media_prepare_subpicture(refresh, packed_width, packed_height, blend, blend_us);
 			if (media_->av) {
 				// The card's PRESENT stage covers the core-0 hand-off of a
 				// decoded frame to the overlay; for an already-packed frame
@@ -1602,7 +1797,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				for (uint32_t y = 0; y < packed_height; ++y) {
 					auto *dst = memory_at(overlay_.offset +
 						static_cast<size_t>(y) * overlay_.pitch);
-					const uint8_t *src = media_->held_yuy2.data() +
+					const uint8_t *src = (refresh ? media_->last_picture : media_->held_yuy2).data() +
 						static_cast<size_t>(half ? y * 2 : y) * media_->width * 2;
 					if (half) {
 						for (uint32_t x = 0; x < packed_width; x += 2) {
@@ -1612,7 +1807,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 							dst[x * 2 + 2] = src[input + 4];
 							dst[x * 2 + 3] = src[input + 3];
 						}
-					} else if (media_->held_interlaced && y + 1 < media_->height) {
+					} else if (!refresh && media_->held_interlaced && y + 1 < media_->height) {
 						const uint8_t *next = src + static_cast<size_t>(media_->width) * 2;
 						for (uint32_t x = 0; x < media_->width * 2; ++x)
 							dst[x] = static_cast<uint8_t>((src[x] + next[x] + 1) >> 1);
@@ -1626,62 +1821,59 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				// A pl_mpeg frame is packed to YUY2 while presenting: the
 				// planar conversion below is the work the card times on
 				// core 1 as its pack stage.
-				const auto *frame = media_->held_frame;
+				const auto frame = media_->picture_planes(refresh);
 				const uint64_t pack_start = monotonic_us();
 				for (uint32_t y = 0; y < media_->height; ++y) {
 					auto *dst = memory_at(overlay_.offset +
 						static_cast<size_t>(y) * overlay_.pitch);
 					for (uint32_t x = 0; x < media_->width; x += 2) {
-						const uint32_t luma = y * frame->y.width + x;
-						const uint32_t chroma = (y / 2) * frame->cb.width + x / 2;
-						dst[0] = frame->y.data[luma];
-						dst[1] = frame->cb.data[chroma];
-						dst[2] = frame->y.data[luma + 1];
-						dst[3] = frame->cr.data[chroma];
+						const uint32_t luma = y * frame.y_pitch + x;
+						const uint32_t chroma = (y / 2) * frame.chroma_pitch + x / 2;
+						dst[0] = frame.y[luma];
+						dst[1] = frame.cb[chroma];
+						dst[2] = frame.y[luma + 1];
+						dst[3] = frame.cr[chroma];
 						dst += 4;
 					}
 				}
 				media_->profile_us[1] += monotonic_us() - pack_start;
 				media_->profile_calls[1]++;
 			}
+			if (blending) {
+				const auto start = monotonic_us();
+				uint32_t first, end;
+				if (sdk_subpic_blend_rows(&blend, &first, &end)) {
+					for (uint32_t y = first; y < end; ++y)
+						shown |= sdk_subpic_blend_yuy2_row(&blend, y, memory_at(overlay_.offset +
+							static_cast<size_t>(y) * overlay_.pitch)) != 0;
+				}
+				blend_us += monotonic_us() - start;
+			}
 		}
-		// The card's PRESENT stage excludes the compose; for a pl_mpeg frame
-		// the hand-off that remains is the state flip below, timed here so
-		// present calls advance per frame as they do on the card.
-		if (opcode == 0x0b08 && !media_->av) {
-			const uint64_t present_start = monotonic_us();
-			media_->held = false;
-			media_->held_interlaced = false;
-			media_->held_frame = nullptr;
-			media_->state = 2;
-			media_->presented_frames++;
-			// This session now feeds the overlay, the fact the card reports
-			// as the presentation page's OWNED bit.
+		uint32_t flags = 1u << 10; // DISCARDED
+		if (present) {
+			flags = 1u << 9;
 			overlay_.presenting_session = media_->session;
-			media_->profile_us[2] += monotonic_us() - present_start;
-			media_->profile_calls[2]++;
-			media_result(reply, reply_length, 0, 1u << 9);
-			return ok;
-		}
-		media_->held = false;
-		media_->held_interlaced = false;
-		media_->held_frame = nullptr;
-		media_->state = 2;
-		if (opcode == 0x0b08) {
-			media_->presented_frames++;
-			overlay_.presenting_session = media_->session;
+			flags |= media_complete_subpicture(refresh, shown, blend_us);
 		} else {
 			media_->discarded_frames++;
 		}
-		media_result(reply, reply_length, 0,
-			opcode == 0x0b08 ? 1u << 9 : 1u << 10);
+		const bool time_handoff = present && !media_->av;
+		const uint64_t handoff_start = time_handoff ? monotonic_us() : 0;
+		if (!refresh)
+			media_release_picture(present);
+		if (time_handoff) {
+			media_->profile_us[2] += monotonic_us() - handoff_start;
+			media_->profile_calls[2]++;
+		}
+		media_result(reply, reply_length, 0, flags);
 		return ok;
 	}
 	if (opcode == 0x0b0a) {
 		if (request_length < 12 || be32(request + 8))
 			return bad_request;
 		const uint32_t page = be32(request + 4);
-		if (page > 6)
+		if (page > 7)
 			return bad_request;
 		put32(reply, media_->session);
 		put32(reply + 4, media_->state);
@@ -1766,7 +1958,7 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 						media_->profile_us[stage] + av_us[stage])) << 32) |
 					static_cast<uint32_t>(media_->profile_calls[stage] +
 						av_calls[stage]));
-		} else {
+		} else if (page == 6) {
 			// Page 6, the shared-buffer output: configured, complete (a
 			// picture of the current layout is written), in slot 1, and
 			// pending, which never shows here because PRESENT converts
@@ -1783,6 +1975,15 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 				put64(reply + 32, output.last_us);
 				put64(reply + 40, media_output::flags_supported);
 			}
+		} else {
+			uint32_t layer_flags = 0;
+			uint64_t values[4] = {};
+			if (media_->subpicture)
+				media_->subpicture->status(!media_->last_picture.empty(),
+					media_->capture_nomem, media_->raw_pts != UINT64_MAX, layer_flags, values);
+			put32(reply + 12, layer_flags);
+			for (unsigned i = 0; i < 4; ++i)
+				put64(reply + 16 + i * 8, values[i]);
 		}
 		*reply_length = 48;
 		return ok;
@@ -1834,7 +2035,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		return bad_request;
 	if (opcode == 0x8200)
 		return dispatch_console(request, request_length, reply, reply_length);
-	if (opcode >= 0x0b04 && opcode <= 0x0b0e)
+	if (opcode >= 0x0b04 && opcode <= 0x0b10)
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
 	if (opcode == 0x0000)
 		return ok;
@@ -1927,7 +2128,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 #else
 			8 :
 #endif
-			service == 0x0b00 ? 15 : service == 0x8200 ? 1 : 23);
+			service == 0x0b00 ? 17 : service == 0x8200 ? 1 : 23);
 		put32(reply + 24, 48);
 		const char *name = service == 0 ? "core" : service == 0x100 ?
 			"memory" : service == 0x200 ? "surface" : service == 0x400 ? "image" :
@@ -3591,7 +3792,7 @@ bool Engine::poll()
 		const bool image_overlay_write = opcode == 0x0409 && overlay_.active;
 		if (last_status_ == ok && (surface_framebuffer_write ||
 		    image_framebuffer_write || image_overlay_write ||
-		    (opcode == 0x0b08 && !(media_ && media_->shared))))
+		    ((opcode == 0x0b08 || opcode == 0x0b10) && !(media_ && media_->shared))))
 			dirty = true;
 		std::memset(reply, 0, mailbox_entry_size);
 		std::memcpy(reply, request, 4); // request id

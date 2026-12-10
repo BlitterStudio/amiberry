@@ -20,6 +20,8 @@ struct MediaAvFrame {
 	uint32_t frame_rate_num = 0;
 	uint32_t frame_rate_den = 1;
 	uint64_t pts = UINT64_MAX;
+	uint64_t raw_pts = UINT64_MAX;
+	uint32_t display_fields = 2;
 	bool interlaced = false;
 	bool keyframe = false;
 	std::vector<uint8_t> yuy2;

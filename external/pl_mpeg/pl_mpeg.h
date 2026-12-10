@@ -196,9 +196,12 @@ typedef struct {
 // Decoded Video Frame
 // width and height denote the desired display size of the frame. This may be
 // different from the internal size of the 3 planes.
+// time is the decoder clock; pts is the raw PES presentation time in seconds,
+// or PLM_PACKET_INVALID_TS when the picture has no PES timestamp.
 
 typedef struct {
 	double time;
+	double pts;
 	unsigned int width;
 	unsigned int height;
 	plm_plane_t y;
@@ -881,6 +884,7 @@ void plm_handle_end(plm_t *self);
 void plm_read_video_packet(plm_buffer_t *buffer, void *user);
 void plm_read_audio_packet(plm_buffer_t *buffer, void *user);
 void plm_read_packets(plm_t *self, int requested_type);
+static void plm_buffer_write_video_packet(plm_buffer_t *self, plm_packet_t *packet);
 
 #ifndef PLM_NO_STDIO
 
@@ -1251,7 +1255,7 @@ void plm_read_packets(plm_t *self, int requested_type) {
 	plm_packet_t *packet;
 	while ((packet = plm_demux_decode(self->demux))) {
 		if (packet->type == self->video_packet_type) {
-			plm_buffer_write(self->video_buffer, packet->data, packet->length);
+			plm_buffer_write_video_packet(self->video_buffer, packet);
 		}
 		else if (packet->type == self->audio_packet_type) {
 			plm_buffer_write(self->audio_buffer, packet->data, packet->length);
@@ -1305,7 +1309,7 @@ plm_frame_t *plm_seek_frame(plm_t *self, double time, int seek_exact) {
 	// Clear video buffer and decode the found packet
 	plm_video_rewind(self->video_decoder);
 	plm_video_set_time(self->video_decoder, packet->pts - start_time);
-	plm_buffer_write(self->video_buffer, packet->data, packet->length);
+	plm_buffer_write_video_packet(self->video_buffer, packet);
 	plm_frame_t *frame = plm_video_decode(self->video_decoder);
 
 	// If we want to seek to an exact frame, we have to decode all frames
@@ -1353,7 +1357,7 @@ int plm_seek(plm_t *self, double time, int seek_exact) {
 	plm_packet_t *packet = NULL;
 	while ((packet = plm_demux_decode(self->demux))) {
 		if (packet->type == self->video_packet_type) {
-			plm_buffer_write(self->video_buffer, packet->data, packet->length);
+			plm_buffer_write_video_packet(self->video_buffer, packet);
 		}
 		else if (
 			packet->type == self->audio_packet_type &&
@@ -1381,6 +1385,11 @@ enum plm_buffer_mode {
 	PLM_BUFFER_MODE_APPEND
 };
 
+typedef struct {
+	uint64_t position;
+	double pts;
+} plm_pts_marker_t;
+
 struct plm_buffer_t {
 	size_t bit_index;
 	size_t capacity;
@@ -1399,6 +1408,12 @@ struct plm_buffer_t {
 	void *load_callback_user_data;
 	uint8_t *bytes;
 	enum plm_buffer_mode mode;
+
+	uint64_t discarded_bytes;
+	plm_pts_marker_t *pts_markers;
+	size_t pts_begin;
+	size_t pts_end;
+	size_t pts_capacity;
 };
 
 typedef struct {
@@ -1519,6 +1534,9 @@ void plm_buffer_destroy(plm_buffer_t *self) {
 	if (self->free_when_done) {
 		PLM_FREE(self->bytes);
 	}
+	if (self->pts_markers) {
+		PLM_FREE(self->pts_markers);
+	}
 	PLM_FREE(self);
 }
 
@@ -1570,6 +1588,63 @@ size_t plm_buffer_write(plm_buffer_t *self, uint8_t *bytes, size_t length) {
 	return length;
 }
 
+// Match PES timestamps to picture start bytes in elementary-stream order.
+// The byte positions survive compaction and are unaffected by lookahead.
+static void plm_buffer_write_video_packet(plm_buffer_t *self, plm_packet_t *packet) {
+	size_t length = plm_buffer_write(self, packet->data, packet->length);
+	if (!length || packet->pts == PLM_PACKET_INVALID_TS) {
+		return;
+	}
+
+	// Older markers can only apply to the same next picture; keep the latest.
+	// A picture prefix already read may be up to four bytes before the buffer.
+	if (self->discarded_bytes >= 4) {
+		uint64_t earliest = self->discarded_bytes - 4;
+		while (self->pts_begin + 1 < self->pts_end &&
+			self->pts_markers[self->pts_begin + 1].position <= earliest) {
+			self->pts_begin++;
+		}
+	}
+
+	if (self->pts_end == self->pts_capacity) {
+		if (self->pts_begin > self->pts_capacity / 2) {
+			self->pts_end -= self->pts_begin;
+			memmove(self->pts_markers, self->pts_markers + self->pts_begin,
+				self->pts_end * sizeof(*self->pts_markers));
+			self->pts_begin = 0;
+		}
+		else {
+			size_t capacity = self->pts_capacity ? self->pts_capacity * 2 : 16;
+			plm_pts_marker_t *markers = (plm_pts_marker_t *)PLM_REALLOC(
+				self->pts_markers, capacity * sizeof(*markers));
+			if (!markers) {
+				// Don't let an older PTS stand in for the one we could not save.
+				self->pts_begin = self->pts_end = 0;
+				return;
+			}
+			self->pts_markers = markers;
+			self->pts_capacity = capacity;
+		}
+	}
+
+	plm_pts_marker_t *marker = &self->pts_markers[self->pts_end++];
+	marker->position = self->discarded_bytes + self->length - length;
+	marker->pts = packet->pts;
+}
+
+static double plm_buffer_take_picture_pts(plm_buffer_t *self) {
+	uint64_t position = self->discarded_bytes + (self->bit_index >> 3) - 4;
+	double pts = PLM_PACKET_INVALID_TS;
+	while (self->pts_begin < self->pts_end &&
+		self->pts_markers[self->pts_begin].position <= position) {
+		pts = self->pts_markers[self->pts_begin++].pts;
+	}
+	if (self->pts_begin == self->pts_end) {
+		self->pts_begin = self->pts_end = 0;
+	}
+	return pts;
+}
+
 void plm_buffer_signal_end(plm_buffer_t *self) {
 	self->total_size = self->length;
 }
@@ -1599,6 +1674,8 @@ void plm_buffer_seek(plm_buffer_t *self, size_t pos) {
 		self->bit_index = 0;
 		self->length = 0;
 		self->total_size = 0;
+		self->discarded_bytes = 0;
+		self->pts_begin = self->pts_end = 0;
 	}
 	else if (pos < self->length) {
 		self->bit_index = pos << 3;
@@ -1613,6 +1690,7 @@ size_t plm_buffer_tell(plm_buffer_t *self) {
 
 void plm_buffer_discard_read_bytes(plm_buffer_t *self) {
 	size_t byte_pos = self->bit_index >> 3;
+	self->discarded_bytes += byte_pos;
 	if (byte_pos == self->length) {
 		self->bit_index = 0;
 		self->length = 0;
@@ -2222,7 +2300,7 @@ plm_packet_t *plm_demux_decode(plm_demux_t *self) {
 }
 
 double plm_demux_decode_time(plm_demux_t *self) {
-	int64_t clock = plm_buffer_read(self->buffer, 3) << 30;
+	int64_t clock = (int64_t)plm_buffer_read(self->buffer, 3) << 30;
 	plm_buffer_skip(self->buffer, 1);
 	clock |= plm_buffer_read(self->buffer, 15) << 15;
 	plm_buffer_skip(self->buffer, 1);
@@ -3031,6 +3109,7 @@ void plm_video_init_frame(plm_video_t *self, plm_frame_t *frame, uint8_t *base) 
 	size_t luma_plane_size = self->luma_width * self->luma_height;
 	size_t chroma_plane_size = self->chroma_width * self->chroma_height;
 
+	frame->pts = PLM_PACKET_INVALID_TS;
 	frame->width = self->width;
 	frame->height = self->height;
 	frame->y.width = self->luma_width;
@@ -3047,6 +3126,8 @@ void plm_video_init_frame(plm_video_t *self, plm_frame_t *frame, uint8_t *base) 
 }
 
 void plm_video_decode_picture(plm_video_t *self) {
+	double pts = plm_buffer_take_picture_pts(self->buffer);
+
 	plm_buffer_skip(self->buffer, 10); // skip temporalReference
 	self->picture_type = plm_buffer_read(self->buffer, 3);
 	plm_buffer_skip(self->buffer, 16); // skip vbv_delay
@@ -3082,6 +3163,7 @@ void plm_video_decode_picture(plm_video_t *self) {
 	}
 
 	plm_frame_t frame_temp = self->frame_forward;
+	self->frame_current.pts = pts;
 	if (
 		self->picture_type == PLM_VIDEO_PICTURE_TYPE_INTRA ||
 		self->picture_type == PLM_VIDEO_PICTURE_TYPE_PREDICTIVE

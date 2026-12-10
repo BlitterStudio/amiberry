@@ -13,6 +13,8 @@
 #include <cstdint>
 #include <memory>
 
+struct SDKSubpicBlend;
+
 namespace zz9000_sdk {
 namespace media_output {
 
@@ -103,8 +105,12 @@ public:
 	// `palette` is the host palette (palette_bytes big-endian bytes) when
 	// the job has flag_palette_host, else null. ok, or bad_request for a
 	// frame or job it cannot convert.
+	// If `blend` is set, its target must match the job. `shown` reports
+	// whether the subpicture blended any pixels. `blend_us` reports time
+	// spent in the row blend kernel.
 	uint16_t convert(const Job &job, const Frame &frame, uint8_t *dst,
-	                 const uint8_t *palette);
+	                 const uint8_t *palette, const SDKSubpicBlend *blend = nullptr,
+	                 bool *shown = nullptr, uint64_t *blend_us = nullptr);
 
 private:
 	struct State;
