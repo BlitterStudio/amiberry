@@ -49,6 +49,10 @@
 namespace zz9000_sdk {
 namespace {
 
+#ifdef ZZ9000_SDK_AUDIO
+constexpr uint32_t audio_clock_rate = 48000;
+#endif
+
 constexpr uint32_t abi_magic = 0x5a5a394b;
 constexpr uint32_t base_capabilities = (1u << 0) | (1u << 2) | (1u << 3) |
 	(1u << 4) | (1u << 5) | (1u << 6) | (1u << 10) | (1u << 13) |
@@ -296,6 +300,32 @@ struct Engine::Audio {
 	mpg123_handle *decoder = nullptr;
 	SDL_AudioStream *output = nullptr;
 	bool output_finalized = false;
+	uint32_t output_rate = 0, output_frame_bytes = 0;
+	uint64_t output_submitted = 0, output_retired = 0;
+
+	void set_output_paused(bool pause)
+	{
+		if (paused != pause &&
+		    (pause ? SDL_PauseAudioStreamDevice(output) : SDL_ResumeAudioStreamDevice(output)))
+			paused = pause;
+	}
+
+	bool sample_output_clock(uint64_t &lead)
+	{
+		const int queued = SDL_GetAudioStreamQueued(output);
+		if (queued < 0)
+			return false;
+		const auto at_clock_rate = [this](uint64_t bytes) {
+			const uint64_t frames = bytes / output_frame_bytes;
+			return frames / output_rate * audio_clock_rate +
+			       frames % output_rate * audio_clock_rate / output_rate;
+		};
+		// SDL reports unread source bytes, not a physical DAC position.
+		// Dropped queues are sampled before teardown, never after clearing.
+		output_retired = at_clock_rate(output_submitted - static_cast<unsigned>(queued));
+		lead = at_clock_rate(output_submitted) - output_retired;
+		return true;
+	}
 #endif
 
 	uint32_t frame_bytes() const
@@ -553,6 +583,7 @@ uint32_t Engine::supported_capabilities() const
 void Engine::reset()
 {
 	close_audio();
+	audio_retired_frames_ = 0;
 	close_media();
 	close_voice();
 	if (pcm_fabric_)
@@ -805,13 +836,27 @@ Engine::Audio *Engine::find_audio(uint32_t session)
 	return nullptr;
 }
 
+#ifdef ZZ9000_SDK_AUDIO
+void Engine::close_audio_output(Audio &audio)
+{
+	if (!audio.output)
+		return;
+	audio.set_output_paused(true);
+	uint64_t lead;
+	audio.sample_output_clock(lead);
+	audio_retired_frames_ += audio.output_retired;
+	SDL_DestroyAudioStream(audio.output);
+	audio.output = nullptr;
+	audio.output_submitted = audio.output_retired = 0;
+}
+#endif
+
 void Engine::close_audio(Audio *audio)
 {
 	if (!audio)
 		return;
 #ifdef ZZ9000_SDK_AUDIO
-	if (audio->output)
-		SDL_DestroyAudioStream(audio->output);
+	close_audio_output(*audio);
 	if (audio->decoder)
 		mpg123_delete(audio->decoder);
 #endif
@@ -1010,15 +1055,7 @@ void Engine::pump_audio(Audio &audio)
 		return;
 	audio.next_pump = now + std::chrono::milliseconds(10);
 	if (audio.output) {
-		const bool paused = sound_paused();
-		if (paused != audio.paused) {
-			SDL_ClearAudioStream(audio.output);
-			if (paused)
-				SDL_PauseAudioStreamDevice(audio.output);
-			else
-				SDL_ResumeAudioStreamDevice(audio.output);
-			audio.paused = paused;
-		}
+		audio.set_output_paused(playback_paused_ || sound_paused());
 		const float master = (100 - std::clamp(currprefs.sound_volume_master, 0, 100)) / 100.0f;
 		const float board = (100 - std::clamp(currprefs.sound_volume_board, 0, 100)) / 100.0f;
 		const float gain = sound_muted() ? 0.0f :
@@ -1068,12 +1105,15 @@ void Engine::pump_audio(Audio &audio)
 		return;
 	}
 	audio.pcm_read += first;
+	audio.output_submitted += first;
 	audio.output_finalized = false;
 	if (available > first) {
 		if (!SDL_PutAudioStreamData(audio.output, audio.pcm_ring, available - first))
 			audio.faulted = true;
-		else
+		else {
 			audio.pcm_read += available - first;
+			audio.output_submitted += available - first;
+		}
 	}
 #endif
 }
@@ -2243,6 +2283,10 @@ Engine::AudioControls Engine::audio_controls() const
 void Engine::set_playback_paused(bool paused)
 {
 	playback_paused_ = paused;
+#ifdef ZZ9000_SDK_AUDIO
+	if (auto *audio = find_audio(audio_playing_session_))
+		audio->set_output_paused(paused || sound_paused());
+#endif
 	if (pcm_fabric_)
 		pcm_fabric_->set_paused(paused);
 	if (voice_ && !voice_->set_paused(paused))
@@ -2379,6 +2423,27 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 	}
 	if (opcode >= 0x0b04 && opcode <= 0x0b10)
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
+#ifdef ZZ9000_SDK_AUDIO
+	if (opcode == 0x0517) {
+		if (request_length < 4 || be32(request))
+			return bad_request;
+		uint64_t retired = audio_retired_frames_, lead = 0;
+		if (auto *audio = find_audio(audio_playing_session_)) {
+			if (!audio->sample_output_clock(lead))
+				return io_error;
+			retired += audio->output_retired;
+		} else if (legacy_audio_playback_ || voice_ || (pcm_fabric_ && pcm_fabric_->active())) {
+			// Those paths have separate host outputs. Do not return an
+			// apparently valid, stopped stream clock for their playback.
+			return unsupported;
+		}
+		put64(reply, retired);
+		put64(reply + 8, lead);
+		put32(reply + 16, audio_clock_rate);
+		*reply_length = 48;
+		return ok;
+	}
+#endif
 	if (opcode >= 0x0518 && opcode <= 0x051b)
 		return dispatch_voice(opcode, request, request_length, reply, reply_length);
 	if (opcode >= 0x0512 && opcode <= 0x0514) {
@@ -3536,9 +3601,10 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 					// A new stream starts at unity gain; force pump_audio()
 					// to apply the session's gain to it.
 					audio->gain = -1.0f;
-					audio->paused = sound_paused();
-					if (!audio->paused)
-						SDL_ResumeAudioStreamDevice(audio->output);
+					audio->output_rate = static_cast<uint32_t>(spec.freq);
+					audio->output_frame_bytes = static_cast<uint32_t>(spec.channels) * sizeof(int16_t);
+					audio->paused = true; // SDL opens the device paused.
+					audio->set_output_paused(playback_paused_ || sound_paused());
 				}
 				audio->playing = true;
 				audio_playing_session_ = audio->session;
@@ -3548,10 +3614,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				if (audio_playing_session_ == audio->session)
 					audio_playing_session_ = 0;
 #ifdef ZZ9000_SDK_AUDIO
-				if (audio->output) {
-					SDL_DestroyAudioStream(audio->output);
-					audio->output = nullptr;
-				}
+				close_audio_output(*audio);
 #endif
 			} else {
 				// CLOSE always succeeds, even for a faulted or

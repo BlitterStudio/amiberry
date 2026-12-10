@@ -39,8 +39,8 @@ Discovery, service queries, and bounded shared-buffer allocation work on both
 board models. Zorro II additionally answers the aperture-info handshake
 (`0x111C`/`0x111E`) and the aperture layout query that current
 `zz9k.library` builds use. Crypto offload, diagnostics, firmware modules
-and AAR apps are not advertised. The audio output clock op (`0x0517`)
-answers `UNSUPPORTED`; current clients treat these services as optional.
+and AAR apps are not advertised. Current clients treat those services as
+optional.
 
 The mailbox sits where the firmware places it, in the main board aperture:
 ARM `0x08100000` with 64-entry rings on Zorro III, and ARM `0x005DF480` with
@@ -154,10 +154,20 @@ A new marker can replace the track or append the next copy without
 discarding the queued tail. A codec-ring request on a build without both
 decoders returns `BAD_REQUEST` so WHDLoad.Audio retries with WAV.
 
-The audio output clock (`0x0517`) and scene and meter commands
-(`0x0509` to `0x050e`) return `UNSUPPORTED`. This includes the card's stereo
-separation. Amiberry's Stereo separation preference affects Paula, not
-ZZ9000AX playback.
+The audio output clock (`0x0517`) reports retired and queued frames at
+48 kHz for SDK streams bound with `STREAM_PLAY`, including ZZPlay's on-card
+audio and ZZ9000 MHI playback. It counts frames consumed by SDL, not frames
+still waiting in the guest ring or samples reaching the host speakers.
+Pausing emulation leaves the queued frames intact. Stop and close discard
+the queued tail without advancing the clock. The retired count carries
+across tracks and resets when the board resets.
+
+The clock needs native SDK stream playback. Legacy AX, direct PCM rings and
+voice sessions keep their own playback timing. The clock returns
+`UNSUPPORTED` if one of those paths is active without a bound SDK stream.
+Scene and meter commands (`0x0509` to `0x050e`), including the card's stereo
+separation control, return `UNSUPPORTED`. Amiberry's Stereo separation
+preference affects Paula, not ZZ9000AX playback.
 
 `DECODE_MP3` (`0x0500`) is the card's one-shot path (`handle_decode_mp3`,
 `mp3_decode_compute`), and only when mpg123 is compiled in. A payload
@@ -504,7 +514,8 @@ preload buffers; codec one-shot and streaming decode, test-only decode, LHA
 CRC16 and per-member batch results, malformed batch rejection and Zorro II
 fallback; MP3, FLAC and Vorbis PCM against FFmpeg-decoded references
 and chunked feeding; exact RC1 rate and channel reduction in both byte
-orders, partial reads, and water marks; one-shot MP3 decode (result fields,
+orders, partial reads, and water marks; the playback clock through pause,
+drain and stop, including 12 kHz mono playback; one-shot MP3 decode (result fields,
 S16BE against S16LE, rate and channel mismatch, a short destination); JPEG, PNG and WebP
 pixels, limits and animation stepping; the one-shot PNG decode (exact pixels
 and alpha in every format, palette, 16-bit and grayscale pictures, every
