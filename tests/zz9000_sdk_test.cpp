@@ -90,12 +90,12 @@ struct Mailbox {
 namespace codec_test {
 constexpr uint32_t capability = 1u << 16;
 constexpr uint32_t lzma_alone_flag = 1u << 20, lzma2_flag = 1u << 28;
-constexpr uint32_t lzh_flag = 1u << 29;
+constexpr uint32_t lzh_flag = 1u << 29, lzh_batch_flag = 1u << 30;
 constexpr uint32_t lzma_alone = 5, lzma2 = 6;
 constexpr uint32_t expect_end = 1, feed_input = 2, feed_eof = 1;
 constexpr uint32_t stream_end = 1, checksum_valid = 2, need_input = 4;
 constexpr uint32_t invalid_handle = 0xffffffffu;
-constexpr uint16_t unsupported = 3, bad_request = 4, bad_handle = 5, no_memory = 6;
+constexpr uint16_t busy = 2, unsupported = 3, bad_request = 4, bad_handle = 5, no_memory = 6;
 constexpr uint32_t buffer_size = 128, src_offset = 3, dst_offset = 5;
 constexpr uint8_t sentinel = 0xa5;
 constexpr uint8_t plain[] = "ZZ9000\0codec: archive payload\0ZZ9000 codec: archive payload";
@@ -197,18 +197,18 @@ std::vector<uint8_t> encode(int window_bits, uint32_t length = plain_size)
 	return bytes;
 }
 
-void check_service(Mailbox &mailbox)
+void check_service(Mailbox &mailbox, bool zorro3)
 {
 	assert(get32(mailbox.mb + 44) & capability);
 	const auto *reply = call_words(mailbox, 0x0004, 4, {0x0600});
 	assert(get16(reply + 10) == 48);
 	const auto *info = reply + 16;
 	assert(get32(info) == 0x0600 && get32(info + 4) == 0x00020000);
-	// RC1 catalogue flags are not derived from the algorithm numbers. Bit 29
-	// advertises per-member LZH, but bit 30 (batch LZH) must stay clear.
-	constexpr uint32_t flags = 1u | (7u << 16) | lzma_alone_flag | (0x7fu << 21) | lzma2_flag | lzh_flag;
+	// RC1 catalogue flags are not derived from the algorithm numbers.
+	const uint32_t flags = 1u | (7u << 16) | lzma_alone_flag | (0x7fu << 21) |
+	                       lzma2_flag | lzh_flag | (zorro3 ? lzh_batch_flag : 0u);
 	assert(get32(info + 8) == capability && get32(info + 12) == flags);
-	assert(get32(info + 16) == 0x0600 && get32(info + 20) == 6 && get32(info + 24) == 48);
+	assert(get32(info + 16) == 0x0600 && get32(info + 20) == (zorro3 ? 7u : 6u) && get32(info + 24) == 48);
 	constexpr char name[] = "codec";
 	assert(std::equal(std::begin(name), std::end(name), info + 28));
 }
@@ -478,8 +478,6 @@ void check_lzh(Mailbox &mailbox, uint32_t src, uint32_t dst)
 		call(mailbox, 0x0601, {src, src_offset, length, plain_size, algorithm, expect_end}, unsupported);
 		call(mailbox, 0x0602, {src, src_offset, length, plain_size, algorithm, expect_end}, unsupported);
 	}
-	call(mailbox, 0x0606, {src, 0, buffer_size}, unsupported);
-
 	// One LH5 match of three initial dictionary spaces. The packed extent
 	// alone cannot show whether the caller clipped the decoded match.
 	constexpr uint8_t match[] = {0, 1, 0, 0, 0x10, 0, 0};
@@ -494,9 +492,141 @@ void check_lzh(Mailbox &mailbox, uint32_t src, uint32_t dst)
 	assert(out[2] == sentinel);
 }
 
+void check_lzh_batch(Mailbox &mailbox, bool zorro3)
+{
+	constexpr uint16_t opcode = 0x0606;
+	constexpr uint32_t arena_offset = 7, header_size = 48, desc_size = 32, result_size = 16;
+	constexpr uint32_t rows = 7;
+	constexpr auto &lh1 = lzh_members[0];
+	constexpr auto &lh5 = lzh_members[1];
+	constexpr uint32_t lh1_src = 2, lh5_src = lh1_src + lh1.length + 1;
+	constexpr uint32_t lh1_dst = 1, lh5_dst = lh1_dst + plain_size + 3;
+	// Disjoint regions may have gaps and need not be in header-field order.
+	constexpr uint32_t result_offset = header_size + 4;
+	constexpr uint32_t desc_offset = result_offset + rows * result_size + 4;
+	constexpr uint32_t blob_offset = desc_offset + rows * desc_size + 4;
+	constexpr uint32_t blob_length = lh5_src + lh5.length;
+	constexpr uint32_t output_offset = blob_offset + blob_length + lh1.length + 4;
+	constexpr uint32_t output_capacity = lh5_dst + plain_size + 4;
+	constexpr uint32_t arena_length = output_offset + output_capacity + 4;
+	constexpr uint32_t alloc_length = arena_offset + arena_length + 1;
+	const uint32_t handle = get32(call_words(mailbox, 0x0100, 12,
+	                                        {alloc_length, 16, zorro3 ? 0u : 1u}) + 16);
+	auto *buffer = mailbox.sdk.buffer_data(handle);
+	assert(buffer);
+	std::fill_n(buffer, alloc_length, sentinel);
+	auto *arena = buffer + arena_offset;
+	auto *results = arena + result_offset;
+	auto *blob = arena + blob_offset;
+	auto *output = arena + output_offset;
+	std::fill_n(arena, header_size, 0);
+	put32(arena, 0x5a424154); // ZBAT
+	put16(arena + 4, 1);
+	put16(arena + 6, 1); // EXTRACT
+	put32(arena + 8, rows);
+	put32(arena + 12, desc_offset);
+	put32(arena + 16, blob_offset);
+	put32(arena + 20, blob_length);
+	put32(arena + 24, output_offset);
+	put32(arena + 28, output_capacity);
+	put32(arena + 32, result_offset);
+	const auto set_row = [&](uint32_t index, std::initializer_list<uint32_t> words) {
+		auto *row = arena + desc_offset + index * desc_size;
+		std::fill_n(row, desc_size, 0);
+		for (const auto word : words) {
+			put32(row, word);
+			row += 4;
+		}
+	};
+	std::copy_n(lh1.bytes, lh1.length, blob + lh1_src);
+	std::copy_n(lh5.bytes, lh5.length, blob + lh5_src);
+	// This member fits in the backing buffer but lies outside the declared blob.
+	std::copy_n(lh1.bytes, lh1.length, blob + blob_length);
+	set_row(0, {lh1.algorithm, lh1_src, lh1.length, lh1_dst, plain_size, lzh_crc, 1});
+	set_row(1, {lh1.algorithm, blob_length, lh1.length, lh1_dst, plain_size});
+	// A mismatched expected CRC with HAVE_CRC set does not fail the decode.
+	set_row(2, {lh5.algorithm, lh5_src, lh5.length, lh5_dst, plain_size, lzh_crc ^ 1u, 1});
+	set_row(3, {lh1.algorithm, lh1_src, lh1.length, output_capacity - plain_size + 1, plain_size});
+	set_row(4, {4, lh1_src, lh1.length, lh1_dst, plain_size}); // LZ4 is not LHA.
+	set_row(5, {lh1.algorithm, lh1_src, 0, lh1_dst, plain_size});
+	set_row(6, {lh1.algorithm, blob_length, 0, output_capacity, 0});
+
+	const auto reject = [&](uint32_t h, uint32_t offset, uint32_t length, uint16_t status) {
+		const std::vector<uint8_t> before(buffer, buffer + alloc_length);
+		call(mailbox, opcode, {h, offset, length}, status);
+		assert(std::equal(before.begin(), before.end(), buffer));
+	};
+	if (!zorro3) {
+		reject(handle, arena_offset, arena_length, unsupported);
+		call_words(mailbox, 0x0101, 4, {handle});
+		return;
+	}
+
+	reject(invalid_handle, arena_offset, arena_length, bad_handle);
+	reject(handle, arena_offset, header_size - 1, bad_request);
+	reject(handle, 0xfffffffcu, arena_length, bad_request);
+	const auto reject_header = [&](uint32_t offset, uint32_t value, uint16_t status = bad_request) {
+		const auto saved = get32(arena + offset);
+		put32(arena + offset, value);
+		reject(handle, arena_offset, arena_length, status);
+		put32(arena + offset, saved);
+	};
+	reject_header(4, 0x00020001, unsupported); // Version 2, EXTRACT.
+	reject_header(4, 0x00010002); // Version 1, unknown mode.
+	reject_header(8, 0);
+	reject_header(8, 1025);
+	reject_header(20, 0xffffffffu); // Blob end wraps.
+	reject_header(32, blob_offset + 1); // Results overlap the blob.
+
+	const auto check_totals = [&](uint32_t count, uint32_t ok, uint32_t failed) {
+		const auto *done = call(mailbox, opcode, {handle, arena_offset, arena_length});
+		assert(get32(done) == count && get32(done + 4) == ok && get32(done + 8) == failed);
+		assert(get32(done + 12) == 0);
+	};
+	const auto check_row = [&](uint32_t index, uint32_t status, uint32_t written, uint32_t crc) {
+		const auto *row = results + index * result_size;
+		assert(get32(row) == status && get32(row + 4) == written);
+		assert(get32(row + 8) == crc && get32(row + 12) == 0);
+	};
+	check_totals(rows, 3, 4);
+	check_row(0, 0, plain_size, lzh_crc);
+	check_row(2, 0, plain_size, lzh_crc);
+	check_row(6, 0, 0, 0);
+	for (const auto index : {1u, 3u, 4u, 5u})
+		check_row(index, bad_request, 0, 0);
+	uint8_t expected[output_capacity + 2];
+	std::fill_n(expected, sizeof(expected), sentinel);
+	std::copy_n(plain, plain_size, expected + 1 + lh1_dst);
+	std::copy_n(plain, plain_size, expected + 1 + lh5_dst);
+	assert(std::equal(expected, expected + sizeof(expected), output - 1));
+
+	constexpr uint32_t test_limit = 64u * 1024 * 1024;
+	put16(arena + 6, 0); // TEST
+	put32(arena + 8, 3);
+	put32(arena + 24, output_offset - 1);
+	put32(arena + 28, 0xffffffffu); // Stale output range must be ignored.
+	set_row(1, {lh1.algorithm, lh1_src, lh1.length, 0, test_limit + 1});
+	put32(arena + desc_offset + 2 * desc_size + 12, 0xffffffffu); // Stale member destination.
+	std::fill_n(output - 1, output_capacity + 2, sentinel);
+	std::fill_n(results, rows * result_size, sentinel);
+	check_totals(3, 2, 1);
+	check_row(0, 0, plain_size, lzh_crc);
+	check_row(1, bad_request, 0, 0);
+	check_row(2, 0, plain_size, lzh_crc);
+	assert(std::all_of(output - 1, output + output_capacity + 1, [](uint8_t b) { return b == sentinel; }));
+
+	// Individually in range, but together with row 0 these claims exceed 64 MiB.
+	// Alias a small packed member so the test needs no large arena or real decode.
+	for (const auto index : {1u, 2u})
+		set_row(index, {lh1.algorithm, lh1_src, lh1.length, 0, test_limit / 2});
+	std::fill_n(results, rows * result_size, sentinel);
+	reject(handle, arena_offset, arena_length, busy);
+	call_words(mailbox, 0x0101, 4, {handle});
+}
+
 void check_z3(Mailbox &mailbox)
 {
-	check_service(mailbox);
+	check_service(mailbox, true);
 	const uint32_t src = get32(call_words(mailbox, 0x0100, 12, {buffer_size, 16, 0}) + 16);
 	const uint32_t dst = get32(call_words(mailbox, 0x0100, 12, {buffer_size, 16, 0}) + 16);
 	auto *in = mailbox.sdk.buffer_data(src) + src_offset;
@@ -523,12 +653,13 @@ void check_z3(Mailbox &mailbox)
 		}
 	}
 	check_lzh(mailbox, src, dst);
+	check_lzh_batch(mailbox, true);
 	check_lzma(mailbox, src, dst);
 }
 
 void check_z2(Mailbox &mailbox)
 {
-	check_service(mailbox);
+	check_service(mailbox, false);
 	const auto *alloc = call_words(mailbox, 0x0100, 12, {buffer_size, 16, 1}); // HOST_WINDOW
 	const uint32_t staging = get32(alloc + 16), staging_arm = get32(alloc + 20);
 	assert(staging_arm >= 0x005d0000 && staging_arm + buffer_size <= 0x005df480);
@@ -561,6 +692,7 @@ void check_z2(Mailbox &mailbox)
 		check_card_member(fixture.bytes, fixture.length, fixture.algorithm, lzh_crc);
 	for (uint32_t handle : {src, dst, staging})
 		call_words(mailbox, 0x0101, 4, {handle});
+	check_lzh_batch(mailbox, false);
 }
 } // namespace codec_test
 
