@@ -305,21 +305,40 @@ is not advertised, so ZZPlay plays the sound through guest AHI. Zorro II video
 sessions remain unadvertised because its video window aperture is not mapped
 for this path.
 
-The media status op (`0x0b0a`) answers pages 0 through 6: timing (with the
+The media status op (`0x0b0a`) answers eight card pages: timing (with the
 timeline origin), audio, counters (decoded, presented and discarded frames
 counted separately), audio output (zero underruns — there is no card-side
 DMA pump here to starve), the overlay presentation path, per-stage
-profiling, and the shared-buffer output. The presentation page reports the
-PIP's flags and source,
+profiling, the shared-buffer output, and DVD subpictures. The presentation
+page reports the PIP's flags and source,
 destination and screen geometry packed into 16-bit pairs; because the
 emulated PIP *is* the FPGA overlay plane, an active overlay always reports
 the native path, and ZZPlay names it "native 1:1" or "native scaled" rather
 than "card-local compositor". Profiling packs each stage as
 `(microseconds << 32) | calls` measured around the real FFmpeg/pl_mpeg
 decode, YUY2 pack, present copy and audio decode work; the NEON flag never
-appears because the host packs in scalar C++. Amiberry does not implement
-RC1's subpicture layer: the video service reports 15 opcodes, and status
-page 7 and the subpicture and refresh commands are unavailable.
+appears because the host packs in scalar C++. Pages above seven and nonzero
+flags are rejected.
+
+### DVD subtitles and menu highlights
+
+The Zorro III video service advertises the ZZ9000 v3.0 RC1 subpicture API
+with 17 opcodes. A player can send DVD SPU or INDEX8 units, timed colour
+tables and menu highlights with `SUBPICTURE` (`0x0b0f`). Amiberry blends them
+into the PIP or shared-buffer picture, before packing the shared picture into
+its final pixel format. DVD SPU supports forced-only display; both formats
+support nearest-neighbour and filtered scaling.
+
+The player demuxes and submits the subtitle data. `STREAM` is unsupported,
+as on the card. Timed units use raw 90 kHz stream timestamps, not the
+session's playback clock.
+
+With `HOLD_LAST`, `REFRESH` (`0x0b10`) redraws the last presented picture
+with the current layer. It does not consume a decoded picture or advance
+presentation counters. On a shared-buffer session it writes the next slot;
+that slot is ready when the reply arrives. Changing the layer on a still
+requires an explicit REFRESH. Status page 7 reports the active layer and the
+outcome of the latest blend.
 
 ### Transport Stream sessions
 

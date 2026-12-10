@@ -29,7 +29,29 @@ mp2ps="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.mp2.vob"
 ts_mpeg2="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.mpeg2.ts"
 video_only="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.video_only.mpg"
 ts_big="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.big.ts"
-trap 'rm -f "$out" "$video" "$audio_only" "$vp8" "$vp9" "$mkv" "$ps" "$lpcm" "$audio_ac3" "$interlaced" "$large" "$large_odd_half" "$truncated" "$offset" "$mkv_pcm" "$mkv_mp3" "$mkv_pcm_big" "$switch_a" "$switch_b" "$switch" "$ac3_51" "$held" "$ts_mpeg1" "$ts_two_audio" "$mp2ps" "$ts_mpeg2" "$video_only" "$ts_big"' EXIT
+subpicture="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture.mpg"
+subpicture_vob="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture.vob"
+subpicture_gop="${TMPDIR:-/tmp}/zz9000_sdk_media_test.$$.subpicture_gop.vob"
+trap 'rm -f "$out" "$video" "$audio_only" "$vp8" "$vp9" "$mkv" "$ps" "$lpcm" "$audio_ac3" "$interlaced" "$large" "$large_odd_half" "$truncated" "$offset" "$mkv_pcm" "$mkv_mp3" "$mkv_pcm_big" "$switch_a" "$switch_b" "$switch" "$ac3_51" "$held" "$ts_mpeg1" "$ts_two_audio" "$mp2ps" "$ts_mpeg2" "$video_only" "$ts_big" "$subpicture" "$subpicture_vob" "$subpicture_gop"' EXIT
+. tests/lib/zz9000_sdk_build.sh
+zz9000_sdk_compile "$out" tests/zz9000_sdk_media_test.cpp
+# Black pictures make every blended byte predictable; a nonzero stream
+# PTS makes raw-time cues distinguishable from the session's derived clock.
+make_subpicture_fixture() {
+	ffmpeg -nostdin -loglevel error -y -f lavfi -i 'color=c=black:s=64x48:r=25' \
+		-frames:v 5 -an -c:v "$1" -pix_fmt yuv420p -color_range tv -g "${4:-1}" -bf 0 \
+		-output_ts_offset 5 -f "$2" "$3"
+}
+make_subpicture_fixture mpeg1video mpeg "$subpicture"
+"$out" --subpicture "$subpicture" 1
+make_subpicture_fixture mpeg2video vob "$subpicture_vob"
+"$out" --subpicture "$subpicture_vob" 2
+# Five pictures (I P P P I), small enough that only the first has a PES PTS.
+make_subpicture_fixture mpeg2video vob "$subpicture_gop" 4
+"$out" --subpicture-skip "$subpicture_gop"
+if [[ ${1:-} == --subpicture ]]; then
+	exit 0
+fi
 ffmpeg -nostdin -loglevel error -y -f lavfi -i 'testsrc2=size=160x120:rate=25:duration=1' -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=1' -c:v mpeg1video -q:v 4 -c:a mp2 -b:a 128k -f mpeg "$video"
 # FFmpeg builds without libvorbis (Homebrew 9.x) still ship the native
 # experimental Vorbis encoder; it needs stereo input and -strict -2.
@@ -80,8 +102,6 @@ ffmpeg -nostdin -loglevel error -y -f lavfi -i 'testsrc2=size=160x120:rate=25:du
 ffmpeg -nostdin -loglevel error -y -i "$mp2ps" -c copy -f mpegts "$ts_mpeg2"
 # About 9 MB of noisy MPEG-2, more than the FFmpeg decoder's 4 MiB input queue.
 ffmpeg -nostdin -loglevel error -y -f lavfi -i 'color=c=gray:s=320x240:r=25,noise=alls=100:allf=t+u' -t 6 -c:v mpeg2video -pix_fmt yuv420p -b:v 12M -minrate 12M -maxrate 12M -bufsize 2M -f mpegts "$ts_big"
-. tests/lib/zz9000_sdk_build.sh
-zz9000_sdk_compile "$out" tests/zz9000_sdk_media_test.cpp
 "$out" "$video" "$audio_only"
 "$out" --protocol "$video" 160 120
 "$out" --ts "$video" "$ts_mpeg1" 1 1 160 120

@@ -12,6 +12,7 @@
 
 #include "zz9000_sdk_media_output.h"
 #include "zz9000_sdk_internal.h"
+#include "zz9000_sdk_subpicture_kernels.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -581,8 +582,13 @@ Converter::Converter() : state_(new State) {}
 Converter::~Converter() = default;
 
 uint16_t Converter::convert(const Job &job, const Frame &frame, uint8_t *dst,
-                            const uint8_t *palette)
+                            const uint8_t *palette, const SDKSubpicBlend *blend,
+                            bool *shown, uint64_t *blend_us)
 {
+	if (shown)
+		*shown = false;
+	if (blend_us)
+		*blend_us = 0;
 	if (!dst)
 		return bad_request;
 	const uint32_t sw = frame.width, sh = frame.height;
@@ -613,6 +619,14 @@ uint16_t Converter::convert(const Job &job, const Frame &frame, uint8_t *dst,
 		return bad_request;
 	}
 
+	uint32_t blend_first = 0, blend_end = 0;
+	if (blend) {
+		if (blend->target_w != dw || blend->target_h != dh)
+			return bad_request;
+		if (!sdk_subpic_blend_rows(blend, &blend_first, &blend_end))
+			blend_first = blend_end = 0;
+	}
+
 	State &s = *state_;
 	s.ensure_plan(sw, sh, dw, dh, nearest);
 	s.build_quant(job.format, depth, dither, host);
@@ -634,6 +648,22 @@ uint16_t Converter::convert(const Job &job, const Frame &frame, uint8_t *dst,
 		}
 		horizontal_row(s.plan.chroma, vcb, s.row.hcb, dw);
 		horizontal_row(s.plan.chroma, vcr, s.row.hcr, dw);
+		if (y >= blend_first && y < blend_end) {
+			// Only a row borrowed from the decoder needs a mutable copy.
+			uint8_t *blend_y = s.row.hy;
+			if (yl == s.row.vy)
+				blend_y = s.row.vy;
+			else if (yl != s.row.hy)
+				std::memcpy(blend_y, yl, dw);
+			const uint64_t start = blend_us ? monotonic_us() : 0;
+			const bool wrote = sdk_subpic_blend_ycc_row(blend, y, blend_y,
+				s.row.hcb, s.row.hcr);
+			if (blend_us)
+				*blend_us += monotonic_us() - start;
+			if (wrote && shown)
+				*shown = true;
+			yl = blend_y;
+		}
 		if (planar) {
 			uint8_t *plane[8];
 			s.convert_row(kind, dither, y, dw, yl, s.row.hcb, s.row.hcr,

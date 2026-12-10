@@ -10,6 +10,8 @@
 #include <memory>
 #include <vector>
 
+struct SDKSubpicBlend;
+
 namespace zz9000_sdk {
 
 class ConsoleEncoder;
@@ -177,7 +179,13 @@ private:
 	void pump_media_ts();
 	uint16_t media_output_config(const uint8_t *request, uint16_t request_length,
 	                             uint8_t *reply, uint16_t *reply_length);
-	uint16_t media_present_shared(uint8_t *reply, uint16_t *reply_length);
+	uint16_t media_present_shared(bool refresh, uint8_t *reply, uint16_t *reply_length);
+	uint16_t media_subpicture_command(const uint8_t *request, uint16_t request_length,
+	                                 uint8_t *reply, uint16_t *reply_length);
+	bool media_prepare_subpicture(bool refresh, uint32_t width, uint32_t height,
+	                              SDKSubpicBlend &blend, uint64_t &elapsed);
+	uint32_t media_complete_subpicture(bool refresh, bool shown, uint64_t elapsed);
+	void media_release_picture(bool present);
 	uint16_t dispatch_media(uint16_t opcode, const uint8_t *request,
 	                        uint16_t request_length, uint8_t *reply,
 	                        uint16_t *reply_length);

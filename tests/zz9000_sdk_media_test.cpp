@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <thread>
 #include <vector>
@@ -277,14 +278,14 @@ void run_ffmpeg_media(const char *path, uint32_t video_codec, uint32_t container
 		assert(std::all_of(guard, guard + 16, [](uint8_t value) { return value == 0xa5; }));
 		if (audio_codec)
 			assert(acknowledged > 0);
-		for (uint32_t page = 0; page <= 7; ++page) {
+		for (uint32_t page = 0; page <= 8; ++page) {
 			std::fill(std::begin(request), std::end(request), 0);
 			put32(request, session); put32(request + 4, page);
-			reply = mailbox.call(0x0b0a, request, 16, page <= 6 ? 0 : 4);
-			if (page > 6)
-				continue; // Past the last page the card answers BAD_REQUEST.
-			if (page == 6) {
-				// An overlay session has no shared-buffer output: all zero.
+			reply = mailbox.call(0x0b0a, request, 16, page <= 7 ? 0 : 4);
+			if (page > 7)
+				continue;
+			if (page == 6 || page == 7) {
+				// Neither shared-buffer output nor subpictures was configured.
 				assert(get32(reply + 12) == 0 && get64(reply + 16) == 0 &&
 				       get64(reply + 24) == 0 && get64(reply + 32) == 0 &&
 				       get64(reply + 40) == 0);
@@ -923,7 +924,7 @@ void check_shared_protocol(const char *path, uint32_t width, uint32_t height)
 	mailbox.call(0x0101, request, 4, 0);
 	// Close releases the slot buffer.
 	command(0x0b09, session, 0, 4);               // nothing held: DISCARD is BAD_REQUEST
-	command(0x0b0a, session, 7, 4);               // past the last page
+	command(0x0b0a, session, 8, 4);               // past the last page
 	command(0x0b0d, session, 0, 0);
 	std::fill(std::begin(request), std::end(request), 0);
 	put32(request, slots);
@@ -999,14 +1000,480 @@ void check_ts_backpressure(const char *path)
 }
 #endif
 
+struct SubpicturePlayback {
+	static constexpr uint32_t width = 64, height = 48, pitch = width * 2;
+	static constexpr uint32_t picture_bytes = pitch * height, slot_stride = picture_bytes + 16;
+	static constexpr uint32_t overlay_offset = 0x03310000, staging_bytes = 4096;
+	static constexpr uint16_t present = 0x0b08, refresh = 0x0b10;
+
+	Mailbox mailbox;
+	uint32_t staging = mailbox.allocate(staging_bytes);
+	uint32_t session;
+	uint32_t output = 0;
+
+	SubpicturePlayback(bool shared, uint32_t codec)
+	{
+		uint8_t request[48] = {};
+		put32(request, codec); put32(request + 4, 1); // Program Stream
+		put32(request + 8, width); put32(request + 12, height);
+		put32(request + 16, shared ? 2 : 1);
+		session = get32(mailbox.call(0x0b04, request, sizeof request));
+		if (!shared) {
+			Engine::OverlayGeometry geometry;
+			geometry.dst_w = geometry.screen_w = width;
+			geometry.dst_h = geometry.screen_h = height;
+			mailbox.sdk.set_overlay(overlay_offset, width, height, pitch, 0, true, true, geometry);
+			return;
+		}
+		output = mailbox.allocate(8 + slot_stride + picture_bytes);
+		std::fill(std::begin(request), std::end(request), 0);
+		put32(request, session); put32(request + 4, output);
+		put32(request + 8, 8); put32(request + 12, slot_stride);
+		put32(request + 16, width); put32(request + 20, height);
+		put32(request + 24, media_output::surface_rgb565); put32(request + 28, pitch);
+		mailbox.call(0x0b0e, request, 48);
+	}
+
+	const uint8_t *command(uint16_t opcode, uint32_t value = 0, uint16_t status = 0)
+	{
+		uint8_t request[48] = {};
+		put32(request, session); put32(request + 4, value);
+		return mailbox.call(opcode, request, sizeof request, status);
+	}
+
+	void subpicture(uint32_t cmd, std::initializer_list<uint32_t> args, uint16_t status = 0)
+	{
+		uint8_t request[48] = {};
+		put32(request, session); put32(request + 4, cmd);
+		size_t i = 8;
+		for (uint32_t arg : args) {
+			put32(request + i, arg);
+			i += 4;
+		}
+		mailbox.call(0x0b0f, request, sizeof request, status);
+	}
+
+	void unit(const uint8_t *bytes, uint32_t length, uint32_t format, uint64_t pts,
+	          uint32_t xy, uint32_t size, uint32_t offset, uint32_t flags, uint16_t status = 0)
+	{
+		std::copy_n(bytes, length, mailbox.sdk.buffer_data(staging) + 8);
+		subpicture(4, {staging, 8, length, format, static_cast<uint32_t>(pts >> 32),
+			static_cast<uint32_t>(pts), xy, size, offset, flags}, status);
+	}
+
+	void feed(const std::vector<uint8_t> &input)
+	{
+		uint8_t request[48] = {};
+		put32(request, session); put32(request + 4, staging);
+		for (size_t offset = 0; offset < input.size();) {
+			const uint32_t length = std::min<size_t>(staging_bytes, input.size() - offset);
+			std::copy_n(input.data() + offset, length, mailbox.sdk.buffer_data(staging));
+			put32(request + 12, length);
+			put32(request + 16, offset + length == input.size());
+			assert(get32(mailbox.call(0x0b05, request, sizeof request) + 40) == length);
+			offset += length;
+		}
+	}
+
+	void free_staging()
+	{
+		std::fill_n(mailbox.sdk.buffer_data(staging), staging_bytes, 0);
+		uint8_t request[4];
+		put32(request, staging);
+		mailbox.call(0x0101, request, sizeof request);
+	}
+
+	void decode(uint32_t flags = 0, bool jump = false)
+	{
+		uint8_t request[48] = {};
+		put32(request, session); put32(request + 12, flags);
+		for (unsigned i = 0; i < 1000; ++i) {
+			const auto *reply = mailbox.call(0x0b06, request, sizeof request, 0xffff);
+			assert(mailbox.last_status == 0 || mailbox.last_status == 2);
+			if (mailbox.last_status == 0 && get32(reply + 4) == 3) {
+				assert(bool(get32(reply + 44) & (1u << 18)) == jump);
+				return;
+			}
+			assert(mailbox.last_status != 0 || get32(reply + 4) != 4);
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		assert(false && "MPEG fixture did not yield a picture");
+	}
+
+	const uint8_t *draw(uint16_t opcode, bool selected, uint32_t slot = 0)
+	{
+		const auto *reply = command(opcode);
+		const uint32_t flags = get32(reply + 44);
+		assert(flags & (1u << 9)); // PRESENTED
+		assert(bool(flags & (1u << 17)) == selected);
+		if (!output) {
+			assert(mailbox.last_dirty);
+			return mailbox.board.data() + overlay_offset;
+		}
+		assert(!mailbox.last_dirty);
+		assert((flags & ((1u << 15) | (1u << 16))) == ((slot << 15) | (1u << 16)));
+		assert(get32(command(0x0b0a, 6) + 12) == (3u | (slot << 2))); // complete, not pending
+		return mailbox.sdk.buffer_data(output) + 8 + slot * slot_stride;
+	}
+};
+
+// Cue the SPU from the first video PES timestamp, not the derived DECODE clock.
+uint64_t fixture_video_pts(const std::vector<uint8_t> &input, size_t *pes_header = nullptr)
+{
+	for (size_t i = 0; i + 6 < input.size(); ++i) {
+		if (get32(input.data() + i) != 0x000001e0)
+			continue;
+		size_t time = i + 6;
+		if ((input[time] & 0xc0) == 0x80) {
+			// MPEG-2 PES: PTS_DTS_flags and the optional-header length.
+			if (time + 3 > input.size() || !(input[time + 1] & 0x80) || input[time + 2] < 5)
+				continue;
+			time += 3;
+		} else {
+			while (time < input.size() && input[time] == 0xff)
+				++time;
+			if (time < input.size() && (input[time] & 0xc0) == 0x40)
+				time += 2; // optional MPEG-1 STD buffer field
+		}
+		if (time + 5 <= input.size() && (input[time] & 0xe0) == 0x20) {
+			if (pes_header)
+				*pes_header = i + 6;
+			const auto *p = input.data() + time;
+			return (static_cast<uint64_t>(p[0] & 0x0e) << 29) |
+				(static_cast<uint32_t>(get16(p + 1) & 0xfffe) << 14) |
+				(get16(p + 3) >> 1);
+		}
+	}
+	assert(false && "MPEG fixture has no video PTS");
+	return 0;
+}
+
+void check_transparent_dvd_subpicture(const std::vector<uint8_t> &input, uint32_t codec)
+{
+	const uint32_t start = static_cast<uint32_t>(fixture_video_pts(input));
+	const uint8_t spu[] = {
+		0x00, 0x1b, 0x00, 0x06,                  // size, control table offset
+		0x21, 0x21,                              // both fields: 8 pixels of value 1
+		0x00, 0x00, 0x00, 0x06, 0x01,            // start now, final control sequence
+		0x03, 0x00, 0x10,                        // CLUT entry 1; no SET_CONTR
+		0x05, 0x00, 0x80, 0x0f, 0x00, 0x80, 0x09, // x=8..15, y=8..9
+		0x06, 0x00, 0x04, 0x00, 0x05, 0xff,       // field offsets, CMD_END
+	};
+	for (bool shared : {false, true}) {
+		SubpicturePlayback p(shared, codec);
+		p.subpicture(1, {2, 0, 2}); // HOST | HOLD_LAST
+		p.feed(input);
+		auto *clut = p.mailbox.sdk.buffer_data(p.staging) + 16;
+		std::fill_n(clut, 64, 0);
+		put32(clut + 4, 0x00eb8080); // white, but the SPU's contrast defaults to zero
+		p.subpicture(2, {p.staging, 16, 0, start});
+		p.subpicture(3, {0x000c000f, 0x00080009, 0x00100000, 0, start, UINT32_MAX, UINT32_MAX});
+		p.unit(spu, sizeof spu, 1, start, 0, 0, 0, 0);
+		p.free_staging();
+
+		const auto expect = [&](uint16_t opcode, uint32_t slot) {
+			// Bit 17 counts selection, even though neither normal nor
+			// highlighted pixels are visible.
+			const auto *pixels = p.draw(opcode, true, slot);
+			for (uint32_t i = 0; i < p.picture_bytes; i += 4)
+				assert(get32(pixels + i) == (shared ? 0u : 0x10801080u));
+			const auto *status = p.command(0x0b0a, 7);
+			assert(get32(status + 12) == 9); // CONFIGURED | HELD_COPY
+			assert(get64(status + 16) == ((1ull << 32) | 1));
+			assert(get64(status + 24) == UINT64_MAX);
+		};
+		p.decode();
+		expect(p.present, 0);
+		expect(p.refresh, 1);
+		p.command(0x0b0d);
+	}
+}
+
+void check_pip_subpicture(const std::vector<uint8_t> &input, uint32_t codec, uint32_t cue_delay = 3600)
+{
+	SubpicturePlayback p(false, codec);
+	p.subpicture(1, {2, 0, 2}); // HOST, HOLD_LAST, coded-size raster
+	const bool loop = codec == 1;
+	if (loop) {
+		auto segments = input;
+		segments.insert(segments.end(), input.begin(), input.end());
+		p.feed(segments);
+	} else {
+		p.feed(input);
+	}
+	const uint64_t first_pts = fixture_video_pts(input);
+	assert(first_pts > 7200); // Keep the 0-based decode clock distinct.
+	const uint32_t start = static_cast<uint32_t>(first_pts + cue_delay);
+	auto *clut = p.mailbox.sdk.buffer_data(p.staging) + 16;
+	std::fill_n(clut, 64, 0);
+	put32(clut + 4, 0x00eb8080); // white, entry 1
+	put32(clut + 8, 0x00296ef0); // blue, entry 2; wire order is YYCrCb
+	p.subpicture(2, {p.staging, 16, 0, start});
+	p.subpicture(3, {0x000c000f, 0x00080009, 0x002000f0, 0, start, 0, start + 3600});
+	uint8_t spu[] = {
+		0x00, 0x24, 0x00, 0x06,            // size, control table offset
+		0x21, 0x21,                        // both fields: 8 pixels of value 1
+		0x00, 0x00, 0x00, 0x1e, 0x01,      // start now, next control at 0x1e
+		0x03, 0x00, 0x10, 0x04, 0x00, 0xf0, // map pixel 1 to opaque CLUT entry 1
+		0x05, 0x00, 0x80, 0x0f, 0x00, 0x80, 0x09, // x=8..15, y=8..9
+		0x06, 0x00, 0x04, 0x00, 0x05, 0xff,       // field offsets, CMD_END
+		0x00, 0x03, 0x00, 0x1e, 0x02, 0xff,       // stop 3072 ticks after start
+	};
+	p.unit(spu, sizeof spu, 1, start, 0, 0, 0, 0);
+	spu[sizeof spu - 1] = 0x04; // truncated SET_CONTR; must not replace the queued unit
+	p.unit(spu, sizeof spu, 1, start, 0, 0, 0, 1, 4);
+	p.free_staging(); // Both the CLUT and the unit must already be copied.
+
+	enum class Layer { none, normal, highlighted, undecodable };
+	const auto expect = [&](uint16_t opcode, Layer layer) {
+		const auto *pixels = p.draw(opcode, layer != Layer::none);
+		const bool highlight = layer == Layer::highlighted;
+		const bool shown = layer == Layer::normal || highlight;
+		for (uint32_t y = 0; y < p.height; ++y) {
+			for (uint32_t x = 0; x < p.width; x += 2) {
+				const bool covered = shown && y >= 8 && y <= 9 && x >= 8 && x < 16;
+				const uint32_t expected = !covered ? 0x10801080 :
+					highlight && x >= 12 ? 0x29f0296e : 0xeb80eb80;
+				assert(get32(pixels + y * p.pitch + 2 * x) == expected);
+			}
+		}
+		const auto *status = p.command(0x0b0a, 7);
+		// CONFIGURED | HELD_COPY, plus SHOWING and HIGHLIGHT where drawn.
+		assert(get32(status + 12) == (9u | (shown ? 2u : 0u) | (highlight ? 4u : 0u)));
+		assert(get64(status + 24) == (shown ? start : UINT64_MAX));
+		return get64(status + 16);
+	};
+	p.decode();
+	assert(expect(p.present, Layer::none) == (1ull << 32));
+	p.decode();
+	assert(expect(p.present, Layer::highlighted) == ((1ull << 32) | 1));
+	p.decode(); // The next picture is past STP_DSP, but isn't on screen yet.
+	p.subpicture(3, {0, 0, 0, 0, 0, 0, 0, 1}); // HIGHLIGHT_OFF
+	assert(expect(p.refresh, Layer::normal) == ((1ull << 32) | 1));
+	assert(expect(p.present, Layer::none) == ((1ull << 32) | 1));
+	if (loop) {
+		// Five pictures per segment. The first repeated picture jumps back
+		// before the cue; the second replays the unit without a new upload.
+		for (unsigned i = 3; i < 5; ++i) {
+			p.decode();
+			assert(expect(p.present, Layer::none) == ((1ull << 32) | 1));
+		}
+		p.decode(0, true);
+		assert(expect(p.present, Layer::none) == ((1ull << 32) | 1));
+		p.decode();
+		assert(expect(p.present, Layer::normal) == ((1ull << 32) | 1));
+	}
+
+	// A complete control table can select a unit even when its pixels
+	// cannot decode. The first top-field run now exceeds the 8-pixel row.
+	spu[4] = 0x25; // ten pixels of value 1
+	spu[sizeof spu - 1] = 0xff; // restore CMD_END
+	p.staging = p.mailbox.allocate(p.staging_bytes);
+	p.unit(spu, sizeof spu, 1, UINT64_MAX, 0, 0, 0, 1);
+	p.free_staging();
+	p.decode();
+	assert(expect(p.present, Layer::undecodable) == ((2ull << 32) | 2));
+	assert(expect(p.refresh, Layer::undecodable) == ((2ull << 32) | 2));
+	p.subpicture(5, {});
+	assert(expect(p.refresh, Layer::none) == ((2ull << 32) | 2));
+	assert(static_cast<uint32_t>(get64(p.command(0x0b0a, 7) + 32)) == 0); // nothing dropped
+	p.command(0x0b0d);
+}
+
+void check_shared_subpicture(const std::vector<uint8_t> &input, uint32_t codec)
+{
+	SubpicturePlayback p(true, codec);
+	auto *status = p.command(0x0b0a, 7);
+	assert(get32(status + 8) == 7 && get32(status + 12) == 0);
+	for (unsigned i = 0; i < 4; ++i)
+		assert(get64(status + 16 + 8 * i) == 0);
+	p.subpicture(5, {}, 4);   // CLEAR without CONFIG
+	p.subpicture(1, {1}, 3);  // STREAM is not supported
+	const uint32_t raster = (2 * p.width << 16) | p.height;
+	p.subpicture(1, {2, 0, 3, raster}); // HOST, HOLD_LAST | FORCED_ONLY
+	status = p.command(0x0b0a, 7);
+	assert(get32(status + 12) == 0x41 && get64(status + 40) == 0x70302);
+	p.command(p.refresh, 0, 4); // no held picture yet
+	p.feed(input);
+
+	const auto expect = [&](uint16_t opcode, uint32_t slot, bool shown, bool filtered) {
+		const auto *pixels = p.draw(opcode, shown, slot);
+		for (uint32_t y = 0; y < p.height; ++y) {
+			for (uint32_t x = 0; x < p.width; ++x) {
+				const uint16_t expected = shown && y == 8 ?
+					(x == 4 ? 0x8410 : x == 5 && filtered ? 0x4208 : 0) : 0;
+				assert(get16(pixels + y * p.pitch + 2 * x) == expected);
+			}
+		}
+	};
+	p.decode();
+	expect(p.present, 0, false, false);
+	uint8_t refresh[48] = {};
+	put32(refresh, p.session);
+	p.mailbox.call(p.refresh, refresh, 16, 4); // the released command is 48 bytes
+	put32(refresh + 8, 1);
+	p.mailbox.call(p.refresh, refresh, sizeof refresh, 4); // value must be zero
+
+	// A raster twice the output width: x=4 sees two half-alpha whites,
+	// x=5 sees one white and one transparent red. Nearest picks the red;
+	// FILTER instead leaves one quarter of white over the black picture.
+	uint8_t unit[6 + 1024] = {1, 1, 1, 2, 2, 2};
+	put32(unit + 6 + 4, 0x7fffffff);
+	put32(unit + 6 + 8, 0x00ff0000);
+	const auto fragment = [&](uint32_t offset, uint16_t expected) {
+		const uint32_t split = 4;
+		p.unit(unit + (offset ? split : 0), offset ? sizeof unit - split : split,
+			2, UINT64_MAX, 0x00080008, 0x00060001, offset, 1, expected);
+	};
+	fragment(0, 0);
+	fragment(3, 4); // does not continue the partial unit
+	fragment(4, 4); // the bad offset aborted it
+	assert(get64(p.command(0x0b0a, 7) + 16) == 0);
+	fragment(0, 0);
+	fragment(4, 0);
+	p.free_staging();
+
+	expect(p.refresh, 1, true, false);
+	expect(p.refresh, 0, true, false); // same half-alpha pixels, not blended twice
+	p.subpicture(1, {2, 0, 7, raster}); // add FILTER without dropping the unit
+	expect(p.refresh, 1, true, true);
+	status = p.command(0x0b0a, 7);
+	assert(get32(status + 12) == 11 && get64(status + 16) == ((1ull << 32) | 1));
+	p.subpicture(5, {});
+	expect(p.refresh, 0, false, false); // CLEAR preserves the unblended picture
+	status = p.command(0x0b0a, 6);
+	assert(get64(status + 16) == 1 && get64(status + 24) == 1); // only PRESENT counts
+	p.command(0x0b0d);
+}
+
+void check_mpeg2_missing_pts(const std::vector<uint8_t> &input)
+{
+	size_t pes = 0;
+	const uint64_t anchor = fixture_video_pts(input, &pes);
+	auto segments = input;
+	auto *header = segments.data() + pes;
+	assert((header[0] & 0xc0) == 0x80);
+	const size_t header_size = header[2];
+	const size_t timestamp_size = header[1] & 0x40 ? 10 : 5;
+	assert(header_size >= timestamp_size && pes + 3 + header_size <= segments.size());
+	// The black fixture fits in one video PES. Remove PTS/DTS from the first
+	// copy, leaving any later optional fields, PES length and picture data intact.
+	auto *optional = header + 3;
+	std::move(optional + timestamp_size, optional + header_size, optional);
+	std::fill_n(optional + header_size - timestamp_size, timestamp_size, 0xff);
+	header[1] &= 0x3f;
+	segments.insert(segments.end(), input.begin(), input.end());
+
+	SubpicturePlayback p(true, 2);
+	p.subpicture(1, {2, 0, 2}); // HOST | HOLD_LAST
+	p.feed(segments);
+	uint8_t unit[1 + 1024] = {1};
+	put32(unit + 1 + 4, 0xffffffff); // timed opaque white
+	p.unit(unit, sizeof unit, 2, anchor, 0x00080008, 0x00010001, 0, 0);
+	put32(unit + 1 + 4, 0x7fffffff); // untimed half-alpha white
+	p.unit(unit, sizeof unit, 2, UINT64_MAX, 0x00080008, 0x00010001, 0, 0);
+	p.free_staging();
+
+	const auto expect = [&](uint16_t opcode, uint32_t slot, bool known) {
+		const auto *pixels = p.draw(opcode, true, slot);
+		assert(get16(pixels + 8 * p.pitch + 16) == (known ? 0xffff : 0x8410));
+		const auto *status = p.command(0x0b0a, 7);
+		// CONFIGURED | SHOWING | HELD_COPY, and PTS_UNKNOWN before the anchor.
+		assert(get32(status + 12) == (known ? 0x0b : 0x4b));
+		assert(get64(status + 24) == (known ? anchor : UINT64_MAX));
+	};
+	p.decode();
+	expect(p.present, 0, false);
+	expect(p.refresh, 1, false);
+	for (unsigned i = 1; i < 5; ++i) {
+		p.decode();
+		assert(get32(p.command(0x0b0a, 7) + 12) & 0x40);
+		p.command(0x0b09);
+	}
+	p.decode(); // first real PTS isn't a jump; the timed cue can now show
+	expect(p.present, 0, true);
+	p.command(0x0b0d);
+}
+
+#ifdef AMIBERRY_WITH_FFMPEG
+void check_mpeg2_skip_pts(const std::vector<uint8_t> &input)
+{
+	const uint64_t anchor = fixture_video_pts(input);
+	unsigned timed_pes = 0;
+	for (size_t i = 0; i + 9 <= input.size(); ++i) {
+		if (get32(input.data() + i) == 0x000001e0 && (input[i + 7] & 0x80))
+			++timed_pes;
+	}
+	assert(timed_pes == 1 && "the next keyframe must not carry a PES PTS");
+
+	// I P P P I at 25 fps. The second I is four picture durations after
+	// the anchor, even when DECODE skips all three intervening pictures.
+	const uint64_t start = anchor + 4 * (90000 / 25);
+	SubpicturePlayback p(true, 2);
+	p.subpicture(1, {2, 0, 2}); // HOST | HOLD_LAST
+	p.feed(input);
+	uint8_t unit[1 + 1024] = {1};
+	put32(unit + 1 + 4, 0xffffffff); // white at the second keyframe
+	p.unit(unit, sizeof unit, 2, start, 0x00080008, 0x00010001, 0, 0);
+	put32(unit + 1 + 4, 0x7fffffff); // a different cue one tick later
+	p.unit(unit, sizeof unit, 2, start + 1, 0x00080008, 0x00010001, 0, 0);
+	p.free_staging();
+
+	p.decode();
+	assert(get16(p.draw(p.present, false, 0) + 8 * p.pitch + 16) == 0);
+	p.decode(2); // skip to keyframe
+	assert(get16(p.draw(p.present, true, 1) + 8 * p.pitch + 16) == 0xffff);
+	const auto *status = p.command(0x0b0a, 7);
+	assert(get32(status + 12) == 0x0b); // CONFIGURED | SHOWING | HELD_COPY
+	assert(get64(status + 16) == ((2ull << 32) | 1));
+	assert(get64(status + 24) == start);
+	p.command(0x0b0d);
+}
+#endif
+
+void check_subpictures(const char *path, uint32_t codec)
+{
+	{
+		Mailbox mailbox;
+		uint8_t service[4];
+		put32(service, 0x0b00);
+		assert(get32(mailbox.call(0x0004, service, sizeof service) + 20) == 17);
+	}
+	{
+		Mailbox z2(4 * 1024 * 1024);
+		uint8_t request[48] = {};
+		z2.call(0x0b0f, request, 48, 3);
+		z2.call(0x0b10, request, sizeof request, 3);
+	}
+	const auto input = read_all(path);
+	check_pip_subpicture(input, codec);
+	check_shared_subpicture(input, codec);
+	check_transparent_dvd_subpicture(input, codec);
+	if (codec == 2) {
+		check_mpeg2_missing_pts(input);
+		auto repeated = input;
+		for (size_t i = 0; i + 8 < repeated.size(); ++i) {
+			auto *ext = repeated.data() + i;
+			if (get32(ext) == 0x000001b5 && (ext[4] >> 4) == 8) {
+				ext[7] = (ext[7] & ~0x80) | 0x02; // repeat_first_field, !top_field_first
+				// For this progressive sequence the first picture lasts two
+				// frames: the cue at 6,000 ticks is visible at 7,200.
+				check_pip_subpicture(repeated, codec, 6000);
+				return;
+			}
+		}
+		assert(false && "MPEG-2 fixture lacks a picture coding extension");
+	}
+}
+
 // 0x0b00..0x0b03 were the experimental video-session ops; they are retired
 // and answer UNSUPPORTED whatever they carry, as does an opcode past
-// OUTPUT_CONFIG.
+// REFRESH.
 void check_retired_video_ops()
 {
 	Mailbox mailbox;
 	uint8_t request[48] = {};
-	for (uint16_t opcode : {0x0b00, 0x0b01, 0x0b02, 0x0b03, 0x0b0f}) {
+	for (uint16_t opcode : {0x0b00, 0x0b01, 0x0b02, 0x0b03, 0x0b11}) {
 		mailbox.call(opcode, request, 0, 3);
 		mailbox.call(opcode, request, 16, 3);
 		mailbox.call(opcode, request, 44, 3);
@@ -1022,6 +1489,22 @@ int main(int argc, char **argv)
 	const auto number = [&](int i) {
 		return static_cast<uint32_t>(std::strtoul(argv[i], nullptr, 10));
 	};
+	if (argc == 4 && std::strcmp(argv[1], "--subpicture") == 0) {
+		const uint32_t codec = number(3);
+		assert(codec == 1 || codec == 2);
+#ifndef AMIBERRY_WITH_FFMPEG
+		if (codec == 2)
+			return 0;
+#endif
+		check_subpictures(argv[2], codec);
+		return 0;
+	}
+	if (argc == 3 && std::strcmp(argv[1], "--subpicture-skip") == 0) {
+#ifdef AMIBERRY_WITH_FFMPEG
+		check_mpeg2_skip_pts(read_all(argv[2]));
+#endif
+		return 0;
+	}
 	if (argc == 3 && std::strcmp(argv[1], "--ts-backpressure") == 0) {
 #ifdef AMIBERRY_WITH_FFMPEG
 		check_ts_backpressure(argv[2]);
@@ -1083,8 +1566,7 @@ int main(int argc, char **argv)
 	uint8_t request[48] = {};
 	put32(request, 0x0b00);
 	const auto *reply = mailbox.call(0x0004, request, 4);
-	assert(get32(reply + 20) == 15 && // 0x0b00..0x0b0e, with OUTPUT_CONFIG
-	       (get32(reply + 12) & ((1u << 16) | (1u << 17) | (1u << 22))) ==
+	assert((get32(reply + 12) & ((1u << 16) | (1u << 17) | (1u << 22))) ==
 	       ((1u << 16) | (1u << 17) | (1u << 22)));
 #ifndef HAVE_MPG123
 	assert((get32(reply + 8) & (1u << 7)) == 0);
@@ -1299,12 +1781,12 @@ int main(int argc, char **argv)
 	assert(profile_calls(get64(reply + 32)) >= 1); // present
 	assert(profile_calls(get64(reply + 40)) >= 1); // audio decode
 	// Page 6 is the shared-buffer output, all zero for an overlay session;
-	// pages past it answer BAD_REQUEST, as on the card.
+	// pages past the subpicture page answer BAD_REQUEST.
 	std::fill(std::begin(request), std::end(request), 0);
 	put32(request, session); put32(request + 4, 6);
 	reply = mailbox.call(0x0b0a, request, 16);
 	assert(get32(reply + 12) == 0 && get64(reply + 16) == 0 && get64(reply + 40) == 0);
-	put32(request + 4, 7);
+	put32(request + 4, 8);
 	mailbox.call(0x0b0a, request, 16, 4);
 	std::fill(std::begin(request), std::end(request), 0);
 	put32(request, session);

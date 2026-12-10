@@ -4,6 +4,7 @@
  */
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_internal.h"
+#include "zz9000_sdk_subpicture_kernels.h"
 
 #include <algorithm>
 #include <chrono>
@@ -107,6 +108,39 @@ bool frame_is_420(const AVFrame *frame)
 }
 #endif
 } // namespace
+
+bool RawPictureClock::advance(uint64_t stamp, uint32_t rate_num, uint32_t rate_den,
+                              uint32_t display_fields)
+{
+	uint64_t predicted = UINT64_MAX;
+	uint64_t duration = 0;
+	uint32_t remainder = 0;
+	if (pts_ != UINT64_MAX && rate_num_) {
+		const uint64_t ticks = 45000ull * rate_den_ * display_fields_ + remainder_;
+		duration = ticks / rate_num_;
+		predicted = (pts_ + duration) & SDK_SUBPIC_PTS_MASK;
+		if (stamp == UINT64_MAX && rate_num) {
+			remainder = static_cast<uint32_t>(ticks % rate_num_);
+			// Carry the fractional tick in the new rate's units.
+			if (rate_num != rate_num_)
+				remainder = static_cast<uint32_t>(static_cast<uint64_t>(remainder) * rate_num / rate_num_);
+		}
+	}
+	rate_num_ = rate_num;
+	rate_den_ = rate_den;
+	display_fields_ = display_fields;
+	remainder_ = remainder;
+	if (stamp == UINT64_MAX) {
+		if (predicted != UINT64_MAX)
+			pts_ = predicted;
+		return false;
+	}
+	pts_ = stamp & SDK_SUBPIC_PTS_MASK;
+	if (predicted == UINT64_MAX)
+		return false;
+	const uint64_t delta = (pts_ - predicted) & SDK_SUBPIC_PTS_MASK;
+	return std::min<uint64_t>(delta, SDK_SUBPIC_PTS_MASK + 1 - delta) > duration;
+}
 
 struct MediaAv::State {
 #ifdef AMIBERRY_WITH_FFMPEG
@@ -277,8 +311,9 @@ void MediaAv::profile_totals(uint64_t microseconds[profile_stages],
 	}
 }
 
-int MediaAv::decode(MediaAvFrame &frame, uint32_t flags)
+int MediaAv::decode(MediaAvFrame &frame, uint32_t flags, bool &raw_pts_jump)
 {
+	raw_pts_jump = false;
 	std::unique_lock<std::mutex> lock(mutex_);
 	if (!started_)
 		return 0;
@@ -288,12 +323,14 @@ int MediaAv::decode(MediaAvFrame &frame, uint32_t flags)
 		output_ready_.wait_for(lock, std::chrono::milliseconds(100));
 	bool selected = false;
 	while (!frames_.empty()) {
-		frame = std::move(frames_.front());
+		auto &queued = frames_.front();
+		raw_pts_jump |= queued.raw_pts_jump;
+		selected = !flags || queued.keyframe;
+		if (selected)
+			frame = std::move(queued);
 		frames_.pop_front();
-		if (!flags || frame.keyframe) {
-			selected = true;
+		if (selected)
 			break;
-		}
 	}
 	output_ready_.notify_all();
 	if (selected)
@@ -341,6 +378,10 @@ void MediaAv::worker_loop()
 	state_->format->flags |= AVFMT_FLAG_CUSTOM_IO;
 	const bool program_stream = container_ == container_mpeg_ps ||
 		container_ == container_mpeg_ts;
+	// Keep an absent PES PTS absent. The decoder's best-effort timestamp
+	// still serves the playback clock, but cannot establish a subtitle clock.
+	if (program_stream)
+		state_->format->flags |= AVFMT_FLAG_NOFILLIN;
 	// A Program Stream has no header that names its streams, so the probe
 	// has to see a packet of each. A Transport Stream's audio can trail the
 	// video by much more than the 4 KiB a muxed Program Stream needs: its
@@ -458,6 +499,8 @@ void MediaAv::worker_loop()
 	auto drained = [](int result) {
 		return result == AVERROR(EAGAIN) || result == AVERROR_EOF;
 	};
+	uint64_t next_video_pts = 0;
+	RawPictureClock raw_clock;
 	auto drain_video = [&]() -> bool {
 		if (!state_->video) return true;
 		int result;
@@ -478,12 +521,34 @@ void MediaAv::worker_loop()
 			frame.width = static_cast<uint32_t>(state_->frame->width);
 			frame.height = static_cast<uint32_t>(state_->frame->height);
 			AVStream *stream = state_->format->streams[state_->video_stream];
-			const AVRational rate = av_guess_frame_rate(state_->format, stream, state_->frame);
+			// The MPEG sequence supplies the actual frame rate. A demuxer
+			// with too few timestamps can only guess the field rate.
+			AVRational rate = program_stream ? state_->video->framerate : AVRational{};
+			if (rate.num <= 0 || rate.den <= 0)
+				rate = av_guess_frame_rate(state_->format, stream, state_->frame);
 			if (rate.num > 0 && rate.den > 0) {
 				frame.frame_rate_num = static_cast<uint32_t>(rate.num);
 				frame.frame_rate_den = static_cast<uint32_t>(rate.den);
 			}
 			frame.pts = stream_pts(state_->frame, stream);
+			const uint64_t stamp = state_->frame->pts == AV_NOPTS_VALUE ? UINT64_MAX :
+				static_cast<uint64_t>(av_rescale_q(state_->frame->pts, stream->time_base,
+					AVRational{1, 90000})) & SDK_SUBPIC_PTS_MASK;
+			const uint32_t display_fields = 2 + static_cast<uint32_t>(std::max(0, state_->frame->repeat_pict));
+			// FFmpeg returns pictures in display order. Resolve this clock
+			// before DECODE can skip any of them, including the first stamp.
+			frame.raw_pts_jump = raw_clock.advance(stamp, frame.frame_rate_num,
+				frame.frame_rate_den, display_fields);
+			frame.raw_pts = raw_clock.pts();
+			if (program_stream) {
+				if (frame.pts == UINT64_MAX)
+					frame.pts = next_video_pts;
+				// Without the demuxer's PTS interpolation, advance the playback
+				// clock from the last displayed picture. This is not a raw PTS.
+				next_video_pts = frame.pts;
+				if (rate.num > 0 && rate.den > 0)
+					next_video_pts += 90000ull * rate.den * display_fields / (2ull * rate.num);
+			}
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(58, 7, 100)
 			frame.interlaced = (state_->frame->flags & AV_FRAME_FLAG_INTERLACED) != 0;
 			frame.keyframe = (state_->frame->flags & AV_FRAME_FLAG_KEY) != 0;
