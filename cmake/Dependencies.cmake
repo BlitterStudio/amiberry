@@ -120,6 +120,19 @@ else()
     message(STATUS "FFmpeg media decoding disabled")
 endif()
 
+if(USE_ZZ9000_CRYPTO)
+    find_package(OpenSSL 3.0 QUIET COMPONENTS Crypto)
+    if(OpenSSL_FOUND AND TARGET OpenSSL::Crypto)
+        target_sources(${PROJECT_NAME} PRIVATE src/zz9000_sdk_crypto.cpp)
+        target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_OPENSSL_CRYPTO)
+        target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::Crypto)
+        set(AMIBERRY_WITH_OPENSSL_CRYPTO ON)
+        message(STATUS "ZZ9000 SDK crypto offload enabled (OpenSSL 3)")
+    else()
+        message(STATUS "OpenSSL 3 development libraries not found; ZZ9000 SDK crypto offload disabled")
+    endif()
+endif()
+
 # Android, iOS and the Mac App Store build (MACOS_DEPS_FROM_SOURCE) build
 # their third-party libraries from source instead of taking the system's.
 if(ANDROID OR IOS OR MACOS_DEPS_FROM_SOURCE)

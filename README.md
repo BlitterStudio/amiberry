@@ -170,6 +170,8 @@ See the [build guide](https://github.com/BlitterStudio/amiberry/wiki/Compile-fro
 
 Desktop builds enable SDL3-backed genlock video and camera input by default (`USE_VIDEOGRAB`). `USE_FFMPEG` independently enables ZZ9000 and genlock media decoding when FFmpeg 5.1 or newer development files are available; it requires libavformat 59.27+, libavcodec 59.37+, libavutil 57.28+, libswresample 4.7+, and libswscale 6.7+. `USE_WEBP` enables still and animated WebP decoding when libwebp and libwebpdemux development files are available.
 
+`USE_ZZ9000_CRYPTO` enables [ZZ9000 SDK crypto offload](docs/zz9000-sdk.md#crypto-offload) on desktop builds with OpenSSL 3 development files. The Mac App Store build leaves it out.
+
 ### Experimental Windows 11 native UI
 
 Build on Windows 11 with the usual Windows dependencies (llvm-mingw, vcpkg, CMake and Ninja), plus **.NET SDK 10** on `PATH`. Set `LLVM_MINGW_ROOT` and `VCPKG_ROOT` as for the standard Windows presets.

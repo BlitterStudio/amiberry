@@ -16,6 +16,7 @@ older firmware can use their existing fallback paths.
 | WebP stills and animations | libwebp with libwebpdemux (`USE_WEBP`, default on) |
 | JPEG/PNG sessions and one-shot PNG, MPEG-1 media (Program and Transport Stream), shared-buffer output, surfaces, console encoder | always built |
 | Raw DEFLATE, zlib, gzip, LZMA-alone, LZMA2, and LHA decompression | always built; LHA batching requires Zorro III |
+| ZZ9000 SDK crypto offload | OpenSSL 3 `libcrypto` (`USE_ZZ9000_CRYPTO`, default on for supported desktop builds) |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
 genlock video input still uses it when both are enabled. Android, iOS and
@@ -38,9 +39,8 @@ core would still not serve `0x0500`.
 Discovery, service queries, and bounded shared-buffer allocation work on both
 board models. Zorro II additionally answers the aperture-info handshake
 (`0x111C`/`0x111E`) and the aperture layout query that current
-`zz9k.library` builds use. Crypto offload, diagnostics, firmware modules
-and AAR apps are not advertised. Current clients treat those services as
-optional.
+`zz9k.library` builds use. Diagnostics, firmware modules and AAR apps
+are not advertised. Current clients treat those services as optional.
 
 The mailbox sits where the firmware places it, in the main board aperture:
 ARM `0x08100000` with 64-entry rings on Zorro III, and ARM `0x005DF480` with
@@ -495,6 +495,18 @@ video service, so it has no shared-buffer output either.
 They answer `UNSUPPORTED` on both buses, whatever they carry, and the numbers
 stay reserved. Amiberry never implemented them; the tests keep them so.
 
+## Crypto offload
+
+With OpenSSL 3, both boards expose the base crypto service (`0x0800`–`0x0802`):
+SHA-1, SHA-256, HMAC with either hash, Poly1305, ChaCha20, and
+ChaCha20-Poly1305. The AEAD operation uses an appended 16-byte tag.
+A failed authentication leaves the destination unchanged, including when
+it shares the input buffer.
+
+AES-GCM, key exchange, signature verification, and modular exponentiation are
+not advertised. Guests can use their software paths for those operations.
+The service is not built on Android, iOS, Mac App Store, or libretro.
+
 ## Console encoder
 
 The console service (`0x8200`) encodes the live RTG framebuffer into RFB tile
@@ -506,9 +518,9 @@ XOR and copy-rectangle layers are not produced.
 
 ## Not emulated
 
-The SDK's crypto, module, and physical-card operations remain unadvertised
-and return `UNSUPPORTED`. Archive parsing stays in the guest; the codec
-service handles compressed data.
+SDK module and physical-card operations remain unadvertised and return
+`UNSUPPORTED`. Archive parsing stays in the guest; the codec service handles
+compressed data.
 
 ## Tests
 
@@ -539,6 +551,9 @@ missing packets, unbounded PES packets, any input chunking); shared-buffer
 output against the card's converter, every format, both slots, a host palette
 and the whole `OUTPUT_CONFIG` protocol; the retired opcodes; and console tile
 output.
+
+`tests/test_zz9000_sdk_crypto.sh` checks mailbox discovery, published crypto
+vectors, buffer bounds and authentication failure on both board models.
 
 ## Guest qualification
 

@@ -54,6 +54,7 @@ Build-Depends: debhelper-compat (= 13),
                libpcap-dev,
                libzstd-dev,
                libcurl4-openssl-dev,
+               libssl-dev (>= 3.0),
                nlohmann-json3-dev
 Standards-Version: 4.6.2
 Homepage: https://amiberry.com

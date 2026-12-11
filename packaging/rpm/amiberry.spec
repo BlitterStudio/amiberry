@@ -27,6 +27,7 @@ BuildRequires:  enet-devel
 BuildRequires:  libpcap-devel
 BuildRequires:  libzstd-devel
 BuildRequires:  libcurl-devel
+BuildRequires:  openssl-devel >= 3.0
 BuildRequires:  json-devel
 
 Requires:       glibc

@@ -138,6 +138,12 @@ install(CODE "
     endif()
 ")
 
+if(AMIBERRY_WITH_OPENSSL_CRYPTO)
+    install(FILES "${_VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/share/openssl/copyright"
+            DESTINATION ${CMAKE_INSTALL_BINDIR}/licences
+            RENAME openssl.txt OPTIONAL)
+endif()
+
 # Bundle the llvm-mingw runtime DLLs (not managed by vcpkg). Amiberry on
 # Windows is built exclusively with llvm-mingw (clang + lld + libc++); the
 # legacy MSYS2 / MinGW-w64 GCC build was retired together with PR #2026, so
