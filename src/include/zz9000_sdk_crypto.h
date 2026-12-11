@@ -18,7 +18,10 @@ constexpr uint16_t crypto_ops = crypto_base_ops + 1;
 constexpr uint32_t crypto_service_version = 0x00020000;
 constexpr uint32_t crypto_capability = 1u << 8;
 constexpr uint32_t crypto_x25519_flag = 1u << 16;
+constexpr uint32_t crypto_p256_flag = 1u << 17;
 constexpr uint32_t crypto_aes_gcm_flag = 1u << 20;
+constexpr uint32_t crypto_p256_keygen_flag = 1u << 21;
+constexpr uint32_t crypto_kx_service_flags = crypto_x25519_flag | crypto_p256_flag | crypto_p256_keygen_flag;
 
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
 // True when the configured OpenSSL providers serve the whole baseline.

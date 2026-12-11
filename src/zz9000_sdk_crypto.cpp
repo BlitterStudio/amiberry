@@ -13,8 +13,10 @@ typedef int zz9000_sdk_crypto_disabled;
 #include "zz9000_sdk.h"
 #include "zz9000_sdk_internal.h"
 
+#include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
+#include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/opensslv.h>
@@ -47,6 +49,8 @@ constexpr uint32_t aead_flag_decrypt = 1u << 0;
 constexpr uint32_t aead_alg_shift = 8;
 constexpr uint32_t aead_alg_mask = 0xffu << aead_alg_shift;
 constexpr uint32_t kx_x25519 = 1;
+constexpr uint32_t kx_p256 = 2;
+constexpr uint32_t kx_keygen = 1;
 constexpr uint32_t sha1_digest_length = 20;
 constexpr uint32_t sha256_digest_length = 32;
 constexpr uint32_t max_digest_length = 32;
@@ -58,6 +62,8 @@ constexpr uint32_t chacha20_block_size = 64;
 constexpr uint32_t aes128_key_length = 16;
 constexpr uint32_t aes256_key_length = 32;
 constexpr uint32_t x25519_length = 32;
+constexpr uint32_t p256_scalar_length = 32;
+constexpr uint32_t p256_point_length = 65;
 constexpr char chacha20_poly1305_name[] = "ChaCha20-Poly1305";
 constexpr char aes128_gcm_name[] = "AES-128-GCM";
 constexpr char aes256_gcm_name[] = "AES-256-GCM";
@@ -147,6 +153,128 @@ bool x25519_supported()
 	}();
 	return supported;
 }
+
+#ifndef OPENSSL_NO_EC
+using Bn = std::unique_ptr<BIGNUM, Freer<&BN_clear_free>>;
+using EcGroup = std::unique_ptr<EC_GROUP, Freer<&EC_GROUP_free>>;
+using EcPoint = std::unique_ptr<EC_POINT, Freer<&EC_POINT_free>>;
+
+KeyCtx p256_importer()
+{
+	KeyCtx ctx(EVP_PKEY_CTX_new_from_name(nullptr, "EC", nullptr));
+	if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) != 1)
+		return {};
+	return ctx;
+}
+
+Key p256_import(EVP_PKEY_CTX *ctx, int selection, const OSSL_PARAM &material)
+{
+	char group[] = "prime256v1";
+	OSSL_PARAM params[] = {
+		OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, group, 0),
+		material,
+		OSSL_PARAM_construct_end(),
+	};
+	EVP_PKEY *key = nullptr;
+	if (EVP_PKEY_fromdata(ctx, &key, selection, params) != 1) {
+		EVP_PKEY_free(key);
+		return {};
+	}
+	return Key(key);
+}
+
+Key p256_import_peer(EVP_PKEY_CTX *ctx, const uint8_t *point)
+{
+	if (point[0] != POINT_CONVERSION_UNCOMPRESSED)
+		return {};
+	return p256_import(ctx, EVP_PKEY_PUBLIC_KEY,
+	                   OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY,
+	                       const_cast<uint8_t *>(point), p256_point_length));
+}
+
+uint16_t p256_derive(EVP_PKEY_CTX *importer, EVP_PKEY *peer,
+                     const uint8_t *scalar, uint8_t *shared)
+{
+	Bn d(BN_bin2bn(scalar, p256_scalar_length, nullptr));
+	// OSSL_PARAM's unsigned integers use native byte order, unlike the wire scalar.
+	Secret<p256_scalar_length> native;
+	if (!d || BN_bn2nativepad(d.get(), native.bytes, sizeof(native.bytes)) != p256_scalar_length)
+		return io_error;
+	Key key = p256_import(importer, EVP_PKEY_KEYPAIR,
+	                      OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_PRIV_KEY, native.bytes,
+	                                              sizeof(native.bytes)));
+	if (!key)
+		return bad_request;
+	KeyCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key.get(), nullptr));
+	if (!ctx)
+		return io_error;
+	if (EVP_PKEY_private_check(ctx.get()) != 1)
+		return bad_request;
+	if (EVP_PKEY_derive_init(ctx.get()) != 1)
+		return io_error;
+	if (EVP_PKEY_derive_set_peer(ctx.get(), peer) != 1)
+		return bad_request;
+	size_t length = p256_scalar_length;
+	return EVP_PKEY_derive(ctx.get(), shared, &length) == 1 && length == p256_scalar_length
+		? ok : io_error;
+}
+
+uint16_t p256_public_key(const uint8_t *scalar, uint8_t *encoded)
+{
+	// EVP EC key generation chooses its own scalar. RC1 provides one for d*G.
+	const EcGroup group(EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+	const Bn d(BN_bin2bn(scalar, p256_scalar_length, nullptr));
+	if (!group || !d)
+		return io_error;
+	// EC_POINT_mul uses constant-time multiplication for a scalar in [1, n).
+	if (BN_is_zero(d.get()) || BN_cmp(d.get(), EC_GROUP_get0_order(group.get())) >= 0)
+		return bad_request;
+	const EcPoint point(EC_POINT_new(group.get()));
+	if (!point || EC_POINT_mul(group.get(), point.get(), d.get(), nullptr, nullptr, nullptr) != 1)
+		return io_error;
+	return EC_POINT_point2oct(group.get(), point.get(), POINT_CONVERSION_UNCOMPRESSED,
+	                          encoded, p256_point_length, nullptr) == p256_point_length
+		? ok : io_error;
+}
+
+uint32_t p256_service_flags()
+{
+	static const uint32_t flags = []() -> uint32_t {
+		const ErrorScope errors;
+		KeyCtx importer = p256_importer();
+		if (!importer)
+			return 0;
+		uint8_t scalar[p256_scalar_length] = {};
+		scalar[p256_scalar_length - 1] = 1;
+		uint8_t point[p256_point_length];
+		if (p256_public_key(scalar, point) != ok)
+			return 0;
+		// Check the configured provider can import a P-256 point before advertising keygen.
+		Key peer = p256_import_peer(importer.get(), point);
+		if (!peer)
+			return 0;
+		Secret<p256_scalar_length> shared;
+		return crypto_p256_keygen_flag |
+		       (p256_derive(importer.get(), peer.get(), scalar, shared.bytes) == ok ? crypto_p256_flag : 0u);
+	}();
+	return flags;
+}
+
+uint16_t p256_kx(const uint8_t *scalar, const uint8_t *point, uint8_t *output)
+{
+	const ErrorScope errors;
+	if (!point)
+		return p256_public_key(scalar, output);
+	KeyCtx importer = p256_importer();
+	if (!importer)
+		return io_error;
+	Key peer = p256_import_peer(importer.get(), point);
+	return peer ? p256_derive(importer.get(), peer.get(), scalar, output) : bad_request;
+}
+#else
+constexpr uint32_t p256_service_flags() { return 0; }
+uint16_t p256_kx(const uint8_t *, const uint8_t *, uint8_t *) { return unsupported; }
+#endif
 
 // Uninitialised scratch, wiped when released: plaintext held back until its
 // tag is verified, and input that an overlapping output would overwrite.
@@ -566,35 +694,57 @@ uint16_t crypto_aead(Engine &engine, const uint8_t *request,
 	return ok;
 }
 
-// CRYPTO_KX (0x0803): X25519 agreement, or a public key when the peer is the base point.
+// CRYPTO_KX (0x0803): X25519 or P-256 key agreement and public-key derivation.
 uint16_t crypto_kx(Engine &engine, const uint8_t *request,
                    uint16_t request_length, uint8_t *reply,
                    uint16_t *reply_length)
 {
 	if (request_length < full_payload_length)
 		return bad_request;
-	if (be32(request + 24) != kx_x25519 || be32(request + 28) || !x25519_supported())
+	const uint32_t algorithm = be32(request + 24);
+	const uint32_t flags = be32(request + 28);
+	const bool keygen = algorithm == kx_p256 && flags == kx_keygen;
+	if (algorithm == kx_x25519) {
+		if (flags || !x25519_supported())
+			return unsupported;
+	} else if (algorithm == kx_p256) {
+		const uint32_t required = keygen ? crypto_p256_keygen_flag : crypto_p256_flag;
+		if ((flags && !keygen) || !(p256_service_flags() & required))
+			return unsupported;
+	} else {
 		return unsupported;
+	}
 
 	const Span scalar = buffer_span(engine, be32(request));
-	const Span point = buffer_span(engine, be32(request + 8));
 	const Span dst = buffer_span(engine, be32(request + 16));
 	const uint32_t scalar_offset = be32(request + 4);
-	const uint32_t point_offset = be32(request + 12);
 	const uint32_t dst_offset = be32(request + 20);
-	if (!range_valid(scalar, scalar_offset, x25519_length) ||
-	    !range_valid(point, point_offset, x25519_length) ||
-	    !range_valid(dst, dst_offset, x25519_length))
+	const uint32_t key_length = algorithm == kx_x25519 ? x25519_length : p256_scalar_length;
+	const uint32_t written = keygen ? p256_point_length : key_length;
+	if (!range_valid(scalar, scalar_offset, key_length) ||
+	    !range_valid(dst, dst_offset, written))
 		return bad_handle;
 
+	const uint8_t *peer = nullptr;
+	if (!keygen) {
+		const Span point = buffer_span(engine, be32(request + 8));
+		const uint32_t point_offset = be32(request + 12);
+		const uint32_t point_length = algorithm == kx_x25519 ? x25519_length : p256_point_length;
+		if (!range_valid(point, point_offset, point_length))
+			return bad_handle;
+		peer = point.data + point_offset;
+	}
+
 	// As on the card, don't touch even an overlapping destination on failure.
-	Secret<x25519_length> shared;
-	const uint16_t status = x25519_derive(scalar.data + scalar_offset,
-	                                      point.data + point_offset, shared.bytes);
+	Secret<p256_point_length> output;
+	const auto *private_key = scalar.data + scalar_offset;
+	const uint16_t status = algorithm == kx_x25519
+		? x25519_derive(private_key, peer, output.bytes)
+		: p256_kx(private_key, peer, output.bytes);
 	if (status != ok)
 		return status;
-	std::memcpy(dst.data + dst_offset, shared.bytes, x25519_length);
-	result(reply, reply_length, x25519_length, kx_x25519, 0);
+	std::memcpy(dst.data + dst_offset, output.bytes, written);
+	result(reply, reply_length, written, algorithm, flags);
 	return ok;
 }
 
@@ -620,7 +770,7 @@ bool crypto_supported()
 uint32_t crypto_service_flags()
 {
 	return 1u | (aes_gcm_supported() ? crypto_aes_gcm_flag : 0u) |
-	       (x25519_supported() ? crypto_x25519_flag : 0u);
+	       (x25519_supported() ? crypto_x25519_flag : 0u) | p256_service_flags();
 }
 
 uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request,
