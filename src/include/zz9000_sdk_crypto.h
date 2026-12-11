@@ -14,11 +14,13 @@ class Engine;
 // ZZ9000 SDK v2 crypto service and its optional service flags.
 constexpr uint16_t crypto_service = 0x0800;
 constexpr uint16_t crypto_base_ops = 3;
-constexpr uint16_t crypto_ops = crypto_base_ops + 1;
+constexpr uint16_t crypto_kx_ops = crypto_base_ops + 1;
+constexpr uint16_t crypto_ops = crypto_kx_ops + 1;
 constexpr uint32_t crypto_service_version = 0x00020000;
 constexpr uint32_t crypto_capability = 1u << 8;
 constexpr uint32_t crypto_x25519_flag = 1u << 16;
 constexpr uint32_t crypto_p256_flag = 1u << 17;
+constexpr uint32_t crypto_ecdsa_p256_flag = 1u << 18;
 constexpr uint32_t crypto_aes_gcm_flag = 1u << 20;
 constexpr uint32_t crypto_p256_keygen_flag = 1u << 21;
 constexpr uint32_t crypto_kx_service_flags = crypto_x25519_flag | crypto_p256_flag | crypto_p256_keygen_flag;
