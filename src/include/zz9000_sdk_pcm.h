@@ -15,12 +15,15 @@ struct SDL_AudioStream;
 
 namespace zz9000_sdk {
 
+// SDK_AUDIO_DIRECT_RING_Z2_CONTROL_ADDRESS for the 4 MiB aperture.
+constexpr uint32_t z2_pcm_control_offset = 0x003e4000;
 // SDK_AUDIO_DIRECT_RING_Z3_CONTROL1_ADDRESS (ARM 0x081c0000).
 constexpr uint32_t z3_pcm_control_offset = 0x07fd0000;
 
 class PcmFabric {
 public:
-	explicit PcmFabric(uint8_t *reserved);
+	// reserved points to slot 1's control block for the selected bus.
+	PcmFabric(uint8_t *reserved, bool zorro2);
 	~PcmFabric();
 	PcmFabric(const PcmFabric &) = delete;
 	PcmFabric &operator=(const PcmFabric &) = delete;
@@ -35,6 +38,13 @@ public:
 	void set_paused(bool paused);
 
 private:
+	struct Layout {
+		uint32_t control_offset;
+		uint32_t ring_bytes;
+		uint32_t slot_count;
+		uint32_t result_flags;
+	};
+
 	// A Z3 grant holds at most 96 source periods (8 kHz, stereo S16).
 	static constexpr unsigned max_lead_periods = 96;
 	struct Period {
@@ -100,6 +110,7 @@ private:
 	void poll(Slot &slot, uint64_t now, uint32_t device, float gain, bool swap_channels);
 	void service(Slot &slot, uint64_t now, uint32_t device, float gain, bool swap_channels);
 	std::array<Slot, 2> slots_{};
+	const Layout layout_;
 	uint64_t paused_at_ = 0;
 	uint64_t paused_total_ = 0;
 	bool paused_ = false;

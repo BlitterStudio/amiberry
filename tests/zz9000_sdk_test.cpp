@@ -2674,9 +2674,19 @@ int main(int argc, char **argv)
 	z3.call(0x0516, invalid_begin, 48, 3);
 	check_codec_ring(z3, mp3, argv[4], argv[6], argv[17]);
 #endif
+	// FREE_SHARED leaves the stream's cached PCM pointer live. Do not
+	// move the aperture over that pointer until the session closes.
+	put32(payload, z2_staging);
+	z2.call(0x0101, payload, 4);
+	put32(payload, z2_pcm);
+	z2.call(0x0101, payload, 4);
+	z2.sdk.write_register(0x11e, 0xa502);
+	z2.call(0x0005, nullptr, 0, 3);
 	put32(payload, z2_session);
 	put32(payload + 4, 0);
 	z2.call(0x0506, payload, 8);
+	z2.sdk.write_register(0x11e, 0xa502);
+	assert(get32(z2.call(0x0005, nullptr, 0) + 52) == 16384);
 	check_client_release_audio(z3);
 	SDL_Quit();
 #else

@@ -54,10 +54,16 @@ The Zorro III model reserves a shared-buffer heap near the top of its 128 MB
 board memory and also accepts card-only media allocations of up to 64 MiB
 (`ZZ9K_ALLOC_MEDIA`), which ZZPlay's `--preload` option copies the file into
 with `MEM_COPY` before playback. The Zorro II model provides a 61 KiB
-(`0xF480`) host-visible staging window below the mailbox, or 16 KiB once the
-generation-2 aperture layout is acknowledged, plus card-only buffers for the
-compressed and PCM rings. Both models reset the mailbox and release every
-session, worker thread and buffer on board reset or removal.
+(`0xF480`) host-visible staging window below the mailbox. The RC1 driver
+acknowledges the generation-2 layout on native AHI builds, leaving a 16 KiB
+host heap and reserving the space up to the mailbox for the direct ring.
+Guests that need more than 16 KiB of CPU-visible staging must split the
+allocation or use a software fallback. Zorro II PIP remains unsupported.
+Amiberry leaves the legacy layout in place if a live allocation or SDK
+audio session still uses that space; the driver can acknowledge again
+after it is released. Card-only allocations are unaffected. Both models
+reset the mailbox and release every session, worker thread and buffer on
+board reset or removal.
 
 `zz9k.library` revision 38 and later tags every mailbox entry with its
 opener's client ID (flags bits 5-15) and sends `CLIENT_RELEASE` (`0x0006`)
@@ -138,14 +144,16 @@ feature flags are clear on libretro and builds without AHI. See
 [Hardware-mixing modes](zz9000-audio.md#hardware-mixing-modes) for the guest
 driver and output behavior.
 
-On Zorro III native AHI builds, `FABRIC_STATE_GET` (`0x0512`),
-`RING_ACQUIRE` (`0x0513`), and `RING_RELEASE` (`0x0514`) expose the two
-direct audio slots. Each grant describes a 61,440-byte ring and two 64-byte
-control lines. Both slots accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or
-48 kHz source-rate stereo PCM. Source-rate leases accept either S16 byte
-order. A released, revoked, or reset lease cannot consume new data from
-the old generation. An `IDLE_PAUSED` lease keeps its grant without a
-heartbeat while the producer is paused.
+On native AHI builds, `FABRIC_STATE_GET` (`0x0512`), `RING_ACQUIRE`
+(`0x0513`), and `RING_RELEASE` (`0x0514`) manage direct audio slots. Zorro
+III has two 61,440-byte rings. Zorro II has one 46,080-byte ring after the
+driver acknowledges the generation-2 layout; a request for a second slot
+returns `BAD_REQUEST`. Each grant has two 64-byte control lines. Both boards
+accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or 48 kHz source-rate stereo PCM.
+Source-rate leases accept either S16 byte order. A released, revoked, or
+reset lease cannot consume new data from the old generation. An
+`IDLE_PAUSED` lease keeps its grant without a heartbeat while the producer
+is paused.
 
 Builds with mpg123 and FFmpeg also accept the codec-ring flag. Each stream
 starts at a byte cursor and identifies raw PCM, MP3, native FLAC or Ogg
