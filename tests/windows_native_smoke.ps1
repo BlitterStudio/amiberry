@@ -591,10 +591,13 @@ try {
     # A clean saved machine must still offer Save As. Invalid rename must keep
     # the user's input and leave the original file untouched.
     Invoke-Control 'MachineEdit_UX smoke'
-    Wait-For { (Find-Control 'MachineSaveButton').Current.IsEnabled } 'Save As available for a clean saved machine' | Out-Null
+    $saveButton = Wait-For {
+        $button = Find-Control 'MachineSaveButton'
+        if ($button -and $button.Current.IsEnabled) { return $button }
+    } 'Save As available for a clean saved machine'
     $beforeSaveAs = [IO.File]::ReadAllText($savedMachine)
     $filesBeforeSaveAs = @(Get-ChildItem -LiteralPath $configurationDirectory -Filter '*.uae' | ForEach-Object Name | Sort-Object)
-    (Find-Control 'MachineSaveButton').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $saveButton.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-NamedMenuItem ('Save As' + [char]0x2026)
     $dialog = Wait-NativePicker 'clean Save As'
     $suggested = (Get-PickerControl $dialog '1001').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
