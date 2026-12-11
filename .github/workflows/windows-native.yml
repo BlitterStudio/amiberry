@@ -103,7 +103,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: out/build/${{ matrix.preset }}/vcpkg_installed
-          key: ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', matrix.toolchain) }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', matrix.toolchain, 'cmake/vcpkg/**') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
