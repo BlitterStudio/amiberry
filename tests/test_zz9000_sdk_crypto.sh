@@ -25,3 +25,6 @@ case "$mode" in
 		;;
 esac
 "$tmp/test"
+if [[ "$mode" == enabled ]]; then
+	"$tmp/test" provider-unavailable
+fi

@@ -2547,12 +2547,13 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		if (service == crypto_service) {
 			if (!crypto_supported())
 				return not_found;
+			const uint32_t flags = crypto_service_flags();
 			put32(reply + 0, crypto_service);
 			put32(reply + 4, crypto_service_version);
 			put32(reply + 8, crypto_capability);
-			put32(reply + 12, crypto_service_flags());
+			put32(reply + 12, flags);
 			put32(reply + 16, crypto_service);
-			put32(reply + 20, crypto_ops);
+			put32(reply + 20, (flags & crypto_x25519_flag) ? crypto_ops : crypto_base_ops);
 			put32(reply + 24, 48);
 			std::memcpy(reply + 28, "crypto", sizeof("crypto"));
 			*reply_length = 48;

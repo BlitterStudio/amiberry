@@ -505,8 +505,15 @@ it shares the input buffer.
 
 AES-128-GCM and AES-256-GCM use the same AEAD operation. The service
 advertises `ZZ9K_SERVICE_FLAG_CRYPTO_AES_GCM` only if the configured OpenSSL
-provider supplies both key sizes. Key exchange, signature verification, and
-modular exponentiation remain unadvertised.
+provider supplies both key sizes.
+
+On both boards, `CRYPTO_KX` (`0x0803`) supports X25519 when the configured
+OpenSSL provider can perform it. The `ZZ9K_SERVICE_FLAG_CRYPTO_X25519` flag
+advertises this path. The operation reads a 32-byte private scalar and a
+32-byte peer point and writes a 32-byte shared secret. Passing the standard
+base point derives a public key with the same operation. An all-zero shared
+secret returns `BAD_REQUEST` and leaves the destination unchanged.
+P-256, signature verification, and modular exponentiation remain unadvertised.
 The service is not built on Android, iOS, Mac App Store, or libretro.
 
 ## Console encoder
@@ -555,7 +562,8 @@ and the whole `OUTPUT_CONFIG` protocol; the retired opcodes; and console tile
 output.
 
 `tests/test_zz9000_sdk_crypto.sh` checks mailbox discovery, published crypto
-vectors, buffer bounds and authentication failure on both board models.
+vectors, buffer bounds, AEAD authentication failure and X25519 peer rejection
+on both board models.
 
 ## Guest qualification
 

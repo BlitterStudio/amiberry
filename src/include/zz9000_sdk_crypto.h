@@ -11,11 +11,13 @@ namespace zz9000_sdk {
 
 class Engine;
 
-// ZZ9000 SDK v2 crypto service and its optional AES-GCM service flag.
+// ZZ9000 SDK v2 crypto service and its optional service flags.
 constexpr uint16_t crypto_service = 0x0800;
-constexpr uint16_t crypto_ops = 3;
+constexpr uint16_t crypto_base_ops = 3;
+constexpr uint16_t crypto_ops = crypto_base_ops + 1;
 constexpr uint32_t crypto_service_version = 0x00020000;
 constexpr uint32_t crypto_capability = 1u << 8;
+constexpr uint32_t crypto_x25519_flag = 1u << 16;
 constexpr uint32_t crypto_aes_gcm_flag = 1u << 20;
 
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
