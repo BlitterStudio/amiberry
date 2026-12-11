@@ -11,22 +11,18 @@ namespace zz9000_sdk {
 
 class Engine;
 
-// SDK_SERVICE_CRYPTO as the firmware's service catalog describes it:
-// SDK_CAP_CRYPTO, SDK_SERVICE_FLAG_FIRMWARE and no other flag, because none
-// of the optional primitives (AES-GCM, key exchange, signature verification,
-// modular exponentiation) is served.
+// ZZ9000 SDK v2 crypto service and its optional AES-GCM service flag.
 constexpr uint16_t crypto_service = 0x0800;
 constexpr uint16_t crypto_ops = 3;
 constexpr uint32_t crypto_service_version = 0x00020000;
 constexpr uint32_t crypto_capability = 1u << 8;
-constexpr uint32_t crypto_service_flags = 1u;
+constexpr uint32_t crypto_aes_gcm_flag = 1u << 20;
 
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
-// True when the OpenSSL providers configured for this process serve every
-// primitive of the service. Probed once per process; it never loads a
-// provider, so a system crypto policy that withholds an algorithm withholds
-// the service.
+// True when the configured OpenSSL providers serve the whole baseline.
+// Probed once per process without explicitly loading a provider.
 bool crypto_supported();
+uint32_t crypto_service_flags();
 // Serves one opcode of crypto_service from the engine's shared buffers.
 uint16_t dispatch_crypto(Engine &engine, uint16_t opcode,
                          const uint8_t *request, uint16_t request_length,

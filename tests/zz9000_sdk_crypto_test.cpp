@@ -117,7 +117,9 @@ constexpr uint16_t hash_op = 0x0800, stream_op = 0x0801, aead_op = 0x0802;
 constexpr uint32_t sha1 = 1, poly1305 = 6;
 constexpr uint32_t hmac = 1; // ZZ9K_CRYPTO_HASH_FLAG_HMAC
 constexpr uint32_t chacha20 = 1, chacha20_poly1305 = 1;
-constexpr uint32_t decrypt = 1, aes128_gcm = 2u << 8; // ZZ9K_CRYPTO_AEAD_FLAG_*
+constexpr uint32_t aes128_gcm = 2, aes256_gcm = 3;
+constexpr uint32_t decrypt = 1; // ZZ9K_CRYPTO_AEAD_FLAG_DECRYPT
+constexpr uint32_t aes_gcm_service_flag = 1u << 20;
 constexpr uint32_t host_window = 1, card_only = 2; // ZZ9K_ALLOC_SHARED flags
 constexpr uint8_t sentinel = 0xa5;
 
@@ -391,8 +393,8 @@ void check_result(const uint8_t *reply, uint32_t written, uint32_t algorithm, ui
 	assert(std::all_of(result + 12, result + 48, [](uint8_t b) { return b == 0; }));
 }
 
-// Both boards publish the same service: three operations under the firmware
-// flag, none of the card's optional primitives.
+// Both boards publish the same three operations and advertise AES-GCM in the
+// crypto service flags, not as a separate mailbox capability.
 void check_service(Mailbox &mailbox)
 {
 	assert(get32(mailbox.mb + 44) & capability);
@@ -401,7 +403,7 @@ void check_service(Mailbox &mailbox)
 	assert(get16(reply + 10) == 48);
 	const uint8_t *info = reply + 16;
 	assert(get32(info) == 0x0800 && get32(info + 4) == 0x00020000);
-	assert(get32(info + 8) == capability && get32(info + 12) == 1);
+	assert(get32(info + 8) == capability && get32(info + 12) == (1u | aes_gcm_service_flag));
 	assert(get32(info + 16) == 0x0800 && get32(info + 20) == 3 && get32(info + 24) == 48);
 	constexpr char name[] = "crypto";
 	assert(std::equal(std::begin(name), std::end(name), info + 28));
@@ -614,8 +616,8 @@ void check_ops(Memory &memory, const Set &set)
 	rejected(send(mailbox, stream_op, {text, text_at, 65, out, out_size - 64, key, key_at, nonce, nonce_at, 1, chacha20, 0}, bad_handle));
 	rejected(send(mailbox, stream_op, {text, text_at, 0xfffffffd, out, out_at, key, key_at, nonce, nonce_at, 1, chacha20, 0}, bad_handle));
 
-	// ChaCha20-Poly1305. AES-GCM rides in the flags, and is optional on the card.
-	for (const uint32_t flags : {2u, 4u, aes128_gcm, 3u << 8, 0xffu << 8, decrypt | aes128_gcm})
+	// Unknown AEAD algorithms and flags are rejected before accessing any buffers.
+	for (const uint32_t flags : {2u, 4u, 4u << 8, 0xffu << 8, decrypt | (0xffu << 8)})
 		rejected(send(mailbox, aead_op,
 		              {invalid_handle, text_at, 0, invalid_handle, out_at, invalid_handle, aad_at, 0, invalid_handle, key_at, invalid_handle, flags},
 		              unsupported));
@@ -689,6 +691,78 @@ void check_ops(Memory &memory, const Set &set)
 	// optional primitives; nothing here answers their numbers.
 	for (const uint16_t opcode : {uint16_t(0x0803), uint16_t(0x0804), uint16_t(0x0805), uint16_t(0x0806)})
 		rejected(send(mailbox, opcode, {text, text_at, 3, out, out_at, key, key_at, 32, sha256, 0}, unsupported));
+}
+
+void check_aes_gcm(Memory &memory, const Set &set)
+{
+	constexpr uint32_t length = 16, tag_length = 16;
+	constexpr struct {
+		uint32_t algorithm, key_length, aad_length;
+		uint8_t key[32], nonce[12], plaintext[length], aad[16];
+		uint8_t sealed[length + tag_length];
+	} vectors[] = {
+		// NIST CAVP gcmEncryptExtIV128.rsp, Count 0:
+		// 96-bit IV, 128-bit plaintext, AAD and tag.
+		{aes128_gcm, 16, 16,
+		 {0xc9, 0x39, 0xcc, 0x13, 0x39, 0x7c, 0x1d, 0x37, 0xde, 0x6a, 0xe0, 0xe1, 0xcb, 0x7c, 0x42, 0x3c},
+		 {0xb3, 0xd8, 0xcc, 0x01, 0x7c, 0xbb, 0x89, 0xb3, 0x9e, 0x0f, 0x67, 0xe2},
+		 {0xc3, 0xb3, 0xc4, 0x1f, 0x11, 0x3a, 0x31, 0xb7, 0x3d, 0x9a, 0x5c, 0xd4, 0x32, 0x10, 0x30, 0x69},
+		 {0x24, 0x82, 0x56, 0x02, 0xbd, 0x12, 0xa9, 0x84, 0xe0, 0x09, 0x2d, 0x3e, 0x44, 0x8e, 0xda, 0x5f},
+		 {0x93, 0xfe, 0x7d, 0x9e, 0x9b, 0xfd, 0x10, 0x34, 0x8a, 0x56, 0x06, 0xe5, 0xca, 0xfa, 0x73, 0x54,
+		  0x00, 0x32, 0xa1, 0xdc, 0x85, 0xf1, 0xc9, 0x78, 0x69, 0x25, 0xa2, 0xe7, 0x1d, 0x82, 0x72, 0xdd}},
+		// McGrew and Viega's NIST GCM submission, Test Case 14.
+		{aes256_gcm, 32, 0, {}, {}, {}, {},
+		 {0xce, 0xa7, 0x40, 0x3d, 0x4d, 0x60, 0x6b, 0x6e, 0x07, 0x4e, 0xc5, 0xd3, 0xba, 0xf3, 0x9d, 0x18,
+		  0xd0, 0xd1, 0xc8, 0xa7, 0x99, 0x99, 0x6b, 0xf0, 0x26, 0x5b, 0x98, 0xb5, 0xd4, 0x8a, 0xb9, 0x19}},
+	};
+	for (const auto &vector : vectors) {
+		for (const auto &region : memory.regions)
+			memory.fill(region.handle, 0, region.length, sentinel);
+		const uint32_t key_offset = key_size - vector.key_length;
+		const uint32_t aad = vector.aad_length ? set.aad : invalid_handle;
+		memory.write(set.key, key_offset, vector.key, vector.key_length);
+		memory.write(set.nonce, 0, vector.nonce, sizeof(vector.nonce)); // AEAD has no nonce offset.
+		if (vector.aad_length)
+			memory.write(aad, aad_at, vector.aad, vector.aad_length);
+
+		const auto run = [&](uint32_t dst, uint32_t dst_offset, uint32_t mode,
+		                     uint32_t key_start, uint16_t status = 0) {
+			const uint32_t flags = (vector.algorithm << 8) | mode;
+			const uint8_t *reply = send(memory.mailbox, aead_op,
+				{set.text, text_at, length, dst, dst_offset, aad, aad_at, vector.aad_length,
+				 set.key, key_start, set.nonce, flags}, status);
+			if (status) {
+				assert(get16(reply + 10) == 0);
+			} else {
+				const uint32_t written = mode == decrypt ? length : sizeof(vector.sealed);
+				check_result(reply, written, vector.algorithm, flags);
+				memory.expect(dst, dst_offset, mode == decrypt ? vector.plaintext : vector.sealed, written);
+			}
+			assert(memory.verify());
+		};
+
+		memory.write(set.text, text_at, vector.plaintext, length);
+		run(set.out, out_at, 0, key_offset + 1, bad_handle); // One byte short.
+		run(set.out, out_at, 0, key_offset);
+
+		// Open the published record, not the output of the preceding encryption.
+		memory.write(set.text, text_at, vector.sealed, sizeof(vector.sealed));
+		memory.fill(set.out, out_at, sizeof(vector.sealed), sentinel);
+		const uint32_t tag_at = text_at + length;
+		const uint8_t bad_tag_byte = vector.sealed[length] ^ 1;
+		memory.write(set.text, tag_at, &bad_tag_byte, 1);
+		run(set.out, out_at, decrypt, key_offset, io_error);
+		memory.write(set.text, tag_at, vector.sealed + length, 1);
+		run(set.out, out_at, decrypt, key_offset);
+
+		memory.write(set.text, text_at, vector.plaintext, length);
+		memory.fill(set.text, tag_at, tag_length, sentinel);
+		run(set.text, text_at, 0, key_offset);
+		memory.write(set.text, tag_at, &bad_tag_byte, 1);
+		run(set.text, text_at, decrypt, key_offset, io_error);
+		memory.write(set.text, tag_at, vector.sealed + length, 1);
+		run(set.text, text_at, decrypt, key_offset);
+	}
 }
 
 // Sixteen records in sixteen request slots, the way zz9k_crypto_aead_batch() and
@@ -781,6 +855,7 @@ int main()
 		Memory window(z2, 0);
 		const Set set = allocate(window);
 		check_ops(window, set);
+		check_aes_gcm(window, set);
 		check_batch(z2, window, set);
 	}
 	{
@@ -788,12 +863,14 @@ int main()
 		Memory card(z2, card_only);
 		const Set set = allocate(card);
 		check_ops(card, set);
+		check_aes_gcm(card, set);
 		check_batch(z2, card, set);
 	}
 	{
 		Memory heap(z3, 0);
 		const Set set = allocate(heap);
 		check_ops(heap, set);
+		check_aes_gcm(heap, set);
 		check_batch(z3, heap, set);
 		check_large(heap, set);
 	}
