@@ -22,7 +22,7 @@ audio TX and RX rings are at board offsets `card_size - 0x10000` and
 | `0xF8` | Packed TX completed period and sequence |
 
 The status words have bit 15 set, the completed period in bits 12–14, and a
-12-bit sequence in bits 0–11. The legacy aperture query at `0xE6` reads zero.
+12-bit sequence in bits 0–11.
 
 The emulator advances the formatter at a host-time 20 ms cadence during
 emulation. TX slots contain guest big-endian stereo S16 samples; the `0x70`
@@ -57,9 +57,13 @@ WAV, MP3 and Ogg Vorbis. When files share a track number, the plugin picks
 the first in that order. On other builds it looks for WAV only. WAV tracks
 can use 8-bit or 16-bit mono or stereo. The slave must use `resload_Audio`.
 
-On Zorro III the RC1 AHI driver also uses PCM rings for playback. It can
-still use the legacy registers for capture. Older drivers and Zorro II
-keep the legacy playback path. The ring paths are not available in libretro.
+## Direct PCM playback
+
+The RC1 AHI driver uses [PCM rings](zz9000-sdk.md#audio-streams) for playback
+on Zorro III and on Zorro II after the driver acknowledges the generation-2
+layout. Older drivers keep legacy playback, and capture still uses the
+legacy registers. Direct rings are not available in libretro. The RC1
+WHDLoad.Audio plugin still requires Zorro III.
 
 ## Hardware-mixing modes
 

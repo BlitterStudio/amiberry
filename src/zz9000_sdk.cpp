@@ -563,9 +563,14 @@ uint8_t *Engine::memory_at(uint32_t offset) const
 		vram_memory_ + offset - memory_base;
 }
 
+uint32_t Engine::z2_template_board_offset() const
+{
+	return voice_supported && board_size_ == 0x00400000 ? z2_template_board_base : 0;
+}
+
 bool Engine::pcm_fabric_supported() const
 {
-	return voice_supported && board_size_ == 0x08000000;
+	return voice_supported && (board_size_ == 0x08000000 || aperture_acked_);
 }
 
 uint32_t Engine::supported_audio_capabilities() const
@@ -647,7 +652,20 @@ bool Engine::write_register(uint32_t offset, uint16_t value)
 {
 	if (offset == 0x108 && value)
 		return poll();
-	if (offset == 0x11e && board_size_ == 0x00400000 && value == 0xa502) {
+	if (offset == 0x11e && board_size_ == 0x00400000 && value == 0xa502 && !aperture_acked_) {
+		constexpr uint32_t first = z2_pcm_control_offset, end = z2_mailbox_offset;
+		// Negotiation takes this range away from the legacy allocator.
+		// A client can retry once the existing occupants are gone.
+		if (!place_in_board(first, end, end - first, 1))
+			return false;
+		for (const auto &audio : audios_) {
+			// A stream keeps its resolved PCM pointer after FREE_SHARED.
+			if (!audio || audio->pcm_ring_owned)
+				continue;
+			const auto base = static_cast<uint32_t>(audio->pcm_ring - vram_memory_) + memory_base;
+			if (base < end && base + audio->pcm_capacity > first)
+				return false;
+		}
 		aperture_acked_ = true;
 		put32(memory_at(mailbox_offset_) + 44, supported_capabilities());
 		return false;
@@ -2451,7 +2469,9 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			return unsupported;
 		if (!pcm_fabric_) {
 			try {
-				pcm_fabric_ = std::make_unique<PcmFabric>(memory_at(z3_pcm_control_offset));
+				const bool zorro2 = board_size_ == 0x00400000;
+				pcm_fabric_ = std::make_unique<PcmFabric>(
+					memory_at(zorro2 ? z2_pcm_control_offset : z3_pcm_control_offset), zorro2);
 			} catch (const std::bad_alloc &) {
 				return no_memory;
 			}
@@ -2479,7 +2499,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		put32(reply + 28, ring_entries_);
 		put32(reply + 32, ring_entries_);
 		put32(reply + 36, board_size_ == 0x00400000 ?
-			(aperture_acked_ ? 0x4000 : host_window_end - host_window_begin) : 0);
+			(aperture_acked_ ? z2_pcm_control_offset : host_window_end) - host_window_begin : 0);
 		*reply_length = 48;
 		return ok;
 	}
@@ -2503,10 +2523,10 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		put32(reply + 12, 0x00388000);
 		put32(reply + 16, 0x00398000);
 		put32(reply + 20, 0x00038000);
-		put32(reply + 24, 0x003d0000);
+		put32(reply + 24, z2_template_board_base);
 		put32(reply + 28, 0x00010000);
 		put32(reply + 32, 0x003e0000);
-		put32(reply + 36, 0x00004000);
+		put32(reply + 36, z2_pcm_control_offset - host_window_begin);
 		put32(reply + 40, 0x003f0000);
 		put32(reply + 44, 0x00010000);
 		*reply_length = 48;
@@ -2593,7 +2613,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				return no_memory;
 		} else if (alignment > 4096 || length > 0x003f0000 ||
 			(z2 && (flags & 1) &&
-			 length > (aperture_acked_ ? 0x4000 : host_window_end - host_window_begin))) {
+			 length > (aperture_acked_ ? z2_pcm_control_offset : host_window_end) - host_window_begin)) {
 			return bad_request;
 		}
 		auto free_slot = std::find_if(buffers_.begin(), buffers_.end(),
@@ -2603,7 +2623,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		const bool card_only = media || (z2 && (flags & 2));
 		const uint32_t start = z2 && !card_only ? host_window_begin : z3_heap_begin;
 		const uint32_t end = z2 && !card_only ?
-			(aperture_acked_ ? host_window_begin + 0x4000 : host_window_end) : z3_heap_end;
+			(aperture_acked_ ? z2_pcm_control_offset : host_window_end) : z3_heap_end;
 		uint32_t board_offset = 0;
 		if (!card_only) {
 			board_offset = place_in_board(start, end, length, alignment);
@@ -2725,7 +2745,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			const bool z2 = board_size_ == 0x00400000;
 			const uint32_t start = z2 ? host_window_begin : z3_heap_begin;
 			const uint32_t end = z2 ? (aperture_acked_ ?
-				host_window_begin + 0x4000 : host_window_end) : z3_heap_end;
+				z2_pcm_control_offset : host_window_end) : z3_heap_end;
 			board_offset = place_in_board(start, end,
 				static_cast<uint32_t>(length), 64);
 			if (!board_offset)

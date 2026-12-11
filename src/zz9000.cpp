@@ -48,6 +48,7 @@ static constexpr uae_u32 ZZ9000_SURFACE_HEAP_END =
 	ZZ9000_SURFACE_HEAP + ZZ9000_SURFACE_HEAP_SIZE;
 static constexpr int ZZ9000_MAX_SURFACES = 1024;
 static constexpr uae_u16 ZZ_GAMMA_IDENTITY = 100;
+static constexpr uae_u16 ZZ_CONFIG_VIDEO_OVERLAY = 11;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA = 35;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA_BOOT = 40;
 static constexpr auto ZZ_VBLANK_PERIOD = std::chrono::milliseconds(20);
@@ -1206,6 +1207,15 @@ static void zz_decode_clut_sprite(zz9000_state *data, uae_u32 address, int width
 
 static void zz_handle_overlay(zz9000_state *data)
 {
+	if (!data->z3) {
+		// VIDEOPIP=YES can override the config query. Fail the request
+		// through Z2's GFXData so Picasso96 can use its software path.
+		const auto scratch = data->sdk ? data->sdk->z2_template_board_offset() : 0;
+		if (scratch)
+			zz_write_be32(zz_memory_ptr(data, scratch - ZZ9000_MEMORY_BASE + 60, 4), 1);
+		return;
+	}
+
 	auto &overlay = data->overlay;
 	const int subcommand = zz_gd_u8(data, 48 + 5);
 	if (subcommand == 1) {
@@ -2404,8 +2414,8 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_FW_VERSION_PATCH:
 			return 0;
 		case ZZ_REG_FW_CAPABILITIES:
-			// Advertise the version patch register only. Custom modelines,
-			// the negotiated Z2 aperture, capture and firmware updates are absent.
+			if (data->sdk && data->sdk->z2_template_board_offset())
+				return (1u << 12) | (1u << 2); // Patch register and Zorro II aperture layout.
 			return 1u << 12;
 		case ZZ_REG_ETH_TX:
 			return data->net ? data->net->tx_status : 1;
@@ -2430,6 +2440,8 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_GAMMA:
 			return 0; // Write-only; read the applied value through config key 35.
 		case ZZ_REG_CONFIG_KEY:
+			if (data->config_key == ZZ_CONFIG_VIDEO_OVERLAY)
+				return data->z3 ? 1 : 0;
 			if (data->config_key == ZZ_CONFIG_GAMMA)
 				return data->gamma;
 			if (data->config_key == ZZ_CONFIG_GAMMA_BOOT)
@@ -2441,7 +2453,7 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 			// Bit 0 of key 39 is RGB 4-4-4-4. Key 41 reports masked
 			// planar blits (ABI 1); only Zorro III maps the DMA mailbox.
 			return (data->config_key == 5 && data->int2) ||
-				data->config_key == 9 || data->config_key == 11 ||
+				data->config_key == 9 || data->config_key == ZZ_CONFIG_VIDEO_OVERLAY ||
 				data->config_key == 39 || (data->config_key == 41 && data->z3) ? 1 : 0;
 		case ZZ_REG_CONFIG_FILE:
 			return data->config_file_status;

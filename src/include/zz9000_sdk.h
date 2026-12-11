@@ -42,6 +42,8 @@ public:
 	bool poll(); // True when a visible framebuffer or PIP frame changed.
 	uint16_t read_register(uint32_t offset) const;
 	bool write_register(uint32_t offset, uint16_t value);
+	// Where the RC1 driver installs GFXData before acknowledging the layout.
+	uint32_t z2_template_board_offset() const;
 	// Offsets are within board_memory, including the 64 KiB register aperture.
 	// Presentation-path facts reported on media status page 4, mirroring the
 	// card's overlay_path_info: the PIP source and destination geometry plus
@@ -97,6 +99,7 @@ private:
 	};
 
 	static constexpr uint32_t memory_base = 0x10000;
+	static constexpr uint32_t z2_template_board_base = 0x003d0000;
 	uint8_t *io_memory_;
 	uint8_t *vram_memory_;
 	uint32_t board_size_;

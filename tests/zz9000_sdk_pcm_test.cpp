@@ -13,22 +13,28 @@
 namespace {
 // Wire values from v3.0.0-rc1 sdk/include/zz9k/abi.h. The SOURCE_S16BE bit
 // and its contract are in the same tag's firmware-side sdk_mailbox.h.
-constexpr uint16_t query_caps = 0x0001, query_service = 0x0004, client_release = 0x0006;
+constexpr uint16_t query_caps = 0x0001, query_service = 0x0004, query_aperture = 0x0005, client_release = 0x0006;
+constexpr uint16_t buffer_alloc = 0x0100, buffer_free = 0x0101;
+constexpr uint16_t aperture_ack_reg = 0x011e, aperture_ack = 0xa502;
 constexpr uint16_t fabric_state = 0x0512, ring_acquire = 0x0513, ring_release = 0x0514;
 constexpr uint16_t ok = 0, busy = 2, unsupported = 3, bad_request = 4;
 constexpr uint32_t cap_fabric = 1u << 27, service_fabric_rate = 3u << 22;
 constexpr uint32_t source_rate = 1, source_s16be = 2, idle_paused = 4, codec = 8;
+constexpr uint32_t bus_zorro2 = 1u << 1;
 constexpr uint32_t producer_paused = 1;
 constexpr uint32_t free_slot = 0, leased = 1, revoked = 3;
 constexpr uint32_t heartbeat_expired = 1, cursor_fault = 2;
 constexpr uint32_t z2_size = 0x00400000, z3_size = 0x08000000;
-constexpr uint32_t first_control = 0x07fd0000, slot_stride = 65536, control_bytes = 128;
-constexpr uint32_t period_bytes = 3840, capacity = 16 * period_bytes;
+constexpr uint32_t z2_host_offset = 0x003e0000, z2_host_bytes = 0x4000;
+constexpr uint32_t z2_control = 0x003e4000, z2_mailbox = 0x003ef480;
+constexpr uint32_t z3_first_control = 0x07fd0000, slot_stride = 65536, control_bytes = 128;
+constexpr uint32_t period_bytes = 3840, z2_capacity = 12 * period_bytes, z3_capacity = 16 * period_bytes;
 constexpr unsigned period_frames = 960;
 using Payload = std::array<uint8_t, 48>;
 using Stereo = std::array<int, 2>;
 constexpr Stereo wav_a{12709, -6147}, wav_b{18873, -11343}, ahi{-14677, 5373};
 constexpr Stereo discarded{7821, 20011};
+constexpr Stereo compact_a{-12241, -17263}, compact_b{6611, -22031};
 SDL_AudioDeviceID output_device;
 
 uint16_t be16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
@@ -56,7 +62,7 @@ Payload acquire_request(uint32_t slot, uint32_t flags = 0, uint32_t rate = 0,
 }
 
 struct Lease {
-	uint32_t slot, generation;
+	uint32_t slot, generation, capacity;
 	uint8_t *control, *ring;
 	uint32_t sequence = 0;
 
@@ -119,8 +125,6 @@ struct Mailbox {
 		: board(bytes), sdk(board.data(), bytes),
 		  mb(zz9000_test_mailbox(sdk, board.data())), entries(be32(mb + 16))
 	{
-		if (bytes == z2_size)
-			sdk.write_register(0x11e, 0xa502); // Even with the v2 aperture acknowledged.
 		sdk.set_audio_controls_provider([] {
 			zz9000_sdk::Engine::AudioControls controls;
 			controls.device = output_device;
@@ -169,13 +173,20 @@ struct Mailbox {
 		const auto *p = reply + 16;
 		const uint32_t generation = be32(p + 4), ring = be32(p + 8), control = be32(p + 16);
 		assert(be32(p) == slot && generation != 0);
-		assert(control == first_control + (slot - 1) * slot_stride);
-		assert(ring == control + control_bytes && be32(p + 12) == capacity);
+		const bool compact = board.size() == z2_size;
+		const auto bytes = be32(p + 12);
+		assert(control == (compact ? z2_control : z3_first_control + (slot - 1) * slot_stride));
+		assert(ring == control + control_bytes && bytes == (compact ? z2_capacity : z3_capacity));
+		if (compact) {
+			assert(ring + bytes == z2_mailbox);
+			assert(mb == board.data() + z2_mailbox);
+		}
 		assert(be32(p + 20) == period_bytes && be32(p + 24) == 20000);
 		const uint32_t contract = (flags & source_s16be) ? 4 : (flags & source_rate) ? 2 : 1;
 		assert(be32(p + 28) == contract && be32(p + 44) == (rate ? rate : 48000));
-		assert(be32(p + 32) == 128 && be32(p + 36) == 2 && be32(p + 40) == 0);
-		Lease grant{slot, generation, board.data() + control, board.data() + ring};
+		assert(be32(p + 32) == 128 && be32(p + 36) == (compact ? 1u : 2u));
+		assert(be32(p + 40) == (compact ? bus_zorro2 : 0));
+		Lease grant{slot, generation, bytes, board.data() + control, board.data() + ring};
 		assert(grant.firmware_generation() == generation && grant.credit() == 0);
 		assert(grant.status() == ok && grant.echoed_marker() == 0);
 		const auto current = state(slot);
@@ -220,24 +231,91 @@ struct Mailbox {
 	}
 };
 
-void check_capabilities(Mailbox &mail, bool z3)
+void check_capabilities(Mailbox &mail, bool enabled)
 {
 	const auto *caps = mail.call(query_caps, {}, 0) + 16;
-	assert(bool(be32(caps + 8) & cap_fabric) == z3);
+	assert(bool(be32(caps + 8) & cap_fabric) == enabled);
+	assert(bool(be32(mail.mb + 44) & cap_fabric) == enabled);
 	const auto *service = mail.call(query_service, words({0x0500}), 4) + 16;
 	assert(be32(service) == 0x0500);
-	assert((be32(service + 12) & service_fabric_rate) == (z3 ? service_fabric_rate : 0));
+	assert(bool(be32(service + 8) & cap_fabric) == enabled);
+	assert((be32(service + 12) & service_fabric_rate) == (enabled ? service_fabric_rate : 0));
+}
+
+void check_compact_admission()
+{
+	Mailbox mail(z2_size);
+	const auto unavailable = [&] {
+		check_capabilities(mail, false);
+		mail.call(query_aperture, {}, 0, unsupported);
+		mail.call(fabric_state, words({1}), 48, unsupported);
+		mail.call(ring_acquire, acquire_request(1), 48, unsupported);
+		mail.call(ring_release, words({1, 1}), 48, unsupported);
+	};
+	unavailable();
+	mail.sdk.write_register(aperture_ack_reg, aperture_ack ^ 1);
+	unavailable();
+
+	const auto reserve = [&](uint32_t length, uint32_t offset) {
+		constexpr uint32_t host_window = 1;
+		const auto *reply = mail.call(buffer_alloc, words({length, 16, host_window}), 12) + 16;
+		assert(zz9000_test_arm_to_board(be32(reply + 4)) == offset);
+		assert(be32(reply + 8) == length && be32(reply + 12) == host_window);
+		return be32(reply);
+	};
+	const auto neighbor = reserve(z2_host_bytes, z2_host_offset);
+	constexpr uint32_t overlap_bytes = 2 * control_bytes;
+	const auto conflict = reserve(overlap_bytes, z2_control);
+	auto *overlap = mail.board.data() + z2_control;
+	std::fill_n(overlap, overlap_bytes, 0x5e);
+	mail.sdk.write_register(aperture_ack_reg, aperture_ack);
+	unavailable();
+	assert(std::all_of(overlap, overlap + overlap_bytes, [](uint8_t b) { return b == 0x5e; }));
+	mail.call(buffer_free, words({conflict}), 4);
+	unavailable(); // Releasing the overlap does not acknowledge the aperture.
+	mail.board[z2_control - 1] = 0x6a;
+	mail.sdk.write_register(aperture_ack_reg, aperture_ack);
+	check_capabilities(mail, true);
+	const auto *aperture = mail.call(query_aperture, {}, 0) + 16;
+	assert(be32(aperture + 32) == z2_host_offset && be32(aperture + 36) == z2_host_bytes);
+
+	mail.client = 0x403;
+	const auto bypass = mail.acquire(1);
+	mail.call(ring_acquire, acquire_request(2), 48, bad_request);
+	mail.call(ring_release, words({2, bypass.generation}), 48, bad_request);
+	assert(mail.state(2).state == free_slot); // RC1 keeps state telemetry for this slot.
+	assert(mail.board[z2_control - 1] == 0x6a); // The adjacent host allocation still lives.
+	mail.call(buffer_free, words({neighbor}), 4);
+	mail.release(bypass);
+	assert(mail.state(1).state == free_slot);
+
+	const auto orphaned = mail.acquire(1);
+	mail.client = 7;
+	mail.call(ring_acquire, acquire_request(1), 48, busy);
+	mail.call(client_release, {}, 0);
+	const auto held = mail.state(1);
+	assert(held.generation == orphaned.generation && held.state == leased);
+	mail.client = 0x403;
+	mail.call(client_release, {}, 0);
+	assert(mail.state(1).state == free_slot);
+
+	const auto old = mail.acquire(1);
+	mail.warm_reset();
+	unavailable();
+	mail.sdk.write_register(aperture_ack_reg, aperture_ack);
+	auto after_reset = mail.acquire(1);
+	assert(after_reset.generation != old.generation);
+	mail.release(old);
+	const auto retained = mail.state(1);
+	assert(retained.generation == after_reset.generation && retained.state == leased);
+	after_reset.publish(z2_capacity + 4);
+	mail.until("compact ring overrun", [&] { return after_reset.status() == cursor_fault; });
+	assert(mail.state(1).state == revoked);
 }
 
 void check_admission_and_lifetime()
 {
-	{
-		Mailbox z2(z2_size);
-		check_capabilities(z2, false);
-		z2.call(fabric_state, words({1}), 48, unsupported);
-		z2.call(ring_acquire, acquire_request(1), 48, unsupported);
-		z2.call(ring_release, words({1, 1}), 48, unsupported);
-	}
+	check_compact_admission();
 	Mailbox mail(z3_size);
 	check_capabilities(mail, true);
 	mail.call(ring_acquire, acquire_request(1, codec | idle_paused), 48, bad_request);
@@ -253,7 +331,7 @@ void check_admission_and_lifetime()
 	mail.client = 7;
 	mail.call(ring_acquire, acquire_request(1), 48, busy);
 	const auto two = mail.acquire(2);
-	assert(one.ring + capacity <= two.control);
+	assert(one.ring + z3_capacity <= two.control);
 	mail.call(client_release, {}, 0);
 	assert(mail.state(2).state == free_slot && mail.state(1).generation == one.generation);
 	mail.client = 0x403;
@@ -292,7 +370,7 @@ void check_admission_and_lifetime()
 		mail.release(current);
 	}
 
-	for (uint64_t bad_cursor : {uint64_t{2}, uint64_t{capacity + 4}}) {
+	for (uint64_t bad_cursor : {uint64_t{2}, uint64_t{z3_capacity + 4}}) {
 		auto faulted = mail.acquire(1);
 		faulted.publish(bad_cursor);
 		mail.until("cursor fault", [&] { return faulted.status() == cursor_fault; });
@@ -384,6 +462,39 @@ void exercise_playback()
 	mail.release(wav);
 }
 
+constexpr uint32_t compact_rate = 44100, compact_source_period = compact_rate / 50 * 4;
+constexpr uint32_t compact_tone_begin = 11 * compact_source_period;
+constexpr uint32_t compact_tone_end = 15 * compact_source_period;
+
+void exercise_compact_playback()
+{
+	Mailbox mail(z2_size);
+	mail.sdk.write_register(aperture_ack_reg, aperture_ack);
+	const auto magic = be32(mail.mb);
+	auto lease = mail.acquire(1, source_rate | source_s16be, compact_rate);
+	const auto play_to = [&](uint64_t end, const char *what) {
+		lease.publish(end);
+		mail.until(what, [&] {
+			assert(lease.firmware_generation() == lease.generation && lease.status() == ok);
+			assert(lease.credit() <= end);
+			return lease.credit() == end;
+		});
+	};
+
+	// Advance on silence before reusing the start of the compact ring.
+	lease.samples(0, compact_tone_begin, {}, true);
+	play_to(compact_tone_begin, "Z2 PCM lead-in");
+	// The two tones meet exactly at the physical wrap, 54 source frames
+	// into a 44.1 kHz period. Keep that whole period in one publication.
+	lease.samples(compact_tone_begin, z2_capacity, compact_a, true);
+	lease.samples(z2_capacity, compact_tone_end, compact_b, true);
+	play_to(compact_tone_end, "wrapped Z2 S16BE playback");
+	const auto played = mail.state(1);
+	assert(played.written == compact_tone_end && played.consumed == played.written);
+	assert(be32(mail.mb) == magic);
+	mail.release(lease);
+}
+
 constexpr unsigned large_buffer_periods = 12;
 
 void exercise_large_buffer()
@@ -415,7 +526,7 @@ void check_capture(const char *path, bool large_buffer)
 	const auto read_s16le = [](const uint8_t *p) {
 		return ((p[0] | p[1] << 8) ^ 0x8000) - 0x8000;
 	};
-	constexpr std::array<Stereo, 4> expected{wav_a, wav_b, discarded, ahi};
+	constexpr std::array<Stereo, 6> expected{wav_a, wav_b, discarded, ahi, compact_a, compact_b};
 	std::array<CapturedTone, expected.size()> tones{};
 	for (size_t i = 0; i < bytes / 4; ++i) {
 		const int left = read_s16le(data + 4 * i), right = read_s16le(data + 4 * i + 2);
@@ -432,8 +543,9 @@ void check_capture(const char *path, bool large_buffer)
 		assert(t.last - t.first + 1 == t.frames); // No silent gaps between device callbacks.
 		return;
 	}
-	std::fprintf(stderr, "PCM captured stereo frames: WAV %zu/%zu, stopped burst %zu, AHI %zu\n",
-	             tones[0].frames, tones[1].frames, tones[2].frames, tones[3].frames);
+	std::fprintf(stderr, "PCM captured stereo frames: WAV %zu/%zu, stopped burst %zu, AHI %zu, Z2 %zu/%zu\n",
+	             tones[0].frames, tones[1].frames, tones[2].frames, tones[3].frames,
+	             tones[4].frames, tones[5].frames);
 	// Ignore device startup silence and conversion transients, but leave less
 	// margin than the 156 frames missing if two 44.1 kHz periods play at 48 kHz.
 	for (size_t i : {0u, 1u}) {
@@ -444,6 +556,15 @@ void check_capture(const char *path, bool large_buffer)
 	// The marker interrupts a twelve-period burst. A period already handed
 	// off to SDL, including the one whose credit we observed, can still play.
 	assert(tones[2].frames >= period_frames - 96 && tones[2].frames <= 3 * period_frames);
+	const std::array<size_t, 2> compact_frames{
+		(z2_capacity - compact_tone_begin) / 4 * 48000 / compact_rate,
+		(compact_tone_end - z2_capacity) / 4 * 48000 / compact_rate,
+	};
+	for (size_t i = 0; i < compact_frames.size(); ++i) {
+		const auto actual = tones[4 + i].frames;
+		assert(actual >= compact_frames[i] - 48 && actual <= compact_frames[i] + 48);
+	}
+	assert(tones[5].first <= tones[4].last + 48); // Only resampler transients at the wrap.
 	for (size_t i = 1; i < tones.size(); ++i)
 		assert(tones[i - 1].last < tones[i].first);
 }
@@ -477,8 +598,10 @@ int main(int argc, char **argv)
 		assert(!large_buffer || frames == 4096);
 		if (large_buffer)
 			exercise_large_buffer();
-		else
+		else {
 			exercise_playback();
+			exercise_compact_playback();
+		}
 		SDL_CloseAudioDevice(capture_device);
 		check_capture(argv[1], large_buffer);
 	} else {

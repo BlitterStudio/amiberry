@@ -28,8 +28,12 @@ constexpr uint32_t control_bytes = 2 * line_bytes;
 constexpr uint32_t frame_bytes = 4;
 constexpr uint32_t period_bytes = 3840;
 constexpr uint32_t period_us = 20000;
-constexpr uint32_t ring_bytes = 16 * period_bytes;
-static_assert(control_bytes + ring_bytes <= slot_stride);
+constexpr uint32_t z2_ring_bytes = 12 * period_bytes;
+constexpr uint32_t z3_ring_bytes = 16 * period_bytes;
+static_assert(control_bytes + z3_ring_bytes <= slot_stride);
+// SDK_MAILBOX_Z2_RESERVE_OFFSET: the mailbox starts at +0xb480.
+static_assert(z2_pcm_control_offset + control_bytes + z2_ring_bytes == z2_mailbox_offset);
+constexpr uint32_t bus_zorro2 = 1u << 1;
 constexpr uint32_t source_rate = 1;
 constexpr uint32_t source_s16be = 2;
 constexpr uint32_t idle_paused = 4;
@@ -128,16 +132,19 @@ uint64_t output_buffer_us(SDL_AudioStream *output)
 #endif
 } // namespace
 
-PcmFabric::PcmFabric(uint8_t *reserved)
+PcmFabric::PcmFabric(uint8_t *reserved, bool zorro2)
+	: layout_(zorro2 ? Layout{z2_pcm_control_offset, z2_ring_bytes, 1, bus_zorro2}
+	                 : Layout{z3_pcm_control_offset, z3_ring_bytes, static_cast<uint32_t>(slots_.size()), 0})
 {
-	for (unsigned i = 0; i < slots_.size(); ++i)
+	// Zorro II only has slot 1, so the stride applies only on Zorro III.
+	for (uint32_t i = 0; i < layout_.slot_count; ++i)
 		slots_[i].control = reserved + i * slot_stride;
 }
 
 PcmFabric::~PcmFabric()
 {
-	for (auto &slot : slots_)
-		slot.close_output();
+	for (uint32_t i = 0; i < layout_.slot_count; ++i)
+		slots_[i].close_output();
 }
 
 bool PcmFabric::Slot::live() const
@@ -229,24 +236,28 @@ void PcmFabric::Slot::reset_queue(uint64_t cursor)
 
 void PcmFabric::reset()
 {
-	for (auto &slot : slots_) {
+	for (uint32_t i = 0; i < layout_.slot_count; ++i) {
+		auto &slot = slots_[i];
 		if (slot.live())
 			slot.detach();
 		slot.state = slot_free;
-		std::memset(slot.control, 0, control_bytes + ring_bytes);
+		std::memset(slot.control, 0, control_bytes + layout_.ring_bytes);
 	}
 }
 
 bool PcmFabric::active() const
 {
-	return slots_[0].live() || slots_[1].live();
+	return std::any_of(slots_.begin(), slots_.begin() + layout_.slot_count,
+	                   [](const Slot &slot) { return slot.live(); });
 }
 
 void PcmFabric::release_client(uint16_t owner)
 {
-	for (auto &slot : slots_)
+	for (uint32_t i = 0; i < layout_.slot_count; ++i) {
+		auto &slot = slots_[i];
 		if (slot.live() && slot.owner == owner)
 			slot.detach();
+	}
 }
 
 uint64_t PcmFabric::active_now() const
@@ -264,9 +275,9 @@ void PcmFabric::set_paused(bool paused)
 	else
 		paused_total_ += now - paused_at_;
 	paused_ = paused;
-	for (auto &slot : slots_)
-		if (slot.live())
-			slot.set_output_paused(paused || slot.paused);
+	for (uint32_t i = 0; i < layout_.slot_count; ++i)
+		if (slots_[i].live())
+			slots_[i].set_output_paused(paused || slots_[i].paused);
 }
 
 uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t length,
@@ -277,7 +288,9 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 	if (length < payload_bytes)
 		return bad_request;
 	const uint32_t id = be32(request);
-	if (id > slots_.size() || (id == 0 && opcode != state_get))
+	// STATE_GET reports all firmware slots; those outside the grant map are free.
+	const auto max_id = opcode == state_get ? slots_.size() : layout_.slot_count;
+	if (id > max_id || (id == 0 && opcode != state_get))
 		return bad_request;
 
 	if (opcode == state_get) {
@@ -341,7 +354,7 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 	std::unique_ptr<CodecRing> codec;
 	if (has_codec) {
 		try {
-			codec = std::make_unique<CodecRing>(control + control_bytes, ring_bytes);
+			codec = std::make_unique<CodecRing>(control + control_bytes, layout_.ring_bytes);
 		} catch (const std::bad_alloc &) {
 			return no_memory;
 		}
@@ -359,21 +372,21 @@ uint16_t PcmFabric::dispatch(uint16_t opcode, const uint8_t *request, uint16_t l
 	slot.big_endian = big_endian;
 	slot.idle_paused = (flags & idle_paused) != 0;
 	slot.heartbeat_at = active_now();
-	std::memset(control, 0, control_bytes + ring_bytes);
+	std::memset(control, 0, control_bytes + layout_.ring_bytes);
 	slot.publish(ok);
 
-	const uint32_t offset = z3_pcm_control_offset + (id - 1) * slot_stride;
+	const uint32_t offset = layout_.control_offset + (id - 1) * slot_stride;
 	put32(reply, id);
 	put32(reply + 4, generation);
 	put32(reply + 8, offset + control_bytes);
-	put32(reply + 12, ring_bytes);
+	put32(reply + 12, layout_.ring_bytes);
 	put32(reply + 16, offset);
 	put32(reply + 20, period_bytes);
 	put32(reply + 24, period_us);
 	put32(reply + 28, has_codec ? 8 : has_rate ? (big_endian ? 4 : 2) : 1);
 	put32(reply + 32, gain);
-	put32(reply + 36, static_cast<uint32_t>(slots_.size()));
-	put32(reply + 40, 0); // No gain bounding or Zorro II geometry.
+	put32(reply + 36, layout_.slot_count);
+	put32(reply + 40, layout_.result_flags);
 	put32(reply + 44, has_codec ? 0 : slot.rate);
 	*reply_length = payload_bytes;
 	return ok;
@@ -384,9 +397,9 @@ void PcmFabric::pump(uint32_t device, float gain, bool swap_channels)
 	if (paused_ || !active())
 		return;
 	const auto now = active_now();
-	for (auto &slot : slots_)
-		if (slot.live())
-			poll(slot, now, device, gain, swap_channels);
+	for (uint32_t i = 0; i < layout_.slot_count; ++i)
+		if (slots_[i].live())
+			poll(slots_[i], now, device, gain, swap_channels);
 }
 
 void PcmFabric::poll(Slot &slot, uint64_t now, uint32_t device, float gain, bool swap_channels)
@@ -411,7 +424,7 @@ void PcmFabric::poll(Slot &slot, uint64_t now, uint32_t device, float gain, bool
 				line.stream.start % frame_bytes == 0;
 			const uint64_t base = flush ? line.stream.start : slot.credit;
 			cursor_fault = line.write < slot.write || line.write < base ||
-				line.write - base > ring_bytes || line.write % frame_bytes != 0;
+				line.write - base > layout_.ring_bytes || line.write % frame_bytes != 0;
 		}
 		if (cursor_fault) {
 			slot.revoke(fault_cursor, slot.idle_paused && slot.paused ? 0 : now - slot.heartbeat_at);
@@ -517,7 +530,7 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 			// future audio for the next read while credits wait one buffer.
 			const uint64_t lead = 2 * slot.output_buffer_us + service_interval_us + period_us;
 			slot.lead_limit = static_cast<unsigned>(std::min<uint64_t>(
-				ring_bytes / slot.period_bytes, (lead + period_us - 1) / period_us));
+				layout_.ring_bytes / slot.period_bytes, (lead + period_us - 1) / period_us));
 			slot.output_gain = 1.0f;
 			slot.output_paused = true;
 		}
@@ -581,10 +594,16 @@ void PcmFabric::service(Slot &slot, uint64_t now, uint32_t device, float gain, b
 	const auto *ring = slot.control + control_bytes;
 	for (unsigned n = slot.pending(); slot.line_valid && n < slot.lead_limit &&
 	     available - slot.submitted >= slot.period_bytes; ++n) {
-		const uint32_t offset = static_cast<uint32_t>(slot.submitted % ring_bytes);
-		const uint32_t first = slot.codec ? slot.period_bytes : std::min(slot.period_bytes, ring_bytes - offset);
+		uint32_t first = slot.period_bytes;
+		const uint8_t *pcm;
+		if (slot.codec) {
+			pcm = slot.codec->period(slot.submitted);
+		} else {
+			const auto offset = static_cast<uint32_t>(slot.submitted % layout_.ring_bytes);
+			first = std::min(first, layout_.ring_bytes - offset);
+			pcm = ring + offset;
+		}
 		const uint32_t rest = slot.period_bytes - first;
-		const auto *pcm = slot.codec ? slot.codec->period(slot.submitted) : ring + offset;
 		if (slot.submitted >= slot.metered) {
 			slot.meter(pcm, first);
 			if (rest)
