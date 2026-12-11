@@ -120,6 +120,8 @@ const uint8_t *bytes(const char *text)
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
 constexpr uint16_t hash_op = 0x0800, stream_op = 0x0801, aead_op = 0x0802, kx_op = 0x0803;
 constexpr uint32_t x25519 = 1, p256 = 2; // ZZ9KCryptoKXAlgorithm
+constexpr uint16_t verify_op = 0x0804;
+constexpr uint32_t ecdsa_p256 = 1; // ZZ9KCryptoVerifyAlgorithm
 constexpr uint32_t p256_keygen_flag = 1;
 constexpr uint32_t sha1 = 1, poly1305 = 6;
 constexpr uint32_t hmac = 1; // ZZ9K_CRYPTO_HASH_FLAG_HMAC
@@ -129,6 +131,7 @@ constexpr uint32_t decrypt = 1; // ZZ9K_CRYPTO_AEAD_FLAG_DECRYPT
 constexpr uint32_t aes_gcm_service_flag = 1u << 20;
 constexpr uint32_t x25519_service_flag = 1u << 16;
 constexpr uint32_t p256_service_flags = (1u << 17) | (1u << 21);
+constexpr uint32_t ecdsa_service_flag = 1u << 18;
 constexpr uint32_t host_window = 1, card_only = 2; // ZZ9K_ALLOC_SHARED flags
 constexpr uint8_t sentinel = 0xa5;
 
@@ -694,8 +697,8 @@ void check_ops(Memory &memory, const Set &set)
 	memory.expect(out, out_size - sunscreen_size, bytes(sunscreen), sunscreen_size);
 	assert(memory.verify());
 
-	// Signature verification and modular exponentiation remain unimplemented.
-	for (const uint16_t opcode : {uint16_t(0x0804), uint16_t(0x0805), uint16_t(0x0806)})
+	// Modular exponentiation remains unimplemented.
+	for (const uint16_t opcode : {uint16_t(0x0805), uint16_t(0x0806)})
 		rejected(send(mailbox, opcode, {text, text_at, 3, out, out_at, key, key_at, 32, sha256, 0}, unsupported));
 }
 
@@ -845,20 +848,21 @@ void check_x25519(Memory &memory, const Set &set)
 	derive(point, text_at + 1, shared_secret); // The destination partially overlaps the peer point.
 }
 
+// RFC 5903 §3.1: group order and generator with the SEC1 uncompressed prefix.
+constexpr uint8_t p256_order[32] = {
+	0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+	0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+};
+constexpr uint8_t p256_generator[65] = {0x04,
+	0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+	0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+	0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+	0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+};
+
 void check_p256(Memory &memory, const Set &set)
 {
 	constexpr uint32_t scalar_length = 32, point_length = 65;
-	// RFC 5903 §3.1: group order and generator, with the SEC1 uncompressed prefix.
-	constexpr uint8_t order[scalar_length] = {
-		0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-		0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
-	};
-	constexpr uint8_t generator[point_length] = {0x04,
-		0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
-		0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
-		0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
-		0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
-	};
 	// RFC 5903 §8.1: the initiator's keypair, responder's public point and shared X.
 	constexpr uint8_t initiator_private[scalar_length] = {
 		0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f, 0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
@@ -908,7 +912,7 @@ void check_p256(Memory &memory, const Set &set)
 	rejected({scalar, key_at, invalid_handle, 0xffffffffu, out, out_size - point_length + 1, p256, p256_keygen_flag},
 	         bad_handle);
 
-	for (const uint8_t *invalid_scalar : {zero_key, order}) {
+	for (const uint8_t *invalid_scalar : {zero_key, p256_order}) {
 		memory.write(scalar, key_at, invalid_scalar, scalar_length);
 		rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request);
 		rejected({scalar, key_at, invalid_handle, 0xffffffffu, out, out_at, p256, p256_keygen_flag}, bad_request);
@@ -951,9 +955,99 @@ void check_p256(Memory &memory, const Set &set)
 	uint8_t one[scalar_length] = {};
 	one[scalar_length - 1] = 1;
 	memory.write(scalar, key_at, one, scalar_length);
-	keygen(out, out_size - point_length, generator);
+	keygen(out, out_size - point_length, p256_generator);
 	memory.write(scalar, key_at, initiator_private, scalar_length);
 	keygen(scalar, key_size - point_length, initiator_public); // The public point overlaps the private scalar.
+}
+
+void check_ecdsa(Memory &memory, const Set &set)
+{
+	// The RC1 zz9k-cryptobench ECDSA known answer: SHA-256 digest, SEC1 point,
+	// and fixed-width r || s (r needs a sign byte when encoded as DER).
+	constexpr uint8_t digest[] = {
+		0x00, 0xfe, 0x30, 0x42, 0x50, 0x29, 0x55, 0x24, 0xec, 0xe6, 0xc1, 0x8b, 0xad, 0x53, 0x0d, 0xab,
+		0x60, 0xa5, 0xcb, 0x97, 0xca, 0x05, 0x39, 0xa4, 0x25, 0x7f, 0x81, 0x35, 0x65, 0x72, 0xc2, 0xdb,
+	};
+	constexpr uint8_t point[] = {0x04,
+		0xee, 0x73, 0x55, 0x2a, 0x69, 0x91, 0xe6, 0xd2, 0x91, 0xda, 0x32, 0x92, 0xb3, 0xa9, 0xe7, 0xd5,
+		0x43, 0x72, 0xb9, 0x60, 0x78, 0x94, 0xa2, 0xe8, 0x9c, 0xb3, 0x25, 0xd0, 0x8c, 0xd2, 0xe8, 0xcf,
+		0x49, 0x29, 0xdb, 0x22, 0x0e, 0x29, 0x21, 0x17, 0xcb, 0xdc, 0xb8, 0x36, 0x9e, 0xa1, 0x26, 0x0b,
+		0x40, 0xcd, 0x76, 0x85, 0x56, 0x20, 0xfb, 0x6e, 0x22, 0x9c, 0x2b, 0xc9, 0x26, 0x9a, 0x82, 0x0e,
+	};
+	constexpr uint8_t signature[] = {
+		0xac, 0x4a, 0xb3, 0xaf, 0xcb, 0x78, 0xc0, 0xdb, 0x25, 0x9e, 0x12, 0x99, 0x75, 0x7c, 0x1c, 0x54,
+		0x4b, 0xf0, 0x3b, 0xcf, 0xbd, 0x4b, 0x87, 0xae, 0x44, 0x41, 0xef, 0x57, 0x9f, 0xcc, 0x04, 0x7b,
+		0x72, 0xe4, 0x4a, 0xe9, 0x51, 0xc0, 0x13, 0x9d, 0x58, 0xe4, 0xca, 0xb4, 0xfe, 0x65, 0xad, 0x69,
+		0xd4, 0x48, 0x3f, 0x07, 0x8b, 0x7a, 0x57, 0xd8, 0x74, 0xac, 0x1b, 0x42, 0x38, 0xd8, 0x8a, 0xc3,
+	};
+	constexpr uint32_t hash_at = text_size - sizeof(digest);
+	constexpr uint32_t sig_at = out_size - sizeof(signature);
+	constexpr uint32_t point_at = key_size - sizeof(point);
+	memory.write(set.text, hash_at, digest, sizeof(digest));
+	memory.write(set.out, sig_at, signature, sizeof(signature));
+	memory.write(set.key, point_at, point, sizeof(point));
+	auto &mailbox = memory.mailbox;
+	const auto verify = [&](uint32_t valid) {
+		// The fixed-width ECDSA operation ignores all three descriptor lengths.
+		check_result(send(mailbox, verify_op, {ecdsa_p256, set.text, hash_at, 0,
+		                                     set.out, sig_at, 0xffffffffu, set.key, point_at, 1}),
+		             valid, ecdsa_p256, 0);
+		assert(memory.verify());
+	};
+	const auto request = [&](uint32_t algorithm, uint32_t hash, uint32_t sig, uint32_t key,
+	                         uint16_t status, uint16_t length = 48) {
+		const auto *reply = words(mailbox, verify_op, length,
+		                          {algorithm, set.text, hash, 32, set.out, sig, 64, set.key, key, 65},
+		                          status);
+		assert(get16(reply + 10) == 0);
+		assert(memory.verify());
+	};
+
+	verify(1); // The fixed-width reads end at the last byte of each buffer.
+	request(ecdsa_p256, hash_at, sig_at, point_at, bad_request, 47);
+	request(2, hash_at, sig_at, point_at, unsupported); // RC1 RSA is not implemented.
+	request(ecdsa_p256, hash_at + 1, sig_at, point_at, bad_handle);
+	request(ecdsa_p256, hash_at, sig_at + 1, point_at, bad_handle);
+	request(ecdsa_p256, hash_at, sig_at, point_at + 1, bad_handle);
+	request(ecdsa_p256, 0xffffffffu, sig_at, point_at, bad_handle);
+
+	const uint8_t tampered = signature[63] ^ 1;
+	memory.write(set.out, sig_at + 63, &tampered, 1);
+	verify(0);
+	memory.fill(set.out, sig_at, 32, 0); // r = 0
+	verify(0);
+	memory.write(set.out, sig_at, signature, sizeof(signature));
+	memory.fill(set.out, sig_at + 32, 32, 0xff); // s is above the group order.
+	verify(0);
+	memory.write(set.out, sig_at, signature, sizeof(signature));
+	memory.fill(set.text, hash_at, 1, 1);
+	verify(0);
+	memory.write(set.text, hash_at, digest, sizeof(digest));
+
+	memory.fill(set.key, point_at, 1, 2); // Compressed prefix.
+	verify(0);
+	memory.fill(set.key, point_at, sizeof(point), 0); // Infinity.
+	verify(0);
+	memory.fill(set.key, point_at, 1, 4); // Uncompressed (0, 0) is off-curve.
+	ERR_clear_error();
+	ERR_raise(ERR_LIB_USER, 1);
+	verify(0);
+	assert(ERR_get_error() == ERR_PACK(ERR_LIB_USER, 0, 1));
+	assert(ERR_peek_error() == 0);
+	memory.fill(set.key, point_at + 1, 32, 0xff); // x is outside the P-256 field.
+	verify(0);
+	memory.write(set.key, point_at, point, sizeof(point));
+	verify(1);
+
+	// With Q = G, digest = n - 1 and r = s = 1, the verification point is
+	// (n - 1)*G + G = infinity. RC1 reports an invalid signature, not an I/O fault.
+	memory.write(set.key, point_at, p256_generator, sizeof(point));
+	memory.write(set.text, hash_at, p256_order, sizeof(digest));
+	memory.fill(set.text, hash_at + 31, 1, p256_order[31] - 1);
+	memory.fill(set.out, sig_at, sizeof(signature), 0);
+	memory.fill(set.out, sig_at + 31, 1, 1);
+	memory.fill(set.out, sig_at + 63, 1, 1);
+	verify(0);
 }
 
 // Sixteen records in sixteen request slots, the way zz9k_crypto_aead_batch() and
@@ -1051,6 +1145,10 @@ void check_unavailable_provider()
 		assert(get16(reply + 10) == 0);
 		assert(window.verify());
 	}
+	reply = send(z2, verify_op, {ecdsa_p256, set.text, text_at, 32, set.out, out_at, 64,
+	                            set.key, 0, 65}, unsupported);
+	assert(get16(reply + 10) == 0);
+	assert(window.verify());
 }
 } // namespace
 
@@ -1066,9 +1164,9 @@ int main(int argc, char **argv)
 	assert(zz9000_test_mailbox_arm(z2.sdk) == 0x005df480 && z2.entries == 22);
 	assert(zz9000_test_mailbox_arm(z3.sdk) == 0x08100000 && z3.entries == 64);
 	constexpr uint32_t flags =
-		1u | x25519_service_flag | p256_service_flags | aes_gcm_service_flag;
-	check_service(z2, flags, 4);
-	check_service(z3, flags, 4);
+		1u | x25519_service_flag | p256_service_flags | ecdsa_service_flag | aes_gcm_service_flag;
+	check_service(z2, flags, 5);
+	check_service(z3, flags, 5);
 	{
 		// What a Zorro II client maps: a few KiB of its 64 KiB host window.
 		Memory window(z2, 0);
@@ -1077,6 +1175,7 @@ int main(int argc, char **argv)
 		check_aes_gcm(window, set);
 		check_x25519(window, set);
 		check_p256(window, set);
+		check_ecdsa(window, set);
 		check_batch(z2, window, set);
 	}
 	{
@@ -1087,6 +1186,7 @@ int main(int argc, char **argv)
 		check_aes_gcm(card, set);
 		check_x25519(card, set);
 		check_p256(card, set);
+		check_ecdsa(card, set);
 		check_batch(z2, card, set);
 	}
 	{
@@ -1096,6 +1196,7 @@ int main(int argc, char **argv)
 		check_aes_gcm(heap, set);
 		check_x25519(heap, set);
 		check_p256(heap, set);
+		check_ecdsa(heap, set);
 		check_batch(z3, heap, set);
 		check_large(heap, set);
 	}

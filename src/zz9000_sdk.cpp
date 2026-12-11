@@ -2553,7 +2553,8 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			put32(reply + 8, crypto_capability);
 			put32(reply + 12, flags);
 			put32(reply + 16, crypto_service);
-			put32(reply + 20, (flags & crypto_kx_service_flags) ? crypto_ops : crypto_base_ops);
+			put32(reply + 20, (flags & crypto_ecdsa_p256_flag) ? crypto_ops :
+			                  (flags & crypto_kx_service_flags) ? crypto_kx_ops : crypto_base_ops);
 			put32(reply + 24, 48);
 			std::memcpy(reply + 28, "crypto", sizeof("crypto"));
 			*reply_length = 48;

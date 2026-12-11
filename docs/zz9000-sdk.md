@@ -523,7 +523,17 @@ the supplied scalar. Service flags `ZZ9K_SERVICE_FLAG_CRYPTO_P256` and
 derivation separately. Invalid private scalars and peer points return
 `BAD_REQUEST` without changing the destination.
 
-Signature verification and modular exponentiation remain unadvertised.
+`CRYPTO_VERIFY` (`0x0804`) supports ECDSA P-256/SHA-256 on both boards
+when the configured OpenSSL provider can verify it. The RC1 AmiSSL
+provider uses it when `ZZ9K_SERVICE_FLAG_CRYPTO_ECDSA_P256` is set and
+otherwise verifies in software. The inputs are a precomputed 32-byte
+digest, a 65-byte uncompressed SEC1 public point, and a 64-byte raw
+`r || s` signature (not DER). As on the card, the operation uses those
+fixed widths, ignores the descriptor length fields, and writes nothing to
+shared buffers. The first result word is 1 for a valid signature and 0
+for an invalid signature or public point, both with status `OK`.
+
+RSA verification, signing and modular exponentiation are not supported.
 The service is not built on Android, iOS, Mac App Store, or libretro.
 
 ## Console encoder

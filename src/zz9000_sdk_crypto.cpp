@@ -17,6 +17,7 @@ typedef int zz9000_sdk_crypto_disabled;
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/ec.h>
+#include <openssl/ecdsa.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/opensslv.h>
@@ -155,6 +156,8 @@ bool x25519_supported()
 }
 
 #ifndef OPENSSL_NO_EC
+constexpr uint32_t verify_ecdsa_p256 = 1;
+
 using Bn = std::unique_ptr<BIGNUM, Freer<&BN_clear_free>>;
 using EcGroup = std::unique_ptr<EC_GROUP, Freer<&EC_GROUP_free>>;
 using EcPoint = std::unique_ptr<EC_POINT, Freer<&EC_POINT_free>>;
@@ -237,6 +240,110 @@ uint16_t p256_public_key(const uint8_t *scalar, uint8_t *encoded)
 		? ok : io_error;
 }
 
+KeyCtx ecdsa_verifier(EVP_PKEY *key)
+{
+	KeyCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key, nullptr));
+	if (!ctx || EVP_PKEY_verify_init(ctx.get()) != 1 ||
+	    EVP_PKEY_CTX_set_signature_md(ctx.get(), EVP_sha256()) != 1)
+		return {};
+	return ctx;
+}
+
+bool invalid_p256_point(const uint8_t *point)
+{
+	// Import/check failures don't say whether the key was invalid or the
+	// provider failed. Prove an invalid uncompressed point independently.
+	const EcGroup group(EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+	const Bn x(BN_bin2bn(point + 1, p256_scalar_length, nullptr));
+	const Bn y(BN_bin2bn(point + 1 + p256_scalar_length, p256_scalar_length, nullptr));
+	if (!group || !x || !y)
+		return false;
+	const BIGNUM *prime = EC_GROUP_get0_field(group.get());
+	if (BN_cmp(x.get(), prime) >= 0 || BN_cmp(y.get(), prime) >= 0)
+		return true;
+
+	const std::unique_ptr<BN_CTX, Freer<&BN_CTX_free>> ctx(BN_CTX_new());
+	if (!ctx)
+		return false;
+	BN_CTX_start(ctx.get());
+	BIGNUM *a = BN_CTX_get(ctx.get()), *b = BN_CTX_get(ctx.get());
+	BIGNUM *lhs = BN_CTX_get(ctx.get()), *rhs = BN_CTX_get(ctx.get());
+	// P-256 has cofactor one, so a finite point with y² = (x² + a)x + b
+	// modulo the field prime is a valid public point.
+	const bool invalid = rhs && EC_GROUP_get_curve(group.get(), nullptr, a, b, ctx.get()) == 1 &&
+	                     BN_mod_sqr(lhs, y.get(), prime, ctx.get()) == 1 &&
+	                     BN_mod_sqr(rhs, x.get(), prime, ctx.get()) == 1 &&
+	                     BN_mod_add(rhs, rhs, a, prime, ctx.get()) == 1 &&
+	                     BN_mod_mul(rhs, rhs, x.get(), prime, ctx.get()) == 1 &&
+	                     BN_mod_add(rhs, rhs, b, prime, ctx.get()) == 1 &&
+	                     BN_cmp(lhs, rhs) != 0;
+	BN_CTX_end(ctx.get());
+	return invalid;
+}
+
+bool ecdsa_infinite_sum(const uint8_t *point, const uint8_t *digest, const BIGNUM *r)
+{
+	// OpenSSL can report an internal error when it cannot read the affine
+	// coordinates of infinity. The sum is infinity iff digest*G + r*Q is:
+	// multiplying by the inverse of s cannot change that.
+	const EcGroup group(EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+	if (!group)
+		return false;
+	const EcPoint peer(EC_POINT_new(group.get())), sum(EC_POINT_new(group.get()));
+	const Bn hash(BN_bin2bn(digest, sha256_digest_length, nullptr));
+	return peer && sum && hash &&
+	       EC_POINT_oct2point(group.get(), peer.get(), point, p256_point_length, nullptr) == 1 &&
+	       EC_POINT_mul(group.get(), sum.get(), hash.get(), peer.get(), r, nullptr) == 1 &&
+	       EC_POINT_is_at_infinity(group.get(), sum.get()) == 1;
+}
+
+struct Verification {
+	uint16_t status;
+	bool valid = false;
+};
+
+Verification ecdsa_p256_verify(const uint8_t *point, const uint8_t *digest,
+                               const uint8_t *signature)
+{
+	const ErrorScope errors;
+	if (point[0] != POINT_CONVERSION_UNCOMPRESSED)
+		return {ok, false};
+	KeyCtx importer = p256_importer();
+	if (!importer)
+		return {io_error};
+	Key key = p256_import_peer(importer.get(), point);
+	if (!key)
+		return {invalid_p256_point(point) ? ok : io_error};
+	KeyCtx ctx = ecdsa_verifier(key.get());
+	if (!ctx)
+		return {io_error};
+	if (EVP_PKEY_public_check(ctx.get()) != 1)
+		return {invalid_p256_point(point) ? ok : io_error};
+
+	// The RC1 wire format is fixed-width r || s; EVP expects DER.
+	std::unique_ptr<ECDSA_SIG, Freer<&ECDSA_SIG_free>> sig(ECDSA_SIG_new());
+	Bn r(BN_bin2bn(signature, p256_scalar_length, nullptr));
+	Bn s(BN_bin2bn(signature + p256_scalar_length, p256_scalar_length, nullptr));
+	if (!sig || !r || !s || ECDSA_SIG_set0(sig.get(), r.get(), s.get()) != 1)
+		return {io_error};
+	r.release();
+	s.release();
+	// Each INTEGER can need a sign byte and a two-byte header; the sequence
+	// adds two more bytes.
+	uint8_t der[2 * (p256_scalar_length + 3) + 2];
+	uint8_t *end = der;
+	const int length = i2d_ECDSA_SIG(sig.get(), &end);
+	if (length <= 0)
+		return {io_error};
+
+	const int status = EVP_PKEY_verify(ctx.get(), der, length, digest, sha256_digest_length);
+	// Only replace a provider error if the signature is independently
+	// proven invalid. Otherwise AmiSSL needs the error to fall back.
+	if (status < 0 && !ecdsa_infinite_sum(point, digest, ECDSA_SIG_get0_r(sig.get())))
+		return {io_error};
+	return {ok, status == 1};
+}
+
 uint32_t p256_service_flags()
 {
 	static const uint32_t flags = []() -> uint32_t {
@@ -254,8 +361,10 @@ uint32_t p256_service_flags()
 		if (!peer)
 			return 0;
 		Secret<p256_scalar_length> shared;
+		const KeyCtx verifier = ecdsa_verifier(peer.get());
 		return crypto_p256_keygen_flag |
-		       (p256_derive(importer.get(), peer.get(), scalar, shared.bytes) == ok ? crypto_p256_flag : 0u);
+		       (p256_derive(importer.get(), peer.get(), scalar, shared.bytes) == ok ? crypto_p256_flag : 0u) |
+		       (verifier && EVP_PKEY_public_check(verifier.get()) == 1 ? crypto_ecdsa_p256_flag : 0u);
 	}();
 	return flags;
 }
@@ -748,6 +857,40 @@ uint16_t crypto_kx(Engine &engine, const uint8_t *request,
 	return ok;
 }
 
+#ifndef OPENSSL_NO_EC
+// CRYPTO_VERIFY (0x0804): the first result word is a boolean, not a byte count.
+uint16_t crypto_verify(Engine &engine, const uint8_t *request,
+                       uint16_t request_length, uint8_t *reply,
+                       uint16_t *reply_length)
+{
+	if (!(p256_service_flags() & crypto_ecdsa_p256_flag))
+		return unsupported;
+	if (request_length < full_payload_length)
+		return bad_request;
+	const Span hash = buffer_span(engine, be32(request + 4));
+	const uint32_t hash_offset = be32(request + 8);
+	if (!range_valid(hash, hash_offset, sha256_digest_length))
+		return bad_handle;
+	const uint32_t algorithm = be32(request);
+	if (algorithm != verify_ecdsa_p256)
+		return unsupported;
+
+	// RC1 uses fixed widths for ECDSA regardless of the three length fields.
+	const Span signature = buffer_span(engine, be32(request + 16));
+	const Span key = buffer_span(engine, be32(request + 28));
+	const uint32_t sig_offset = be32(request + 20), key_offset = be32(request + 32);
+	if (!range_valid(signature, sig_offset, 2 * p256_scalar_length) ||
+	    !range_valid(key, key_offset, p256_point_length))
+		return bad_handle;
+
+	const auto verification = ecdsa_p256_verify(key.data + key_offset, hash.data + hash_offset,
+	                                           signature.data + sig_offset);
+	if (verification.status == ok)
+		result(reply, reply_length, verification.valid ? 1u : 0u, algorithm, 0);
+	return verification.status;
+}
+#endif
+
 } // namespace
 
 bool crypto_supported()
@@ -788,6 +931,10 @@ uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request
 				return crypto_aead(engine, request, request_length, reply, reply_length);
 			case crypto_service + 3:
 				return crypto_kx(engine, request, request_length, reply, reply_length);
+#ifndef OPENSSL_NO_EC
+			case crypto_service + 4:
+				return crypto_verify(engine, request, request_length, reply, reply_length);
+#endif
 			default:
 				return unsupported;
 		}
