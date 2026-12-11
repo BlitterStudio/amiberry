@@ -1,6 +1,6 @@
 // ZZ9000 SDK crypto offload through the mailbox, the way zz9k.library's crypto
-// calls reach it: service 0x0800 with HASH, STREAM and AEAD. Every answer is a
-// published vector, and an operation may change only the bytes it reports.
+// calls reach it: service 0x0800 with HASH, STREAM, AEAD and KX. An operation
+// may change only the bytes it reports.
 #include "zz9000_sdk.h"
 #include "zz9000_sdk_test_mailbox.h"
 
@@ -13,6 +13,11 @@
 #include <iterator>
 #include <utility>
 #include <vector>
+
+#ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
+#include <openssl/err.h>
+#include <openssl/evp.h>
+#endif
 
 namespace {
 uint16_t get16(const uint8_t *p) { return (p[0] << 8) | p[1]; }
@@ -113,13 +118,15 @@ const uint8_t *bytes(const char *text)
 }
 
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
-constexpr uint16_t hash_op = 0x0800, stream_op = 0x0801, aead_op = 0x0802;
+constexpr uint16_t hash_op = 0x0800, stream_op = 0x0801, aead_op = 0x0802, kx_op = 0x0803;
+constexpr uint32_t x25519 = 1; // ZZ9KCryptoKXAlgorithm
 constexpr uint32_t sha1 = 1, poly1305 = 6;
 constexpr uint32_t hmac = 1; // ZZ9K_CRYPTO_HASH_FLAG_HMAC
 constexpr uint32_t chacha20 = 1, chacha20_poly1305 = 1;
 constexpr uint32_t aes128_gcm = 2, aes256_gcm = 3;
 constexpr uint32_t decrypt = 1; // ZZ9K_CRYPTO_AEAD_FLAG_DECRYPT
 constexpr uint32_t aes_gcm_service_flag = 1u << 20;
+constexpr uint32_t x25519_service_flag = 1u << 16;
 constexpr uint32_t host_window = 1, card_only = 2; // ZZ9K_ALLOC_SHARED flags
 constexpr uint8_t sentinel = 0xa5;
 
@@ -393,9 +400,7 @@ void check_result(const uint8_t *reply, uint32_t written, uint32_t algorithm, ui
 	assert(std::all_of(result + 12, result + 48, [](uint8_t b) { return b == 0; }));
 }
 
-// Both boards publish the same three operations and advertise AES-GCM in the
-// crypto service flags, not as a separate mailbox capability.
-void check_service(Mailbox &mailbox)
+void check_service(Mailbox &mailbox, uint32_t flags, uint32_t op_count)
 {
 	assert(get32(mailbox.mb + 44) & capability);
 	assert(get32(mailbox.call(0x0001, nullptr, 0) + 24) & capability);
@@ -403,8 +408,8 @@ void check_service(Mailbox &mailbox)
 	assert(get16(reply + 10) == 48);
 	const uint8_t *info = reply + 16;
 	assert(get32(info) == 0x0800 && get32(info + 4) == 0x00020000);
-	assert(get32(info + 8) == capability && get32(info + 12) == (1u | aes_gcm_service_flag));
-	assert(get32(info + 16) == 0x0800 && get32(info + 20) == 3 && get32(info + 24) == 48);
+	assert(get32(info + 8) == capability && get32(info + 12) == flags);
+	assert(get32(info + 16) == 0x0800 && get32(info + 20) == op_count && get32(info + 24) == 48);
 	constexpr char name[] = "crypto";
 	assert(std::equal(std::begin(name), std::end(name), info + 28));
 	assert(std::all_of(info + 28 + sizeof(name), info + 48, [](uint8_t b) { return b == 0; }));
@@ -687,9 +692,8 @@ void check_ops(Memory &memory, const Set &set)
 	memory.expect(out, out_size - sunscreen_size, bytes(sunscreen), sunscreen_size);
 	assert(memory.verify());
 
-	// Key exchange, verification and modular exponentiation are the card's
-	// optional primitives; nothing here answers their numbers.
-	for (const uint16_t opcode : {uint16_t(0x0803), uint16_t(0x0804), uint16_t(0x0805), uint16_t(0x0806)})
+	// Signature verification and modular exponentiation remain unimplemented.
+	for (const uint16_t opcode : {uint16_t(0x0804), uint16_t(0x0805), uint16_t(0x0806)})
 		rejected(send(mailbox, opcode, {text, text_at, 3, out, out_at, key, key_at, 32, sha256, 0}, unsupported));
 }
 
@@ -763,6 +767,81 @@ void check_aes_gcm(Memory &memory, const Set &set)
 		memory.write(set.text, tag_at, vector.sealed + length, 1);
 		run(set.text, text_at, decrypt, key_offset);
 	}
+}
+
+void check_x25519(Memory &memory, const Set &set)
+{
+	constexpr uint32_t length = 32;
+	// RFC 7748 section 6.1: Alice's keypair, Bob's public key and their shared secret.
+	constexpr uint8_t alice_private[length] = {
+		0x77, 0x07, 0x6d, 0x0a, 0x73, 0x18, 0xa5, 0x7d, 0x3c, 0x16, 0xc1, 0x72, 0x51, 0xb2, 0x66, 0x45,
+		0xdf, 0x4c, 0x2f, 0x87, 0xeb, 0xc0, 0x99, 0x2a, 0xb1, 0x77, 0xfb, 0xa5, 0x1d, 0xb9, 0x2c, 0x2a,
+	};
+	constexpr uint8_t alice_public[length] = {
+		0x85, 0x20, 0xf0, 0x09, 0x89, 0x30, 0xa7, 0x54, 0x74, 0x8b, 0x7d, 0xdc, 0xb4, 0x3e, 0xf7, 0x5a,
+		0x0d, 0xbf, 0x3a, 0x0d, 0x26, 0x38, 0x1a, 0xf4, 0xeb, 0xa4, 0xa9, 0x8e, 0xaa, 0x9b, 0x4e, 0x6a,
+	};
+	constexpr uint8_t bob_public[length] = {
+		0xde, 0x9e, 0xdb, 0x7d, 0x7b, 0x7d, 0xc1, 0xb4, 0xd3, 0x5b, 0x61, 0xc2, 0xec, 0xe4, 0x35, 0x37,
+		0x3f, 0x83, 0x43, 0xc8, 0x5b, 0x78, 0x67, 0x4d, 0xad, 0xfc, 0x7e, 0x14, 0x6f, 0x88, 0x2b, 0x4f,
+	};
+	constexpr uint8_t shared_secret[length] = {
+		0x4a, 0x5d, 0x9d, 0x5b, 0xa4, 0xce, 0x2d, 0xe1, 0x72, 0x8e, 0x3b, 0xf4, 0x80, 0x35, 0x0f, 0x25,
+		0xe0, 0x7e, 0x21, 0xc9, 0x47, 0xd1, 0x9e, 0x33, 0x76, 0xf0, 0x9b, 0x3c, 0x1e, 0x16, 0x17, 0x42,
+	};
+	constexpr uint8_t base_point[length] = {9}, small_order_one[length] = {1};
+	const uint32_t scalar = set.key, point = set.text, out = set.out;
+	Mailbox &mailbox = memory.mailbox;
+	const auto derive = [&](uint32_t dst, uint32_t dst_at, const uint8_t *answer) {
+		check_result(send(mailbox, kx_op, {scalar, key_at, point, text_at, dst, dst_at, x25519, 0}),
+		             length, x25519, 0);
+		memory.expect(dst, dst_at, answer, length);
+		assert(memory.verify());
+	};
+	const auto rejected = [&](std::initializer_list<uint32_t> descriptor, uint16_t status,
+	                          uint16_t request_length = 48) {
+		assert(get16(words(mailbox, kx_op, request_length, descriptor, status) + 10) == 0);
+		assert(memory.verify());
+	};
+
+	memory.fill(scalar, 0, key_size, sentinel);
+	memory.fill(point, 0, text_size, sentinel);
+	memory.fill(out, 0, out_size, sentinel);
+	memory.write(scalar, key_at, alice_private, length);
+	memory.write(point, text_at, bob_public, length);
+	derive(out, out_at, shared_secret);
+	memory.fill(out, out_at, length, sentinel);
+
+	constexpr uint32_t p256 = 2;
+	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 0}, bad_request, 47);
+	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 1}, unsupported);
+	rejected({scalar, key_at, point, text_at, out, out_at, p256, 0}, unsupported);
+	rejected({0, key_at, point, text_at, out, out_at, x25519, 0}, bad_handle);
+	rejected({scalar, key_at, invalid_handle, text_at, out, out_at, x25519, 0}, bad_handle);
+	rejected({scalar, key_at, point, text_at, invalid_handle, out_at, x25519, 0}, bad_handle);
+	// Each span has room for only 31 bytes; the last offset would wrap on addition.
+	rejected({scalar, key_at + 1, point, text_at, out, out_at, x25519, 0}, bad_handle);
+	rejected({scalar, key_at, point, text_size - length + 1, out, out_at, x25519, 0}, bad_handle);
+	rejected({scalar, key_at, point, text_at, out, out_size - length + 1, x25519, 0}, bad_handle);
+	rejected({scalar, key_at, point, 0xfffffff0u, out, out_at, x25519, 0}, bad_handle);
+
+	// Both small-order points must fail without writing a secret or leaving host errors.
+	ERR_clear_error();
+	memory.write(point, text_at, zeros, length);
+	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 0}, bad_request);
+	assert(ERR_peek_error() == 0);
+
+	ERR_raise(ERR_LIB_USER, 1);
+	memory.write(point, text_at, small_order_one, length);
+	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 0}, bad_request);
+	assert(ERR_get_error() == ERR_PACK(ERR_LIB_USER, 0, 1));
+	assert(ERR_peek_error() == 0);
+
+	// AmiSSL uses the same operation with the base point to generate a public key.
+	memory.write(point, text_at, base_point, length);
+	derive(out, out_at, alice_public);
+	memory.write(point, text_at, bob_public, length);
+	derive(point, text_at + 1, shared_secret); // The destination partially overlaps the peer point.
 }
 
 // Sixteen records in sixteen request slots, the way zz9k_crypto_aead_batch() and
@@ -839,23 +918,46 @@ void check_large(Memory &memory, const Set &set)
 	assert(memory.verify());
 	memory.release();
 }
+
+void check_unavailable_provider()
+{
+	Mailbox z2(4 * 1024 * 1024); // Probe the base service before restricting fetches.
+	// Fail the optional algorithm probes without depending on installed providers.
+	assert(EVP_set_default_properties(nullptr, "provider=zz9000_unavailable") == 1);
+	check_service(z2, 1, 3);
+	Memory window(z2, 0);
+	const Set set = allocate(window);
+	const uint8_t scalar[32] = {1}, base_point[32] = {9};
+	window.write(set.key, key_at, scalar, sizeof(scalar));
+	window.write(set.text, text_at, base_point, sizeof(base_point));
+	window.fill(set.out, 0, out_size, sentinel);
+	const auto *reply = send(z2, kx_op, {set.key, key_at, set.text, text_at, set.out, out_at, x25519, 0}, unsupported);
+	assert(get16(reply + 10) == 0);
+	assert(window.verify());
+}
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+	if (argc == 2 && std::strcmp(argv[1], "provider-unavailable") == 0) {
+		check_unavailable_provider();
+		return 0;
+	}
 	Mailbox z2(4 * 1024 * 1024), z3(128 * 1024 * 1024);
 	// The firmware's mailboxes: 22-entry rings ending at the audio scratch base
 	// on Zorro II, 64-entry ones above the SDK heap on Zorro III.
 	assert(zz9000_test_mailbox_arm(z2.sdk) == 0x005df480 && z2.entries == 22);
 	assert(zz9000_test_mailbox_arm(z3.sdk) == 0x08100000 && z3.entries == 64);
-	check_service(z2);
-	check_service(z3);
+	constexpr uint32_t flags = 1u | x25519_service_flag | aes_gcm_service_flag;
+	check_service(z2, flags, 4);
+	check_service(z3, flags, 4);
 	{
 		// What a Zorro II client maps: a few KiB of its 64 KiB host window.
 		Memory window(z2, 0);
 		const Set set = allocate(window);
 		check_ops(window, set);
 		check_aes_gcm(window, set);
+		check_x25519(window, set);
 		check_batch(z2, window, set);
 	}
 	{
@@ -864,6 +966,7 @@ int main()
 		const Set set = allocate(card);
 		check_ops(card, set);
 		check_aes_gcm(card, set);
+		check_x25519(card, set);
 		check_batch(z2, card, set);
 	}
 	{
@@ -871,6 +974,7 @@ int main()
 		const Set set = allocate(heap);
 		check_ops(heap, set);
 		check_aes_gcm(heap, set);
+		check_x25519(heap, set);
 		check_batch(z3, heap, set);
 		check_large(heap, set);
 	}

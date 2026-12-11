@@ -15,6 +15,7 @@ typedef int zz9000_sdk_crypto_disabled;
 
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/opensslv.h>
 #include <openssl/params.h>
@@ -45,6 +46,7 @@ constexpr uint32_t aead_aes256_gcm = 3;
 constexpr uint32_t aead_flag_decrypt = 1u << 0;
 constexpr uint32_t aead_alg_shift = 8;
 constexpr uint32_t aead_alg_mask = 0xffu << aead_alg_shift;
+constexpr uint32_t kx_x25519 = 1;
 constexpr uint32_t sha1_digest_length = 20;
 constexpr uint32_t sha256_digest_length = 32;
 constexpr uint32_t max_digest_length = 32;
@@ -55,6 +57,7 @@ constexpr uint32_t chacha20_nonce_length = 12;
 constexpr uint32_t chacha20_block_size = 64;
 constexpr uint32_t aes128_key_length = 16;
 constexpr uint32_t aes256_key_length = 32;
+constexpr uint32_t x25519_length = 32;
 constexpr char chacha20_poly1305_name[] = "ChaCha20-Poly1305";
 constexpr char aes128_gcm_name[] = "AES-128-GCM";
 constexpr char aes256_gcm_name[] = "AES-256-GCM";
@@ -73,6 +76,8 @@ using Mac = std::unique_ptr<EVP_MAC, Freer<&EVP_MAC_free>>;
 using MacCtx = std::unique_ptr<EVP_MAC_CTX, Freer<&EVP_MAC_CTX_free>>;
 using Cipher = std::unique_ptr<EVP_CIPHER, Freer<&EVP_CIPHER_free>>;
 using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, Freer<&EVP_CIPHER_CTX_free>>;
+using Key = std::unique_ptr<EVP_PKEY, Freer<&EVP_PKEY_free>>;
+using KeyCtx = std::unique_ptr<EVP_PKEY_CTX, Freer<&EVP_PKEY_CTX_free>>;
 
 // RC1 has one AES-GCM flag for both key sizes. Leave the base service
 // available even if the configured OpenSSL provider offers neither.
@@ -92,6 +97,56 @@ struct Secret {
 	uint8_t bytes[Size] = {};
 	~Secret() { OPENSSL_cleanse(bytes, Size); }
 };
+
+// Keep handled EVP errors from leaking into other OpenSSL users on this thread.
+class ErrorScope {
+	const bool marked_ = ERR_set_mark() == 1;
+public:
+	~ErrorScope()
+	{
+		if (marked_)
+			ERR_pop_to_mark();
+		else
+			ERR_clear_error();
+	}
+};
+
+uint16_t x25519_derive(const uint8_t *scalar, const uint8_t *point, uint8_t *shared)
+{
+	const ErrorScope errors;
+	Key private_key(EVP_PKEY_new_raw_private_key_ex(nullptr, "X25519", nullptr,
+	                                              scalar, x25519_length));
+	Key peer_key(EVP_PKEY_new_raw_public_key_ex(nullptr, "X25519", nullptr,
+	                                          point, x25519_length));
+	if (!private_key || !peer_key)
+		return io_error;
+	KeyCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, private_key.get(), nullptr));
+	if (!ctx || EVP_PKEY_derive_init(ctx.get()) != 1)
+		return io_error;
+
+	size_t length = x25519_length;
+	// OpenSSL's default provider refuses small-order points during derive.
+	// A provider returning an all-zero secret is also rejected by the card.
+	if (EVP_PKEY_derive_set_peer(ctx.get(), peer_key.get()) != 1 ||
+	    EVP_PKEY_derive(ctx.get(), shared, &length) != 1)
+		return bad_request;
+	if (length != x25519_length)
+		return io_error;
+	constexpr uint8_t zero[x25519_length] = {};
+	return CRYPTO_memcmp(shared, zero, x25519_length) == 0 ? bad_request : ok;
+}
+
+bool x25519_supported()
+{
+	// Check raw key import and agreement together without loading a provider.
+	static const bool supported = [] {
+		constexpr uint8_t scalar[x25519_length] = {1};
+		constexpr uint8_t base_point[x25519_length] = {9};
+		Secret<x25519_length> shared;
+		return x25519_derive(scalar, base_point, shared.bytes) == ok;
+	}();
+	return supported;
+}
 
 // Uninitialised scratch, wiped when released: plaintext held back until its
 // tag is verified, and input that an overlapping output would overwrite.
@@ -511,6 +566,38 @@ uint16_t crypto_aead(Engine &engine, const uint8_t *request,
 	return ok;
 }
 
+// CRYPTO_KX (0x0803): X25519 agreement, or a public key when the peer is the base point.
+uint16_t crypto_kx(Engine &engine, const uint8_t *request,
+                   uint16_t request_length, uint8_t *reply,
+                   uint16_t *reply_length)
+{
+	if (request_length < full_payload_length)
+		return bad_request;
+	if (be32(request + 24) != kx_x25519 || be32(request + 28) || !x25519_supported())
+		return unsupported;
+
+	const Span scalar = buffer_span(engine, be32(request));
+	const Span point = buffer_span(engine, be32(request + 8));
+	const Span dst = buffer_span(engine, be32(request + 16));
+	const uint32_t scalar_offset = be32(request + 4);
+	const uint32_t point_offset = be32(request + 12);
+	const uint32_t dst_offset = be32(request + 20);
+	if (!range_valid(scalar, scalar_offset, x25519_length) ||
+	    !range_valid(point, point_offset, x25519_length) ||
+	    !range_valid(dst, dst_offset, x25519_length))
+		return bad_handle;
+
+	// As on the card, don't touch even an overlapping destination on failure.
+	Secret<x25519_length> shared;
+	const uint16_t status = x25519_derive(scalar.data + scalar_offset,
+	                                      point.data + point_offset, shared.bytes);
+	if (status != ok)
+		return status;
+	std::memcpy(dst.data + dst_offset, shared.bytes, x25519_length);
+	result(reply, reply_length, x25519_length, kx_x25519, 0);
+	return ok;
+}
+
 } // namespace
 
 bool crypto_supported()
@@ -532,7 +619,8 @@ bool crypto_supported()
 
 uint32_t crypto_service_flags()
 {
-	return 1u | (aes_gcm_supported() ? crypto_aes_gcm_flag : 0u);
+	return 1u | (aes_gcm_supported() ? crypto_aes_gcm_flag : 0u) |
+	       (x25519_supported() ? crypto_x25519_flag : 0u);
 }
 
 uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request,
@@ -548,6 +636,8 @@ uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request
 				return crypto_stream(engine, request, request_length, reply, reply_length);
 			case crypto_service + 2:
 				return crypto_aead(engine, request, request_length, reply, reply_length);
+			case crypto_service + 3:
+				return crypto_kx(engine, request, request_length, reply, reply_length);
 			default:
 				return unsupported;
 		}
