@@ -494,13 +494,15 @@ try {
     # exercises the real settings session and reply, not just the toggle's
     # immediate local visual state.
     Select-Control 'Page_overview'
+    Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Overview' } 'Overview page before settings roundtrip' | Out-Null
     Select-Control 'Page_hardware'
-    Wait-For {
+    $ntsc = Wait-For {
         $row = Find-Control 'Setting_ntsc'
         if ($row -and $row.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne $original) { return $row }
-    } 'settings roundtrip' | Out-Null
-    (Find-Control 'Setting_ntsc').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    } 'settings roundtrip'
+    $ntsc.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Select-Control 'Page_overview'
+    Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Overview' } 'Overview page before restoring NTSC' | Out-Null
     Select-Control 'Page_hardware'
     Wait-For {
         $row = Find-Control 'Setting_ntsc'
