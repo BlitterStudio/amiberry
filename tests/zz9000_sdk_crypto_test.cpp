@@ -119,7 +119,8 @@ const uint8_t *bytes(const char *text)
 
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
 constexpr uint16_t hash_op = 0x0800, stream_op = 0x0801, aead_op = 0x0802, kx_op = 0x0803;
-constexpr uint32_t x25519 = 1; // ZZ9KCryptoKXAlgorithm
+constexpr uint32_t x25519 = 1, p256 = 2; // ZZ9KCryptoKXAlgorithm
+constexpr uint32_t p256_keygen_flag = 1;
 constexpr uint32_t sha1 = 1, poly1305 = 6;
 constexpr uint32_t hmac = 1; // ZZ9K_CRYPTO_HASH_FLAG_HMAC
 constexpr uint32_t chacha20 = 1, chacha20_poly1305 = 1;
@@ -127,6 +128,7 @@ constexpr uint32_t aes128_gcm = 2, aes256_gcm = 3;
 constexpr uint32_t decrypt = 1; // ZZ9K_CRYPTO_AEAD_FLAG_DECRYPT
 constexpr uint32_t aes_gcm_service_flag = 1u << 20;
 constexpr uint32_t x25519_service_flag = 1u << 16;
+constexpr uint32_t p256_service_flags = (1u << 17) | (1u << 21);
 constexpr uint32_t host_window = 1, card_only = 2; // ZZ9K_ALLOC_SHARED flags
 constexpr uint8_t sentinel = 0xa5;
 
@@ -812,10 +814,9 @@ void check_x25519(Memory &memory, const Set &set)
 	derive(out, out_at, shared_secret);
 	memory.fill(out, out_at, length, sentinel);
 
-	constexpr uint32_t p256 = 2;
 	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 0}, bad_request, 47);
 	rejected({scalar, key_at, point, text_at, out, out_at, x25519, 1}, unsupported);
-	rejected({scalar, key_at, point, text_at, out, out_at, p256, 0}, unsupported);
+	rejected({scalar, key_at, point, text_at, out, out_at, 0xffffffffu, 0}, unsupported);
 	rejected({0, key_at, point, text_at, out, out_at, x25519, 0}, bad_handle);
 	rejected({scalar, key_at, invalid_handle, text_at, out, out_at, x25519, 0}, bad_handle);
 	rejected({scalar, key_at, point, text_at, invalid_handle, out_at, x25519, 0}, bad_handle);
@@ -842,6 +843,117 @@ void check_x25519(Memory &memory, const Set &set)
 	derive(out, out_at, alice_public);
 	memory.write(point, text_at, bob_public, length);
 	derive(point, text_at + 1, shared_secret); // The destination partially overlaps the peer point.
+}
+
+void check_p256(Memory &memory, const Set &set)
+{
+	constexpr uint32_t scalar_length = 32, point_length = 65;
+	// RFC 5903 §3.1: group order and generator, with the SEC1 uncompressed prefix.
+	constexpr uint8_t order[scalar_length] = {
+		0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51,
+	};
+	constexpr uint8_t generator[point_length] = {0x04,
+		0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+		0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+		0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+		0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+	};
+	// RFC 5903 §8.1: the initiator's keypair, responder's public point and shared X.
+	constexpr uint8_t initiator_private[scalar_length] = {
+		0xc8, 0x8f, 0x01, 0xf5, 0x10, 0xd9, 0xac, 0x3f, 0x70, 0xa2, 0x92, 0xda, 0xa2, 0x31, 0x6d, 0xe5,
+		0x44, 0xe9, 0xaa, 0xb8, 0xaf, 0xe8, 0x40, 0x49, 0xc6, 0x2a, 0x9c, 0x57, 0x86, 0x2d, 0x14, 0x33,
+	};
+	constexpr uint8_t initiator_public[point_length] = {0x04,
+		0xda, 0xd0, 0xb6, 0x53, 0x94, 0x22, 0x1c, 0xf9, 0xb0, 0x51, 0xe1, 0xfe, 0xca, 0x57, 0x87, 0xd0,
+		0x98, 0xdf, 0xe6, 0x37, 0xfc, 0x90, 0xb9, 0xef, 0x94, 0x5d, 0x0c, 0x37, 0x72, 0x58, 0x11, 0x80,
+		0x52, 0x71, 0xa0, 0x46, 0x1c, 0xdb, 0x82, 0x52, 0xd6, 0x1f, 0x1c, 0x45, 0x6f, 0xa3, 0xe5, 0x9a,
+		0xb1, 0xf4, 0x5b, 0x33, 0xac, 0xcf, 0x5f, 0x58, 0x38, 0x9e, 0x05, 0x77, 0xb8, 0x99, 0x0b, 0xb3,
+	};
+	constexpr uint8_t responder_public[point_length] = {0x04,
+		0xd1, 0x2d, 0xfb, 0x52, 0x89, 0xc8, 0xd4, 0xf8, 0x12, 0x08, 0xb7, 0x02, 0x70, 0x39, 0x8c, 0x34,
+		0x22, 0x96, 0x97, 0x0a, 0x0b, 0xcc, 0xb7, 0x4c, 0x73, 0x6f, 0xc7, 0x55, 0x44, 0x94, 0xbf, 0x63,
+		0x56, 0xfb, 0xf3, 0xca, 0x36, 0x6c, 0xc2, 0x3e, 0x81, 0x57, 0x85, 0x4c, 0x13, 0xc5, 0x8d, 0x6a,
+		0xac, 0x23, 0xf0, 0x46, 0xad, 0xa3, 0x0f, 0x83, 0x53, 0xe7, 0x4f, 0x33, 0x03, 0x98, 0x72, 0xab,
+	};
+	constexpr uint8_t shared_x[scalar_length] = {
+		0xd6, 0x84, 0x0f, 0x6b, 0x42, 0xf6, 0xed, 0xaf, 0xd1, 0x31, 0x16, 0xe0, 0xe1, 0x25, 0x65, 0x20,
+		0x2f, 0xef, 0x8e, 0x9e, 0xce, 0x7d, 0xce, 0x03, 0x81, 0x24, 0x64, 0xd0, 0x4b, 0x94, 0x42, 0xde,
+	};
+	const uint32_t scalar = set.key, peer = set.text, out = set.out;
+	constexpr uint32_t peer_at = text_size - point_length;
+	Mailbox &mailbox = memory.mailbox;
+	const auto rejected = [&](std::initializer_list<uint32_t> descriptor, uint16_t status,
+	                          uint16_t request_length = 48) {
+		assert(get16(words(mailbox, kx_op, request_length, descriptor, status) + 10) == 0);
+		assert(memory.verify());
+	};
+
+	memory.fill(scalar, 0, key_size, sentinel);
+	memory.fill(peer, 0, text_size, sentinel);
+	memory.fill(out, 0, out_size, sentinel);
+	memory.write(scalar, key_at, initiator_private, scalar_length);
+	memory.write(peer, peer_at, responder_public, point_length);
+
+	rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request, 47);
+	for (const uint32_t flags : {2u, p256_keygen_flag | 2u})
+		rejected({scalar, key_at, peer, peer_at, out, out_at, p256, flags}, unsupported);
+
+	// Each span falls one byte short, despite valid handles.
+	rejected({scalar, key_at + 1, peer, peer_at, out, out_at, p256, 0}, bad_handle);
+	rejected({scalar, key_at, peer, peer_at + 1, out, out_at, p256, 0}, bad_handle);
+	rejected({scalar, key_at, peer, peer_at, out, out_size - scalar_length + 1, p256, 0}, bad_handle);
+	rejected({scalar, key_at, invalid_handle, 0xffffffffu, out, out_at, p256, 0}, bad_handle);
+	rejected({scalar, key_at + 1, invalid_handle, 0xffffffffu, out, out_at, p256, p256_keygen_flag}, bad_handle);
+	rejected({scalar, key_at, invalid_handle, 0xffffffffu, out, out_size - point_length + 1, p256, p256_keygen_flag},
+	         bad_handle);
+
+	for (const uint8_t *invalid_scalar : {zero_key, order}) {
+		memory.write(scalar, key_at, invalid_scalar, scalar_length);
+		rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request);
+		rejected({scalar, key_at, invalid_handle, 0xffffffffu, out, out_at, p256, p256_keygen_flag}, bad_request);
+	}
+	memory.write(scalar, key_at, initiator_private, scalar_length);
+
+	constexpr uint8_t compressed_prefix = 0x02;
+	memory.write(peer, peer_at, &compressed_prefix, 1);
+	rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request);
+	memory.fill(peer, peer_at, point_length, 0); // SEC1 infinity byte, padded to the descriptor's fixed size.
+	rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request);
+
+	constexpr uint8_t off_curve[point_length] = {0x04}; // Uncompressed (0, 0) is not on P-256.
+	memory.write(peer, peer_at, off_curve, point_length);
+	ERR_clear_error();
+	rejected({scalar, key_at, peer, peer_at, peer, peer_at + 1, p256, 0}, bad_request);
+	assert(ERR_peek_error() == 0);
+	ERR_raise(ERR_LIB_USER, 1);
+	rejected({scalar, key_at, peer, peer_at, out, out_at, p256, 0}, bad_request);
+	assert(ERR_get_error() == ERR_PACK(ERR_LIB_USER, 0, 1));
+	assert(ERR_peek_error() == 0);
+
+	memory.write(peer, peer_at, responder_public, point_length);
+	const auto derive = [&](uint32_t dst, uint32_t dst_at) {
+		check_result(send(mailbox, kx_op, {scalar, key_at, peer, peer_at, dst, dst_at, p256, 0}),
+		             scalar_length, p256, 0);
+		memory.expect(dst, dst_at, shared_x, scalar_length);
+		assert(memory.verify());
+	};
+	derive(out, out_size - scalar_length);
+	derive(peer, peer_at + 1); // The shared secret partially overlaps the peer point.
+
+	const auto keygen = [&](uint32_t dst, uint32_t dst_at, const uint8_t *answer) {
+		// Neither peer field is used for key generation.
+		check_result(send(mailbox, kx_op, {scalar, key_at, invalid_handle, 0xffffffffu, dst, dst_at, p256, p256_keygen_flag}),
+		             point_length, p256, p256_keygen_flag);
+		memory.expect(dst, dst_at, answer, point_length);
+		assert(memory.verify());
+	};
+	uint8_t one[scalar_length] = {};
+	one[scalar_length - 1] = 1;
+	memory.write(scalar, key_at, one, scalar_length);
+	keygen(out, out_size - point_length, generator);
+	memory.write(scalar, key_at, initiator_private, scalar_length);
+	keygen(scalar, key_size - point_length, initiator_public); // The public point overlaps the private scalar.
 }
 
 // Sixteen records in sixteen request slots, the way zz9k_crypto_aead_batch() and
@@ -934,6 +1046,11 @@ void check_unavailable_provider()
 	const auto *reply = send(z2, kx_op, {set.key, key_at, set.text, text_at, set.out, out_at, x25519, 0}, unsupported);
 	assert(get16(reply + 10) == 0);
 	assert(window.verify());
+	for (const uint32_t flags : {0u, p256_keygen_flag}) {
+		reply = send(z2, kx_op, {set.key, key_at, set.text, text_at, set.out, out_at, p256, flags}, unsupported);
+		assert(get16(reply + 10) == 0);
+		assert(window.verify());
+	}
 }
 } // namespace
 
@@ -948,7 +1065,8 @@ int main(int argc, char **argv)
 	// on Zorro II, 64-entry ones above the SDK heap on Zorro III.
 	assert(zz9000_test_mailbox_arm(z2.sdk) == 0x005df480 && z2.entries == 22);
 	assert(zz9000_test_mailbox_arm(z3.sdk) == 0x08100000 && z3.entries == 64);
-	constexpr uint32_t flags = 1u | x25519_service_flag | aes_gcm_service_flag;
+	constexpr uint32_t flags =
+		1u | x25519_service_flag | p256_service_flags | aes_gcm_service_flag;
 	check_service(z2, flags, 4);
 	check_service(z3, flags, 4);
 	{
@@ -958,6 +1076,7 @@ int main(int argc, char **argv)
 		check_ops(window, set);
 		check_aes_gcm(window, set);
 		check_x25519(window, set);
+		check_p256(window, set);
 		check_batch(z2, window, set);
 	}
 	{
@@ -967,6 +1086,7 @@ int main(int argc, char **argv)
 		check_ops(card, set);
 		check_aes_gcm(card, set);
 		check_x25519(card, set);
+		check_p256(card, set);
 		check_batch(z2, card, set);
 	}
 	{
@@ -975,6 +1095,7 @@ int main(int argc, char **argv)
 		check_ops(heap, set);
 		check_aes_gcm(heap, set);
 		check_x25519(heap, set);
+		check_p256(heap, set);
 		check_batch(z3, heap, set);
 		check_large(heap, set);
 	}

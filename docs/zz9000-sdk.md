@@ -513,7 +513,17 @@ advertises this path. The operation reads a 32-byte private scalar and a
 32-byte peer point and writes a 32-byte shared secret. Passing the standard
 base point derives a public key with the same operation. An all-zero shared
 secret returns `BAD_REQUEST` and leaves the destination unchanged.
-P-256, signature verification, and modular exponentiation remain unadvertised.
+
+The same opcode supports P-256 on both boards. ECDH takes a 32-byte
+big-endian private scalar and a 65-byte uncompressed SEC1 peer point. It
+writes the shared point's 32-byte big-endian X coordinate. The `KEYGEN` flag
+ignores the peer fields and derives a 65-byte uncompressed public point from
+the supplied scalar. Service flags `ZZ9K_SERVICE_FLAG_CRYPTO_P256` and
+`ZZ9K_SERVICE_FLAG_CRYPTO_P256_KEYGEN` advertise agreement and public-key
+derivation separately. Invalid private scalars and peer points return
+`BAD_REQUEST` without changing the destination.
+
+Signature verification and modular exponentiation remain unadvertised.
 The service is not built on Android, iOS, Mac App Store, or libretro.
 
 ## Console encoder
@@ -562,8 +572,8 @@ and the whole `OUTPUT_CONFIG` protocol; the retired opcodes; and console tile
 output.
 
 `tests/test_zz9000_sdk_crypto.sh` checks mailbox discovery, published crypto
-vectors, buffer bounds, AEAD authentication failure and X25519 peer rejection
-on both board models.
+vectors, buffer bounds, AEAD authentication failure, and key agreement with
+valid and invalid peers on both board models.
 
 ## Guest qualification
 
