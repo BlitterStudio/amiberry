@@ -42,10 +42,8 @@ public:
 	bool poll(); // True when a visible framebuffer or PIP frame changed.
 	uint16_t read_register(uint32_t offset) const;
 	bool write_register(uint32_t offset, uint16_t value);
-	uint32_t z2_template_board_offset() const
-	{
-		return aperture_acked_ ? z2_template_board_base : 0;
-	}
+	// Where the RC1 driver installs GFXData before acknowledging the layout.
+	uint32_t z2_template_board_offset() const;
 	// Offsets are within board_memory, including the 64 KiB register aperture.
 	// Presentation-path facts reported on media status page 4, mirroring the
 	// card's overlay_path_info: the PIP source and destination geometry plus

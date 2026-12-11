@@ -2414,10 +2414,8 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_FW_VERSION_PATCH:
 			return 0;
 		case ZZ_REG_FW_CAPABILITIES:
-#if defined(AHI) && !defined(LIBRETRO)
-			if (!data->z3 && data->sdk)
+			if (data->sdk && data->sdk->z2_template_board_offset())
 				return (1u << 12) | (1u << 2); // Patch register and Zorro II aperture layout.
-#endif
 			return 1u << 12;
 		case ZZ_REG_ETH_TX:
 			return data->net ? data->net->tx_status : 1;

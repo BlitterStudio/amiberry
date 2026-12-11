@@ -563,6 +563,11 @@ uint8_t *Engine::memory_at(uint32_t offset) const
 		vram_memory_ + offset - memory_base;
 }
 
+uint32_t Engine::z2_template_board_offset() const
+{
+	return voice_supported && board_size_ == 0x00400000 ? z2_template_board_base : 0;
+}
+
 bool Engine::pcm_fabric_supported() const
 {
 	return voice_supported && (board_size_ == 0x08000000 || aperture_acked_);
