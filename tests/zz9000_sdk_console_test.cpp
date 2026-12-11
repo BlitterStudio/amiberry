@@ -91,6 +91,9 @@ int main()
 	const auto *reply = z2.call(0x0005, nullptr, 0);
 	assert(get32(reply + 16) == 0x0002000f);
 	assert(get32(reply + 20) == 0x00400000);
+	assert(get32(reply + 24) == 0x00010000 && get32(reply + 28) == 0x00388000);
+	assert(get32(reply + 32) == 0x00398000 && get32(reply + 36) == 224 * 1024);
+	assert(get32(reply + 40) == 0x003d0000 && get32(reply + 44) == 0x10000);
 	assert(get32(reply + 48) == 0x003e0000);
 	assert(get32(reply + 52) == 0x4000);
 	put32(request, 0x100);

@@ -563,11 +563,6 @@ uint8_t *Engine::memory_at(uint32_t offset) const
 		vram_memory_ + offset - memory_base;
 }
 
-uint32_t Engine::z2_template_board_offset() const
-{
-	return voice_supported && board_size_ == 0x00400000 ? z2_template_board_base : 0;
-}
-
 bool Engine::pcm_fabric_supported() const
 {
 	return voice_supported && (board_size_ == 0x08000000 || aperture_acked_);
@@ -2519,13 +2514,13 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			return unsupported;
 		put32(reply + 0, 0x0002000f);
 		put32(reply + 4, 0x00400000);
-		put32(reply + 8, 0x00010000);
-		put32(reply + 12, 0x00388000);
-		put32(reply + 16, 0x00398000);
-		put32(reply + 20, 0x00038000);
-		put32(reply + 24, z2_template_board_base);
+		put32(reply + 8, memory_base);
+		put32(reply + 12, z2_pip_begin - memory_base);
+		put32(reply + 16, z2_pip_begin);
+		put32(reply + 20, z2_template_begin - z2_pip_begin);
+		put32(reply + 24, z2_template_begin);
 		put32(reply + 28, 0x00010000);
-		put32(reply + 32, 0x003e0000);
+		put32(reply + 32, host_window_begin);
 		put32(reply + 36, z2_pcm_control_offset - host_window_begin);
 		put32(reply + 40, 0x003f0000);
 		put32(reply + 44, 0x00010000);

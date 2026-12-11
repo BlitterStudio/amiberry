@@ -1207,36 +1207,39 @@ static void zz_decode_clut_sprite(zz9000_state *data, uae_u32 address, int width
 
 static void zz_handle_overlay(zz9000_state *data)
 {
-	if (!data->z3) {
-		// VIDEOPIP=YES can override the config query. Fail the request
-		// through Z2's GFXData so Picasso96 can use its software path.
-		const auto scratch = data->sdk ? data->sdk->z2_template_board_offset() : 0;
-		if (scratch)
-			zz_write_be32(zz_memory_ptr(data, scratch - ZZ9000_MEMORY_BASE + 60, 4), 1);
+	// On Zorro II this is the only DMA opcode that uses GFXData.
+	const uae_u32 gfx_offset = data->z3 ? ZZ9000_GFXDATA :
+		zz9000_sdk::z2_template_begin - ZZ9000_MEMORY_BASE;
+	auto *gfx = zz_memory_ptr(data, gfx_offset, 68);
+	if (!gfx)
+		return;
+	// The driver installs GFXData before asking to activate the layout.
+	// Refuse a forced PIP request here if the ACK has not taken effect.
+	if (!data->z3 && (!data->sdk || !data->sdk->z2_aperture_active())) {
+		zz_write_be32(gfx + 60, 1);
+		return;
+	}
+	if (gfx[53] == 1) {
+		data->overlay = {};
+		data->modified = true;
+		zz_write_be32(gfx + 60, 0);
 		return;
 	}
 
-	auto &overlay = data->overlay;
-	const int subcommand = zz_gd_u8(data, 48 + 5);
-	if (subcommand == 1) {
-		memset(&overlay, 0, sizeof overlay);
-		zz_gd_write_u32(data, 60, 0);
-		data->modified = true;
-		return;
-	}
-	overlay.source_offset = zz_gd_u32(data, 4);
-	overlay.source_pitch = zz_gd_u16(data, 42);
-	overlay.destination_x = static_cast<int16_t>(zz_gd_u16(data, 16));
-	overlay.destination_y = static_cast<int16_t>(zz_gd_u16(data, 24));
-	overlay.destination_width = static_cast<int16_t>(zz_gd_u16(data, 18));
-	overlay.destination_height = static_cast<int16_t>(zz_gd_u16(data, 26));
-	overlay.source_width = zz_gd_u16(data, 20);
-	overlay.source_height = zz_gd_u16(data, 28);
-	const uae_u16 flags = zz_gd_u16(data, 32);
-	overlay.variant = zz_gd_u8(data, 48 + 4);
+	zz9000_overlay overlay{};
+	overlay.source_offset = zz_read_be32(gfx + 4);
+	overlay.source_pitch = zz_read_be16(gfx + 42);
+	overlay.destination_x = static_cast<int16_t>(zz_read_be16(gfx + 16));
+	overlay.destination_y = static_cast<int16_t>(zz_read_be16(gfx + 24));
+	overlay.destination_width = static_cast<int16_t>(zz_read_be16(gfx + 18));
+	overlay.destination_height = static_cast<int16_t>(zz_read_be16(gfx + 26));
+	overlay.source_width = zz_read_be16(gfx + 20);
+	overlay.source_height = zz_read_be16(gfx + 28);
+	const uae_u16 flags = zz_read_be16(gfx + 32);
+	overlay.variant = gfx[52];
 	overlay.key_enabled = (flags & 1) != 0;
 	overlay.active = (flags & 2) != 0;
-	const uae_u32 raw_key = zz_gd_pen(data, 64);
+	const uae_u32 raw_key = zz_read_le32(gfx + 64);
 	overlay.color_key = data->color_mode == ZZ_COLOR_BGRA32 ? raw_key : raw_key >> 16;
 	overlay.mode_width = data->width;
 	overlay.mode_height = data->height;
@@ -1244,32 +1247,41 @@ static void zz_handle_overlay(zz9000_state *data)
 	overlay.mode_scale = data->scale_mode;
 	overlay.mode_pitch = data->pan_width * zz_bytes_per_pixel(data->color_mode);
 
-	uae_u32 status = 0;
-	const uae_u64 source_size = static_cast<uae_u64>(overlay.source_pitch) * overlay.source_height;
+	// GFXData source offsets are relative to VRAM, not to the board.
+	const uae_u32 source_begin = data->z3 ? 0 : zz9000_sdk::z2_pip_begin - ZZ9000_MEMORY_BASE;
+	const uae_u32 source_end = data->z3 ? ZZ9000_SURFACE_HEAP_END : gfx_offset;
+	const uae_u32 source_size = static_cast<uae_u32>(overlay.source_pitch) * overlay.source_height;
 	if (!overlay.source_width || !overlay.source_height ||
 		(overlay.active && (overlay.destination_width < 1 || overlay.destination_height < 1)) ||
 		overlay.variant >= 5 ||
 		!data->width || !data->height || !data->pan_width ||
 		data->scale_mode != 0 || data->color_mode == ZZ_COLOR_CLUT ||
+		(!data->z3 && (data->split_position != 0 || data->scanout_rgb4444)) ||
 		overlay.source_pitch < ((overlay.source_width + 1) / 2) * 4 ||
-		overlay.source_offset >= ZZ9000_SURFACE_HEAP_END ||
-		source_size > ZZ9000_SURFACE_HEAP_END - overlay.source_offset ||
-		!zz_memory_ptr(data, overlay.source_offset,
-			source_size > 0xffffffffU ? 0xffffffffU : static_cast<uae_u32>(source_size)))
-		status = 1;
-	if (!status) {
-		overlay.configured = true;
-		overlay.mode_stale = false;
-		data->modified = true;
-	} else {
-		overlay.configured = false;
-		overlay.active = false;
+		overlay.source_offset < source_begin || overlay.source_offset >= source_end ||
+		source_size > source_end - overlay.source_offset) {
+		// Keep Zorro III's existing failure behavior. A refused Zorro II SET
+		// leaves the current, valid overlay in place, as on the card.
+		if (data->z3) {
+			data->overlay.configured = false;
+			data->overlay.active = false;
+		}
+		zz_write_be32(gfx + 60, 1);
+		return;
 	}
-	zz_gd_write_u32(data, 60, status);
+	overlay.configured = true;
+	data->overlay = overlay;
+	data->modified = true;
+	zz_write_be32(gfx + 60, 0);
 }
 
 static void zz_handle_dma(zz9000_state *data, int operation)
 {
+	if (operation == ZZ_OP_VIDEO_OVERLAY) {
+		zz_handle_overlay(data);
+		return;
+	}
+
 	const int color_mode = zz_gd_u8(data, 48);
 	const uae_u8 draw_mode = zz_gd_u8(data, 49);
 	const uae_u8 mask = zz_gd_u8(data, 57);
@@ -1388,9 +1400,6 @@ static void zz_handle_dma(zz9000_state *data, int operation)
 			zz_yuv_rect(data, source, source_pitch, destination,
 				destination_pitch * 4, x0, x1, y1, x2, y2,
 				zz_gd_u8(data, 52), color_mode);
-			break;
-		case ZZ_OP_VIDEO_OVERLAY:
-			zz_handle_overlay(data);
 			break;
 		default:
 			break;
@@ -2414,7 +2423,7 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 		case ZZ_REG_FW_VERSION_PATCH:
 			return 0;
 		case ZZ_REG_FW_CAPABILITIES:
-			if (data->sdk && data->sdk->z2_template_board_offset())
+			if (!data->z3 && data->sdk)
 				return (1u << 12) | (1u << 2); // Patch register and Zorro II aperture layout.
 			return 1u << 12;
 		case ZZ_REG_ETH_TX:
@@ -2441,7 +2450,7 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 			return 0; // Write-only; read the applied value through config key 35.
 		case ZZ_REG_CONFIG_KEY:
 			if (data->config_key == ZZ_CONFIG_VIDEO_OVERLAY)
-				return data->z3 ? 1 : 0;
+				return 1;
 			if (data->config_key == ZZ_CONFIG_GAMMA)
 				return data->gamma;
 			if (data->config_key == ZZ_CONFIG_GAMMA_BOOT)

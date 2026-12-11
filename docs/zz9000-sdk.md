@@ -55,10 +55,11 @@ board memory and also accepts card-only media allocations of up to 64 MiB
 (`ZZ9K_ALLOC_MEDIA`), which ZZPlay's `--preload` option copies the file into
 with `MEM_COPY` before playback. The Zorro II model provides a 61 KiB
 (`0xF480`) host-visible staging window below the mailbox. The RC1 driver
-acknowledges the generation-2 layout on native AHI builds, leaving a 16 KiB
-host heap and reserving the space up to the mailbox for the direct ring.
-Guests that need more than 16 KiB of CPU-visible staging must split the
-allocation or use a software fallback. Zorro II PIP remains unsupported.
+acknowledges the generation-2 layout, leaving a 16 KiB host heap and
+reserving the space up to the mailbox for native direct PCM. Guests that
+need more than 16 KiB of staging must split the transfer or use a software
+fallback. The [Zorro II PIP pool](zz9000.md#picture-in-picture) is separate
+from both the staging heap and the PCM ring.
 Amiberry leaves the legacy layout in place if a live allocation or SDK
 audio session still uses that space; the driver can acknowledge again
 after it is released. Card-only allocations are unaffected. Both models
