@@ -695,8 +695,19 @@ try {
         if (-not $uiProcess.HasExited) { $uiProcess.Kill(); $uiProcess.WaitForExit() }
         $uiProcess.Dispose()
     }
-    if ($core -and -not $core.HasExited) {
-        if (-not $core.WaitForExit(5000)) { $core.Kill(); $core.WaitForExit() }
+    if ($core) {
+        if (-not $core.HasExited -and -not $core.WaitForExit(5000)) { $core.Kill($true); $core.WaitForExit() }
+        $core.Dispose()
     }
-    Remove-Item -LiteralPath $scratch -Recurse -Force
+    if ($scratch -and (Test-Path -LiteralPath $scratch)) {
+        for ($attempt = 1; $attempt -le 20; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $scratch -Recurse -Force
+                break
+            } catch {
+                if ($attempt -eq 20) { throw }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
 }
