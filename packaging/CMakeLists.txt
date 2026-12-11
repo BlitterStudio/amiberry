@@ -141,6 +141,8 @@ set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA
 # Linux RPM settings - build dependency list conditionally based on enabled features
 if(BUNDLE_SDL)
     set(_rpm_deps "glibc, libstdc++, flac, libpng, zlib, libcurl")
+elseif(TARGET SDL3_image::SDL3_image-static AND NOT TARGET SDL3_image::SDL3_image-shared)
+    set(_rpm_deps "glibc, libstdc++, SDL3, flac, libpng, zlib, libcurl")
 else()
     set(_rpm_deps "glibc, libstdc++, SDL3, SDL3_image, flac, libpng, zlib, libcurl")
 endif()
