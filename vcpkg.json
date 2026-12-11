@@ -34,6 +34,7 @@
     "enet",
     "libiconv",
     "curl",
+    { "name": "openssl", "platform": "windows" },
     "nlohmann-json"
   ]
 }

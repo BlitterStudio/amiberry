@@ -11,6 +11,7 @@
 #include "zz9000_sdk_audio_codec.h"
 #include "zz9000_sdk_media_av.h"
 #include "zz9000_sdk_console.h"
+#include "zz9000_sdk_crypto.h"
 #include "zz9000_sdk_decompress.h"
 #include "zz9000_sdk_webp.h"
 #include "zz9000_sdk_media_output.h"
@@ -576,6 +577,7 @@ uint32_t Engine::supported_audio_capabilities() const
 uint32_t Engine::supported_capabilities() const
 {
 	return base_capabilities | supported_audio_capabilities() | decompression_capability |
+		crypto_capability_bits() |
 		(board_size_ == 0x08000000 ? video_capabilities | (1u << 30) :
 		 (aperture_acked_ ? (1u << 20) | (1u << 24) : 0));
 }
@@ -2436,6 +2438,15 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 	}
 	if (opcode >= 0x0b04 && opcode <= 0x0b10)
 		return dispatch_media(opcode, request, request_length, reply, reply_length);
+#ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
+	if (opcode >= crypto_service && opcode < crypto_service + crypto_ops) {
+		// All or nothing, as the catalog says: UNSUPPORTED while the
+		// configured OpenSSL providers do not serve the whole service.
+		return crypto_supported() ?
+			dispatch_crypto(*this, opcode, request, request_length, reply, reply_length) :
+			unsupported;
+	}
+#endif
 #ifdef ZZ9000_SDK_AUDIO
 	if (opcode == 0x0517) {
 		if (request_length < 4 || be32(request))
@@ -2531,6 +2542,24 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		if (request_length < 4)
 			return bad_request;
 		const uint32_t service = be32(request);
+#ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
+		// The crypto descriptor is fixed, and all or nothing: NOT_FOUND as
+		// long as the configured OpenSSL providers do not serve all of it.
+		if (service == crypto_service) {
+			if (!crypto_supported())
+				return not_found;
+			put32(reply + 0, crypto_service);
+			put32(reply + 4, crypto_service_version);
+			put32(reply + 8, crypto_capability);
+			put32(reply + 12, crypto_service_flags);
+			put32(reply + 16, crypto_service);
+			put32(reply + 20, crypto_ops);
+			put32(reply + 24, 48);
+			std::memcpy(reply + 28, "crypto", sizeof("crypto"));
+			*reply_length = 48;
+			return ok;
+		}
+#endif
 		if (service != 0 && service != 0x100 && service != 0x200 &&
 		    service != 0x400 && service != 0x8200 &&
 		    service != decompression_service &&
@@ -2541,7 +2570,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		put32(reply + 4, service == 0x500 && voice_supported ? 0x00020001 : 0x00020000);
 		put32(reply + 8, service == 0 ? supported_capabilities() & ~((1u << 2) |
 			(1u << 3) | (1u << 4) | (1u << 5) | (1u << 6) |
-			(1u << 7) | (1u << 15) | decompression_capability | (1u << 19) | (1u << 21) |
+			(1u << 7) | crypto_capability | (1u << 15) | decompression_capability | (1u << 19) | (1u << 21) |
 			(1u << 22) | (1u << 30)) :
 			service == 0x100 ? ((1u << 2) | (1u << 10) |
 				(board_size_ == 0x08000000 ? (1u << 30) :

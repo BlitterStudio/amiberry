@@ -1,0 +1,528 @@
+/*
+ * ZZ9000 SDK crypto service.
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+#include "zz9000_sdk_crypto.h"
+
+#ifndef AMIBERRY_WITH_OPENSSL_CRYPTO
+// Without OpenSSL the service is neither advertised nor served; the
+// translation unit only has to compile on its own, which the SDK tests do.
+typedef int zz9000_sdk_crypto_disabled;
+#else
+
+#include "zz9000_sdk.h"
+#include "zz9000_sdk_internal.h"
+
+#include <openssl/core_names.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#include <openssl/params.h>
+
+#if OPENSSL_VERSION_NUMBER < 0x30000000L
+#error "ZZ9000 SDK crypto offload needs OpenSSL 3"
+#endif
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <new>
+
+namespace zz9000_sdk {
+namespace {
+
+// The request words, as the SDK's ZZ9KCrypto*Payload and its enums carry them.
+constexpr uint16_t hash_payload_length = 40; // Its reserved tail may be left out.
+constexpr uint16_t full_payload_length = 48;
+constexpr uint32_t hash_sha1 = 1;
+constexpr uint32_t hash_sha256 = 2;
+constexpr uint32_t hash_poly1305 = 6;
+constexpr uint32_t hash_flag_hmac = 1u << 0;
+constexpr uint32_t stream_chacha20 = 1;
+constexpr uint32_t aead_chacha20_poly1305 = 1;
+constexpr uint32_t aead_flag_decrypt = 1u << 0;
+constexpr uint32_t aead_alg_shift = 8;
+constexpr uint32_t aead_alg_mask = 0xffu << aead_alg_shift;
+constexpr uint32_t sha1_digest_length = 20;
+constexpr uint32_t sha256_digest_length = 32;
+constexpr uint32_t max_digest_length = 32;
+constexpr uint32_t mac_key_length = 32;
+constexpr uint32_t tag_length = 16;
+constexpr uint32_t chacha20_key_length = 32;
+constexpr uint32_t chacha20_nonce_length = 12;
+constexpr uint32_t chacha20_block_size = 64;
+
+enum class Compute { ok, unsupported, failed };
+
+// An OpenSSL object, released with its own free function.
+template <auto Free>
+struct Freer {
+	template <typename T>
+	void operator()(T *pointer) const { Free(pointer); }
+};
+using Md = std::unique_ptr<EVP_MD, Freer<&EVP_MD_free>>;
+using MdCtx = std::unique_ptr<EVP_MD_CTX, Freer<&EVP_MD_CTX_free>>;
+using Mac = std::unique_ptr<EVP_MAC, Freer<&EVP_MAC_free>>;
+using MacCtx = std::unique_ptr<EVP_MAC_CTX, Freer<&EVP_MAC_CTX_free>>;
+using Cipher = std::unique_ptr<EVP_CIPHER, Freer<&EVP_CIPHER_free>>;
+using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, Freer<&EVP_CIPHER_CTX_free>>;
+
+// Key material, wiped when it goes out of scope.
+template <uint32_t Size>
+struct Secret {
+	uint8_t bytes[Size] = {};
+	~Secret() { OPENSSL_cleanse(bytes, Size); }
+};
+
+// Uninitialised scratch, wiped when released: plaintext held back until its
+// tag is verified, and input that an overlapping output would overwrite.
+class Wiped {
+public:
+	explicit Wiped(uint32_t size) : size_(size), bytes_(new uint8_t[size]) {}
+	~Wiped() { OPENSSL_cleanse(bytes_.get(), size_); }
+	Wiped(const Wiped &) = delete;
+	Wiped &operator=(const Wiped &) = delete;
+	uint8_t *data() const { return bytes_.get(); }
+private:
+	const uint32_t size_;
+	std::unique_ptr<uint8_t[]> bytes_;
+};
+
+// ZZ9KCryptoResult: what reached the destination, the algorithm and the
+// request's flags, in one full payload.
+void result(uint8_t *reply, uint16_t *reply_length, uint32_t bytes_written,
+            uint32_t algorithm, uint32_t flags)
+{
+	std::memset(reply, 0, full_payload_length);
+	put32(reply, bytes_written);
+	put32(reply + 4, algorithm);
+	put32(reply + 8, flags);
+	*reply_length = full_payload_length;
+}
+
+// A shared buffer, or no storage for a handle that is not one.
+struct Span {
+	uint8_t *data = nullptr;
+	uint32_t length = 0;
+};
+
+Span buffer_span(Engine &engine, uint32_t handle)
+{
+	Span span;
+	span.data = engine.buffer_data(handle);
+	span.length = engine.buffer_length(handle);
+	return span;
+}
+
+// The card's buffer_range_valid().
+bool range_valid(const Span &span, uint32_t offset, uint32_t length)
+{
+	return span.data && offset <= span.length && length <= span.length - offset;
+}
+
+// The provider refusing an algorithm is UNSUPPORTED, as it is on the card;
+// any other OpenSSL failure is an I/O error.
+uint16_t status_of(Compute compute)
+{
+	return compute == Compute::unsupported ? unsupported : io_error;
+}
+
+// EVP_CipherUpdate() takes an int.
+Compute cipher_update(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
+                      uint32_t length)
+{
+	for (uint32_t done = 0; done < length;) {
+		const int chunk = static_cast<int>(std::min<uint32_t>(length - done, 1u << 30));
+		int written = 0;
+		if (EVP_CipherUpdate(ctx, out + done, &written, in + done, chunk) != 1 ||
+		    written != chunk)
+			return Compute::failed;
+		done += static_cast<uint32_t>(written);
+	}
+	return Compute::ok;
+}
+
+// SHA-1 or SHA-256 of one range.
+Compute digest(const char *name, const uint8_t *data, uint32_t length,
+               uint8_t out[max_digest_length], std::size_t *out_length)
+{
+	Md md(EVP_MD_fetch(nullptr, name, nullptr));
+	MdCtx ctx(EVP_MD_CTX_new());
+	unsigned int size = 0;
+	if (!md)
+		return Compute::unsupported;
+	if (!ctx || EVP_DigestInit_ex(ctx.get(), md.get(), nullptr) != 1 ||
+	    EVP_DigestUpdate(ctx.get(), data, length) != 1 ||
+	    EVP_DigestFinal_ex(ctx.get(), out, &size) != 1)
+		return Compute::failed;
+	*out_length = size;
+	return Compute::ok;
+}
+
+// HMAC with SHA-1 or SHA-256.
+Compute hmac(const char *name, const uint8_t *key, uint32_t key_length,
+             const uint8_t *data, uint32_t length,
+             uint8_t out[max_digest_length], std::size_t *out_length)
+{
+	Mac mac(EVP_MAC_fetch(nullptr, "HMAC", nullptr));
+	MacCtx ctx(EVP_MAC_CTX_new(mac.get()));
+	if (!mac)
+		return Compute::unsupported;
+	OSSL_PARAM params[] = {
+		OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+		                                 const_cast<char *>(name), 0),
+		OSSL_PARAM_construct_end()
+	};
+	if (!ctx || EVP_MAC_init(ctx.get(), key, key_length, params) != 1 ||
+	    EVP_MAC_update(ctx.get(), data, length) != 1 ||
+	    EVP_MAC_final(ctx.get(), out, out_length, max_digest_length) != 1)
+		return Compute::failed;
+	return Compute::ok;
+}
+
+// Poly1305 (RFC 8439 section 2.5) with a 32-byte key.
+Compute poly1305(const uint8_t key[mac_key_length], const uint8_t *data,
+                 uint32_t length, uint8_t tag[tag_length])
+{
+	Mac mac(EVP_MAC_fetch(nullptr, "Poly1305", nullptr));
+	MacCtx ctx(EVP_MAC_CTX_new(mac.get()));
+	std::size_t out_length = 0;
+	if (!mac)
+		return Compute::unsupported;
+	if (!ctx || EVP_MAC_init(ctx.get(), key, mac_key_length, nullptr) != 1 ||
+	    EVP_MAC_update(ctx.get(), data, length) != 1 ||
+	    EVP_MAC_final(ctx.get(), tag, &out_length, tag_length) != 1 ||
+	    out_length != tag_length)
+		return Compute::failed;
+	return Compute::ok;
+}
+
+// ChaCha20 (RFC 8439 section 2.4) as the card's sdk_chacha20_xor(): the
+// keystream of one key, nonce and 32-bit block counter XORed into the output.
+Compute chacha20_xor(const uint8_t key[chacha20_key_length],
+                     const uint8_t nonce[chacha20_nonce_length],
+                     uint32_t counter, const uint8_t *in, uint8_t *out,
+                     uint32_t length)
+{
+	Cipher cipher(EVP_CIPHER_fetch(nullptr, "ChaCha20", nullptr));
+	if (!cipher)
+		return Compute::unsupported;
+	// OpenSSL takes the counter and the nonce as one 16-byte little-endian IV.
+	uint8_t iv[4 + chacha20_nonce_length] = {};
+	std::memcpy(iv + 4, nonce, chacha20_nonce_length);
+	while (length) {
+		// The counter wraps at 2^32 back to 0 and leaves the nonce alone, as
+		// `counter++` does on the card. OpenSSL would carry into the nonce's
+		// first word instead, so the stream is cut where the counter wraps
+		// and restarted at 0.
+		const uint32_t segment = static_cast<uint32_t>(std::min<uint64_t>(
+			length, (0x100000000ull - counter) * chacha20_block_size));
+		iv[0] = static_cast<uint8_t>(counter);
+		iv[1] = static_cast<uint8_t>(counter >> 8);
+		iv[2] = static_cast<uint8_t>(counter >> 16);
+		iv[3] = static_cast<uint8_t>(counter >> 24);
+		CipherCtx ctx(EVP_CIPHER_CTX_new());
+		if (!ctx || EVP_CipherInit_ex(ctx.get(), cipher.get(), nullptr, key, iv, 1) != 1)
+			return Compute::failed;
+		const Compute compute = cipher_update(ctx.get(), out, in, segment);
+		if (compute != Compute::ok)
+			return compute;
+		in += segment;
+		out += segment;
+		length -= segment;
+		counter = 0;
+	}
+	return Compute::ok;
+}
+
+// ChaCha20-Poly1305 (RFC 8439 section 2.8) over `length` bytes with the tag
+// appended to the ciphertext. The AAD is consumed before any output exists.
+Compute aead_seal(const uint8_t key[chacha20_key_length],
+                  const uint8_t nonce[chacha20_nonce_length],
+                  const uint8_t *aad, uint32_t aad_length, const uint8_t *in,
+                  uint8_t *out, uint32_t length)
+{
+	Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
+	CipherCtx ctx(EVP_CIPHER_CTX_new());
+	uint8_t tail[tag_length] = {};
+	uint8_t tag[tag_length];
+	int out_length = 0;
+	if (!aead)
+		return Compute::unsupported;
+	if (!ctx || EVP_EncryptInit_ex(ctx.get(), aead.get(), nullptr, key, nonce) != 1)
+		return Compute::failed;
+	if (aad_length &&
+	    EVP_EncryptUpdate(ctx.get(), nullptr, &out_length, aad, static_cast<int>(aad_length)) != 1)
+		return Compute::failed;
+	const Compute compute = cipher_update(ctx.get(), out, in, length);
+	if (compute != Compute::ok)
+		return compute;
+	if (EVP_EncryptFinal_ex(ctx.get(), tail, &out_length) != 1 || out_length != 0 ||
+	    EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_GET_TAG, tag_length, tag) != 1)
+		return Compute::failed;
+	std::memcpy(out + length, tag, tag_length);
+	return Compute::ok;
+}
+
+// The same in reverse, over ciphertext with its appended tag. EVP_DecryptUpdate()
+// writes plaintext before EVP_DecryptFinal_ex() checks the tag, so the
+// plaintext is decrypted aside and reaches `out` only once the tag has been
+// verified; a bad tag leaves `out` exactly as it was.
+Compute aead_open(const uint8_t key[chacha20_key_length],
+                  const uint8_t nonce[chacha20_nonce_length],
+                  const uint8_t *aad, uint32_t aad_length, const uint8_t *in,
+                  uint8_t *out, uint32_t length)
+{
+	Wiped plain(length);
+	Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
+	CipherCtx ctx(EVP_CIPHER_CTX_new());
+	uint8_t tail[tag_length] = {};
+	int out_length = 0;
+	if (!aead)
+		return Compute::unsupported;
+	if (!ctx || EVP_DecryptInit_ex(ctx.get(), aead.get(), nullptr, key, nonce) != 1)
+		return Compute::failed;
+	if (aad_length &&
+	    EVP_DecryptUpdate(ctx.get(), nullptr, &out_length, aad, static_cast<int>(aad_length)) != 1)
+		return Compute::failed;
+	const Compute compute = cipher_update(ctx.get(), plain.data(), in, length);
+	if (compute != Compute::ok)
+		return compute;
+	if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG, tag_length,
+	                        const_cast<uint8_t *>(in + length)) != 1 ||
+	    EVP_DecryptFinal_ex(ctx.get(), tail, &out_length) != 1)
+		return Compute::failed;
+	std::memcpy(out, plain.data(), length);
+	return Compute::ok;
+}
+
+// The input for an output at `out`: itself, unless the output would overwrite
+// it before it is read, in which case it is copied aside into `copy`.
+const uint8_t *input_for(const uint8_t *in, uint8_t *out, uint32_t length,
+                         std::unique_ptr<Wiped> &copy)
+{
+	const uintptr_t from = reinterpret_cast<uintptr_t>(in);
+	const uintptr_t to = reinterpret_cast<uintptr_t>(out);
+	if (in == out || (to < from ? to + length <= from : from + length <= to))
+		return in;
+	copy = std::make_unique<Wiped>(length);
+	std::memcpy(copy->data(), in, length);
+	return copy->data();
+}
+
+// CRYPTO_HASH (0x0800): SHA-1 or SHA-256, plain or as HMAC, or Poly1305 as a
+// standalone MAC.
+uint16_t crypto_hash(Engine &engine, const uint8_t *request,
+                     uint16_t request_length, uint8_t *reply,
+                     uint16_t *reply_length)
+{
+	if (request_length < hash_payload_length)
+		return bad_request;
+	const uint32_t algorithm = be32(request + 32);
+	const uint32_t flags = be32(request + 36);
+	if (flags & ~hash_flag_hmac)
+		return unsupported;
+	if (algorithm == hash_poly1305 && flags)
+		return unsupported;
+	const bool mac = algorithm == hash_poly1305;
+	const uint32_t digest_length = algorithm == hash_sha1 ? sha1_digest_length :
+		algorithm == hash_sha256 ? sha256_digest_length :
+		mac ? tag_length : 0;
+	if (!digest_length)
+		return unsupported;
+
+	const Span src = buffer_span(engine, be32(request + 0));
+	const Span dst = buffer_span(engine, be32(request + 12));
+	const uint32_t src_offset = be32(request + 4), src_length = be32(request + 8);
+	const uint32_t dst_offset = be32(request + 16);
+	if (!range_valid(src, src_offset, src_length) || !src_length ||
+	    !range_valid(dst, dst_offset, digest_length))
+		return bad_handle;
+	// A plain hash ignores the key words, however invalid.
+	const uint8_t *key = nullptr;
+	uint32_t key_length = 0;
+	if (mac || (flags & hash_flag_hmac)) {
+		const Span key_span = buffer_span(engine, be32(request + 20));
+		const uint32_t key_offset = be32(request + 24);
+		key_length = be32(request + 28);
+		if (!range_valid(key_span, key_offset, key_length) || !key_length)
+			return bad_handle;
+		if (mac && key_length != mac_key_length)
+			return bad_request;
+		key = key_span.data + key_offset;
+	}
+
+	// The digest is complete before any of it reaches the destination, so the
+	// destination may lie inside the source.
+	uint8_t value[max_digest_length] = {};
+	std::size_t produced = 0;
+	const uint8_t *data = src.data + src_offset;
+	const char *name = algorithm == hash_sha1 ? "SHA1" : "SHA256";
+	Compute compute = Compute::ok;
+	if (mac) {
+		compute = poly1305(key, data, src_length, value);
+	} else {
+		if (key)
+			compute = hmac(name, key, key_length, data, src_length, value, &produced);
+		else
+			compute = digest(name, data, src_length, value, &produced);
+		if (compute == Compute::ok && produced != digest_length)
+			compute = Compute::failed;
+	}
+	if (compute != Compute::ok)
+		return status_of(compute);
+	std::memcpy(dst.data + dst_offset, value, digest_length);
+	result(reply, reply_length, digest_length, algorithm, flags);
+	return ok;
+}
+
+// CRYPTO_STREAM (0x0801): ChaCha20 from a caller's key, nonce and counter.
+uint16_t crypto_stream(Engine &engine, const uint8_t *request,
+                       uint16_t request_length, uint8_t *reply,
+                       uint16_t *reply_length)
+{
+	if (request_length < full_payload_length)
+		return bad_request;
+	if (be32(request + 44))
+		return unsupported; // flags
+	if (be32(request + 40) != stream_chacha20)
+		return unsupported;
+	const Span src = buffer_span(engine, be32(request + 0));
+	const Span dst = buffer_span(engine, be32(request + 12));
+	const Span key = buffer_span(engine, be32(request + 20));
+	const Span nonce = buffer_span(engine, be32(request + 28));
+	const uint32_t src_offset = be32(request + 4), src_length = be32(request + 8);
+	const uint32_t dst_offset = be32(request + 16);
+	const uint32_t key_offset = be32(request + 24), nonce_offset = be32(request + 32);
+	const uint32_t counter = be32(request + 36);
+	if (!range_valid(src, src_offset, src_length) || !src_length ||
+	    !range_valid(dst, dst_offset, src_length) ||
+	    !range_valid(key, key_offset, chacha20_key_length) ||
+	    !range_valid(nonce, nonce_offset, chacha20_nonce_length))
+		return bad_handle;
+
+	// Key and nonce are taken before anything is written: either may sit in
+	// the output range.
+	Secret<chacha20_key_length> chacha_key;
+	Secret<chacha20_nonce_length> chacha_nonce;
+	std::memcpy(chacha_key.bytes, key.data + key_offset, sizeof(chacha_key.bytes));
+	std::memcpy(chacha_nonce.bytes, nonce.data + nonce_offset, sizeof(chacha_nonce.bytes));
+	uint8_t *out = dst.data + dst_offset;
+	std::unique_ptr<Wiped> copy;
+	const Compute compute = chacha20_xor(chacha_key.bytes, chacha_nonce.bytes, counter,
+	                                     input_for(src.data + src_offset, out, src_length, copy),
+	                                     out, src_length);
+	if (compute != Compute::ok)
+		return status_of(compute);
+	result(reply, reply_length, src_length, stream_chacha20, 0);
+	return ok;
+}
+
+// CRYPTO_AEAD (0x0802): ChaCha20-Poly1305 with the tag appended to the
+// ciphertext.
+uint16_t crypto_aead(Engine &engine, const uint8_t *request,
+                     uint16_t request_length, uint8_t *reply,
+                     uint16_t *reply_length)
+{
+	if (request_length < full_payload_length)
+		return bad_request;
+	const uint32_t flags = be32(request + 44);
+	if (flags & ~(aead_flag_decrypt | aead_alg_mask))
+		return unsupported;
+	// The algorithm rides in bits 8-15 of the flags; none given means
+	// ChaCha20-Poly1305. AES-GCM is not served here.
+	if (((flags & aead_alg_mask) >> aead_alg_shift) > aead_chacha20_poly1305)
+		return unsupported;
+	const bool decrypt = (flags & aead_flag_decrypt) != 0;
+
+	const Span src = buffer_span(engine, be32(request + 0));
+	const Span dst = buffer_span(engine, be32(request + 12));
+	const Span aad = buffer_span(engine, be32(request + 20));
+	const Span key = buffer_span(engine, be32(request + 32));
+	const Span nonce = buffer_span(engine, be32(request + 40));
+	const uint32_t src_offset = be32(request + 4), src_length = be32(request + 8);
+	const uint32_t dst_offset = be32(request + 16);
+	const uint32_t aad_offset = be32(request + 24), aad_length = be32(request + 28);
+	const uint32_t key_offset = be32(request + 36);
+	// Decryption reads the tag after the ciphertext, encryption writes it there.
+	if (!src_length || src_length > 0xffffffffu - tag_length)
+		return bad_request;
+	const uint32_t src_total = decrypt ? src_length + tag_length : src_length;
+	if (!range_valid(src, src_offset, src_total) ||
+	    !range_valid(key, key_offset, chacha20_key_length) ||
+	    !range_valid(nonce, 0, chacha20_nonce_length) ||
+	    !range_valid(dst, dst_offset, decrypt ? src_length : src_length + tag_length) ||
+	    (aad_length && !range_valid(aad, aad_offset, aad_length)))
+		return bad_handle;
+
+	// Key and nonce are taken before anything is written: either may sit in
+	// the output range.
+	Secret<chacha20_key_length> chacha_key;
+	Secret<chacha20_nonce_length> chacha_nonce;
+	std::memcpy(chacha_key.bytes, key.data + key_offset, sizeof(chacha_key.bytes));
+	std::memcpy(chacha_nonce.bytes, nonce.data, sizeof(chacha_nonce.bytes));
+	const uint8_t *aad_bytes = aad_length ? aad.data + aad_offset : nullptr;
+	const uint8_t *in = src.data + src_offset;
+	uint8_t *out = dst.data + dst_offset;
+	if (decrypt) {
+		// Nothing reaches the destination until the tag is verified.
+		const Compute compute = aead_open(chacha_key.bytes, chacha_nonce.bytes,
+		                                  aad_bytes, aad_length, in, out, src_length);
+		if (compute != Compute::ok)
+			return status_of(compute);
+		result(reply, reply_length, src_length, aead_chacha20_poly1305, flags);
+		return ok;
+	}
+	std::unique_ptr<Wiped> copy;
+	const Compute compute = aead_seal(chacha_key.bytes, chacha_nonce.bytes, aad_bytes,
+	                                  aad_length, input_for(in, out, src_length, copy),
+	                                  out, src_length);
+	if (compute != Compute::ok)
+		return status_of(compute);
+	result(reply, reply_length, src_length + tag_length, aead_chacha20_poly1305, flags);
+	return ok;
+}
+
+} // namespace
+
+bool crypto_supported()
+{
+	// Probed once per process. Nothing here loads a provider: the service is
+	// advertised only when what OpenSSL is already configured with serves all
+	// of it.
+	static const bool supported = [] {
+		Md sha1(EVP_MD_fetch(nullptr, "SHA1", nullptr));
+		Md sha256(EVP_MD_fetch(nullptr, "SHA256", nullptr));
+		Mac hmac(EVP_MAC_fetch(nullptr, "HMAC", nullptr));
+		Mac poly1305(EVP_MAC_fetch(nullptr, "Poly1305", nullptr));
+		Cipher chacha20(EVP_CIPHER_fetch(nullptr, "ChaCha20", nullptr));
+		Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
+		return sha1 && sha256 && hmac && poly1305 && chacha20 && aead;
+	}();
+	return supported;
+}
+
+uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request,
+                         uint16_t request_length, uint8_t *reply,
+                         uint16_t *reply_length)
+{
+	*reply_length = 0;
+	try {
+		switch (opcode) {
+			case crypto_service + 0:
+				return crypto_hash(engine, request, request_length, reply, reply_length);
+			case crypto_service + 1:
+				return crypto_stream(engine, request, request_length, reply, reply_length);
+			case crypto_service + 2:
+				return crypto_aead(engine, request, request_length, reply, reply_length);
+			default:
+				return unsupported;
+		}
+	} catch (const std::bad_alloc &) {
+		return no_memory;
+	}
+}
+
+} // namespace zz9000_sdk
+
+#endif // AMIBERRY_WITH_OPENSSL_CRYPTO
