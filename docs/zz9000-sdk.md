@@ -503,8 +503,10 @@ ChaCha20-Poly1305. The AEAD operation uses an appended 16-byte tag.
 A failed authentication leaves the destination unchanged, including when
 it shares the input buffer.
 
-AES-GCM, key exchange, signature verification, and modular exponentiation are
-not advertised. Guests can use their software paths for those operations.
+AES-128-GCM and AES-256-GCM use the same AEAD operation. The service
+advertises `ZZ9K_SERVICE_FLAG_CRYPTO_AES_GCM` only if the configured OpenSSL
+provider supplies both key sizes. Key exchange, signature verification, and
+modular exponentiation remain unadvertised.
 The service is not built on Android, iOS, Mac App Store, or libretro.
 
 ## Console encoder

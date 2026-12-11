@@ -40,6 +40,8 @@ constexpr uint32_t hash_poly1305 = 6;
 constexpr uint32_t hash_flag_hmac = 1u << 0;
 constexpr uint32_t stream_chacha20 = 1;
 constexpr uint32_t aead_chacha20_poly1305 = 1;
+constexpr uint32_t aead_aes128_gcm = 2;
+constexpr uint32_t aead_aes256_gcm = 3;
 constexpr uint32_t aead_flag_decrypt = 1u << 0;
 constexpr uint32_t aead_alg_shift = 8;
 constexpr uint32_t aead_alg_mask = 0xffu << aead_alg_shift;
@@ -51,6 +53,11 @@ constexpr uint32_t tag_length = 16;
 constexpr uint32_t chacha20_key_length = 32;
 constexpr uint32_t chacha20_nonce_length = 12;
 constexpr uint32_t chacha20_block_size = 64;
+constexpr uint32_t aes128_key_length = 16;
+constexpr uint32_t aes256_key_length = 32;
+constexpr char chacha20_poly1305_name[] = "ChaCha20-Poly1305";
+constexpr char aes128_gcm_name[] = "AES-128-GCM";
+constexpr char aes256_gcm_name[] = "AES-256-GCM";
 
 enum class Compute { ok, unsupported, failed };
 
@@ -66,6 +73,18 @@ using Mac = std::unique_ptr<EVP_MAC, Freer<&EVP_MAC_free>>;
 using MacCtx = std::unique_ptr<EVP_MAC_CTX, Freer<&EVP_MAC_CTX_free>>;
 using Cipher = std::unique_ptr<EVP_CIPHER, Freer<&EVP_CIPHER_free>>;
 using CipherCtx = std::unique_ptr<EVP_CIPHER_CTX, Freer<&EVP_CIPHER_CTX_free>>;
+
+// RC1 has one AES-GCM flag for both key sizes. Leave the base service
+// available even if the configured OpenSSL provider offers neither.
+bool aes_gcm_supported()
+{
+	static const bool supported = [] {
+		Cipher aes128(EVP_CIPHER_fetch(nullptr, aes128_gcm_name, nullptr));
+		Cipher aes256(EVP_CIPHER_fetch(nullptr, aes256_gcm_name, nullptr));
+		return aes128 && aes256;
+	}();
+	return supported;
+}
 
 // Key material, wiped when it goes out of scope.
 template <uint32_t Size>
@@ -235,21 +254,16 @@ Compute chacha20_xor(const uint8_t key[chacha20_key_length],
 	return Compute::ok;
 }
 
-// ChaCha20-Poly1305 (RFC 8439 section 2.8) over `length` bytes with the tag
-// appended to the ciphertext. The AAD is consumed before any output exists.
-Compute aead_seal(const uint8_t key[chacha20_key_length],
-                  const uint8_t nonce[chacha20_nonce_length],
+// Seal with an appended tag. Consume the AAD before writing any output.
+Compute aead_seal(const EVP_CIPHER *cipher, const uint8_t *key, const uint8_t *nonce,
                   const uint8_t *aad, uint32_t aad_length, const uint8_t *in,
                   uint8_t *out, uint32_t length)
 {
-	Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
 	CipherCtx ctx(EVP_CIPHER_CTX_new());
 	uint8_t tail[tag_length] = {};
 	uint8_t tag[tag_length];
 	int out_length = 0;
-	if (!aead)
-		return Compute::unsupported;
-	if (!ctx || EVP_EncryptInit_ex(ctx.get(), aead.get(), nullptr, key, nonce) != 1)
+	if (!ctx || EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, key, nonce) != 1)
 		return Compute::failed;
 	if (aad_length &&
 	    EVP_EncryptUpdate(ctx.get(), nullptr, &out_length, aad, static_cast<int>(aad_length)) != 1)
@@ -268,19 +282,15 @@ Compute aead_seal(const uint8_t key[chacha20_key_length],
 // writes plaintext before EVP_DecryptFinal_ex() checks the tag, so the
 // plaintext is decrypted aside and reaches `out` only once the tag has been
 // verified; a bad tag leaves `out` exactly as it was.
-Compute aead_open(const uint8_t key[chacha20_key_length],
-                  const uint8_t nonce[chacha20_nonce_length],
+Compute aead_open(const EVP_CIPHER *cipher, const uint8_t *key, const uint8_t *nonce,
                   const uint8_t *aad, uint32_t aad_length, const uint8_t *in,
                   uint8_t *out, uint32_t length)
 {
 	Wiped plain(length);
-	Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
 	CipherCtx ctx(EVP_CIPHER_CTX_new());
 	uint8_t tail[tag_length] = {};
 	int out_length = 0;
-	if (!aead)
-		return Compute::unsupported;
-	if (!ctx || EVP_DecryptInit_ex(ctx.get(), aead.get(), nullptr, key, nonce) != 1)
+	if (!ctx || EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, key, nonce) != 1)
 		return Compute::failed;
 	if (aad_length &&
 	    EVP_DecryptUpdate(ctx.get(), nullptr, &out_length, aad, static_cast<int>(aad_length)) != 1)
@@ -290,7 +300,7 @@ Compute aead_open(const uint8_t key[chacha20_key_length],
 		return compute;
 	if (EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_AEAD_SET_TAG, tag_length,
 	                        const_cast<uint8_t *>(in + length)) != 1 ||
-	    EVP_DecryptFinal_ex(ctx.get(), tail, &out_length) != 1)
+	    EVP_DecryptFinal_ex(ctx.get(), tail, &out_length) != 1 || out_length != 0)
 		return Compute::failed;
 	std::memcpy(out, plain.data(), length);
 	return Compute::ok;
@@ -418,8 +428,7 @@ uint16_t crypto_stream(Engine &engine, const uint8_t *request,
 	return ok;
 }
 
-// CRYPTO_AEAD (0x0802): ChaCha20-Poly1305 with the tag appended to the
-// ciphertext.
+// CRYPTO_AEAD (0x0802): the tag follows the ciphertext for each algorithm.
 uint16_t crypto_aead(Engine &engine, const uint8_t *request,
                      uint16_t request_length, uint8_t *reply,
                      uint16_t *reply_length)
@@ -429,10 +438,26 @@ uint16_t crypto_aead(Engine &engine, const uint8_t *request,
 	const uint32_t flags = be32(request + 44);
 	if (flags & ~(aead_flag_decrypt | aead_alg_mask))
 		return unsupported;
-	// The algorithm rides in bits 8-15 of the flags; none given means
-	// ChaCha20-Poly1305. AES-GCM is not served here.
-	if (((flags & aead_alg_mask) >> aead_alg_shift) > aead_chacha20_poly1305)
-		return unsupported;
+	// Zero is the RC1 legacy encoding for ChaCha20-Poly1305.
+	const uint32_t encoded_algorithm = (flags & aead_alg_mask) >> aead_alg_shift;
+	const uint32_t algorithm = encoded_algorithm ? encoded_algorithm : aead_chacha20_poly1305;
+	const char *cipher_name;
+	uint32_t key_length;
+	switch (algorithm) {
+		case aead_chacha20_poly1305:
+			cipher_name = chacha20_poly1305_name;
+			key_length = chacha20_key_length;
+			break;
+		case aead_aes128_gcm:
+		case aead_aes256_gcm:
+			if (!aes_gcm_supported())
+				return unsupported;
+			cipher_name = algorithm == aead_aes128_gcm ? aes128_gcm_name : aes256_gcm_name;
+			key_length = algorithm == aead_aes128_gcm ? aes128_key_length : aes256_key_length;
+			break;
+		default:
+			return unsupported;
+	}
 	const bool decrypt = (flags & aead_flag_decrypt) != 0;
 
 	const Span src = buffer_span(engine, be32(request + 0));
@@ -449,7 +474,7 @@ uint16_t crypto_aead(Engine &engine, const uint8_t *request,
 		return bad_request;
 	const uint32_t src_total = decrypt ? src_length + tag_length : src_length;
 	if (!range_valid(src, src_offset, src_total) ||
-	    !range_valid(key, key_offset, chacha20_key_length) ||
+	    !range_valid(key, key_offset, key_length) ||
 	    !range_valid(nonce, 0, chacha20_nonce_length) ||
 	    !range_valid(dst, dst_offset, decrypt ? src_length : src_length + tag_length) ||
 	    (aad_length && !range_valid(aad, aad_offset, aad_length)))
@@ -457,29 +482,32 @@ uint16_t crypto_aead(Engine &engine, const uint8_t *request,
 
 	// Key and nonce are taken before anything is written: either may sit in
 	// the output range.
-	Secret<chacha20_key_length> chacha_key;
-	Secret<chacha20_nonce_length> chacha_nonce;
-	std::memcpy(chacha_key.bytes, key.data + key_offset, sizeof(chacha_key.bytes));
-	std::memcpy(chacha_nonce.bytes, nonce.data, sizeof(chacha_nonce.bytes));
+	Cipher aead(EVP_CIPHER_fetch(nullptr, cipher_name, nullptr));
+	if (!aead)
+		return unsupported;
+	Secret<std::max(chacha20_key_length, aes256_key_length)> aead_key;
+	Secret<chacha20_nonce_length> aead_nonce;
+	std::memcpy(aead_key.bytes, key.data + key_offset, key_length);
+	std::memcpy(aead_nonce.bytes, nonce.data, sizeof(aead_nonce.bytes));
 	const uint8_t *aad_bytes = aad_length ? aad.data + aad_offset : nullptr;
 	const uint8_t *in = src.data + src_offset;
 	uint8_t *out = dst.data + dst_offset;
 	if (decrypt) {
 		// Nothing reaches the destination until the tag is verified.
-		const Compute compute = aead_open(chacha_key.bytes, chacha_nonce.bytes,
+		const Compute compute = aead_open(aead.get(), aead_key.bytes, aead_nonce.bytes,
 		                                  aad_bytes, aad_length, in, out, src_length);
 		if (compute != Compute::ok)
 			return status_of(compute);
-		result(reply, reply_length, src_length, aead_chacha20_poly1305, flags);
+		result(reply, reply_length, src_length, algorithm, flags);
 		return ok;
 	}
 	std::unique_ptr<Wiped> copy;
-	const Compute compute = aead_seal(chacha_key.bytes, chacha_nonce.bytes, aad_bytes,
-	                                  aad_length, input_for(in, out, src_length, copy),
+	const Compute compute = aead_seal(aead.get(), aead_key.bytes, aead_nonce.bytes,
+	                                  aad_bytes, aad_length, input_for(in, out, src_length, copy),
 	                                  out, src_length);
 	if (compute != Compute::ok)
 		return status_of(compute);
-	result(reply, reply_length, src_length + tag_length, aead_chacha20_poly1305, flags);
+	result(reply, reply_length, src_length + tag_length, algorithm, flags);
 	return ok;
 }
 
@@ -496,10 +524,15 @@ bool crypto_supported()
 		Mac hmac(EVP_MAC_fetch(nullptr, "HMAC", nullptr));
 		Mac poly1305(EVP_MAC_fetch(nullptr, "Poly1305", nullptr));
 		Cipher chacha20(EVP_CIPHER_fetch(nullptr, "ChaCha20", nullptr));
-		Cipher aead(EVP_CIPHER_fetch(nullptr, "ChaCha20-Poly1305", nullptr));
+		Cipher aead(EVP_CIPHER_fetch(nullptr, chacha20_poly1305_name, nullptr));
 		return sha1 && sha256 && hmac && poly1305 && chacha20 && aead;
 	}();
 	return supported;
+}
+
+uint32_t crypto_service_flags()
+{
+	return 1u | (aes_gcm_supported() ? crypto_aes_gcm_flag : 0u);
 }
 
 uint16_t dispatch_crypto(Engine &engine, uint16_t opcode, const uint8_t *request,

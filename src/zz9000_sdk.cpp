@@ -2543,15 +2543,14 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 			return bad_request;
 		const uint32_t service = be32(request);
 #ifdef AMIBERRY_WITH_OPENSSL_CRYPTO
-		// The crypto descriptor is fixed, and all or nothing: NOT_FOUND as
-		// long as the configured OpenSSL providers do not serve all of it.
+		// The crypto service requires every baseline primitive.
 		if (service == crypto_service) {
 			if (!crypto_supported())
 				return not_found;
 			put32(reply + 0, crypto_service);
 			put32(reply + 4, crypto_service_version);
 			put32(reply + 8, crypto_capability);
-			put32(reply + 12, crypto_service_flags);
+			put32(reply + 12, crypto_service_flags());
 			put32(reply + 16, crypto_service);
 			put32(reply + 20, crypto_ops);
 			put32(reply + 24, 48);
