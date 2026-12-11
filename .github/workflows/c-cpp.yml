@@ -1893,7 +1893,7 @@ jobs:
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
           # cache (avoids ABI mismatches between deps built with one
           # toolchain and binaries linked with another).
-          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake') }}
+          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}
           restore-keys: |
             ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 

@@ -14,6 +14,11 @@
 set(CMAKE_SYSTEM_NAME Windows)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 
+# The vcpkg OpenSSL LTS port needs the ARM64 MinGW target definition.
+if(VCPKG_MANIFEST_INSTALL)
+    list(APPEND VCPKG_OVERLAY_TRIPLETS "${CMAKE_CURRENT_LIST_DIR}/vcpkg/triplets")
+endif()
+
 if(DEFINED ENV{LLVM_MINGW_ROOT})
     set(_LLVM_MINGW_BIN "$ENV{LLVM_MINGW_ROOT}/bin")
     list(PREPEND CMAKE_PROGRAM_PATH "${_LLVM_MINGW_BIN}")
