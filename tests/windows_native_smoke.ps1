@@ -459,6 +459,7 @@ try {
     Invoke-Control 'NewMachineButton'
     Invoke-Control 'Preset_a500'
     Invoke-Control 'CloseButton'
+    Wait-For { -not (Find-Control 'CloseButton') } 'preset dialog closed' | Out-Null
     Invoke-Control 'NewMachineBackButton'
     Wait-For { Find-Control 'NewMachineButton' } 'model chooser cancellation returns to Library' | Out-Null
     Invoke-Control 'NewMachineButton'
@@ -565,6 +566,7 @@ try {
             $path.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'a"b'
     } 'mount validation retains editable input' | Out-Null
     Invoke-Control 'CloseButton'
+    Wait-For { -not (Find-Control 'CloseButton') } 'mount dialog closed' | Out-Null
     Select-Control 'Page_overview'
     $savedMachine = Join-Path $configurationDirectory 'UX smoke.uae'
     Save-TestMachine $savedMachine
@@ -617,6 +619,7 @@ try {
             $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'bad/name'
     } 'rename validation retains editable input' | Out-Null
     Invoke-Control 'CloseButton'
+    Wait-For { -not (Find-Control 'CloseButton') } 'rename dialog closed' | Out-Null
     if ([IO.File]::ReadAllText($savedMachine) -ne $beforeRename) { throw 'Rejected rename changed the saved machine.' }
     Invoke-Control 'MachinePlay_UX smoke'
     Wait-MainWindowHidden
@@ -645,6 +648,7 @@ try {
     Invoke-Control 'PART_BackButton'
     Wait-For { Find-Control 'SecondaryButton' } 'Save machine changes prompt on leaving the reopened editor' | Out-Null
     Invoke-Control 'CloseButton'
+    Wait-For { -not (Find-Control 'CloseButton') } 'save changes dialog closed' | Out-Null
     Wait-EditorStatus 'Unsaved changes' 'cancelled leave keeps the unsaved state' | Out-Null
     Invoke-Control 'MachineSaveButton'
     Wait-For { [IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume } 'edit persisted to the saved machine file' | Out-Null
