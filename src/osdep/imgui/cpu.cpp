@@ -285,7 +285,7 @@ void render_panel_cpu() {
         AmigaBevel(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::IsItemActive());
         ShowHelpMarker(o.fpu_core.descriptor.help);
         if (has_value(o.fpu_core, "exact") && changed_prefs.cachesize > 0) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.55f, 0.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, GetWarningTextColor());
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + left_group_min_width);
             ImGui::TextWrapped("Exact FPU with JIT: 80-bit results like a real FPU, but FPU-heavy "
                 "programs (for example 3D rendering) run several times slower than with the Host FPU.");
@@ -548,7 +548,7 @@ void render_panel_cpu() {
         }
         ShowHelpMarker("Indirect memory access. Slower but more compatible.");
         if (emulating && jit_direct_wanted(&changed_prefs) && !canbang) {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.85f, 0.55f, 0.0f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Text, GetWarningTextColor());
             ImGui::TextWrapped(jit_direct_pending(&changed_prefs)
                 ? "Direct memory access takes effect after a reset. Indirect is used until then."
                 : "Direct memory access is not possible with this memory configuration. Indirect is used.");
