@@ -60,6 +60,7 @@
 #include "newcpu.h"
 #include "comptbl_arm.h"
 #include "compemu_arm.h"
+#include "jit/jit_checksum.h"
 #include "jit/jit_trap_policy.h"
 #include <SDL3/SDL.h>
 
@@ -2943,34 +2944,17 @@ void alloc_cache(void)
 
 static void calc_checksum(blockinfo* bi, uae_u32* c1, uae_u32* c2)
 {
-    uae_u32 k1 = 0;
-    uae_u32 k2 = 0;
+    jit_checksum checksum;
 
-    checksum_info* csi = bi->csi;
+    const checksum_info* csi = bi->csi;
     Dif(!csi) abort();
     while (csi) {
-        uae_s32 len = csi->length;
-        uintptr tmp = (uintptr)csi->start_p;
-        uae_u32* pos;
-
-        len += (tmp & 3);
-        tmp &= ~((uintptr)3);
-        pos = (uae_u32*)tmp;
-
-        if (len >= 0 && len <= MAX_CHECKSUM_LEN) {
-            while (len > 0) {
-                k1 += *pos;
-                k2 ^= *pos;
-                pos++;
-                len -= 4;
-            }
-        }
-
+        checksum.add_range(csi->start_p, csi->length, MAX_CHECKSUM_LEN);
         csi = csi->next;
     }
 
-    *c1 = k1;
-    *c2 = k2;
+    *c1 = checksum.low();
+    *c2 = checksum.high();
 }
 
 int check_for_cache_miss(void)
