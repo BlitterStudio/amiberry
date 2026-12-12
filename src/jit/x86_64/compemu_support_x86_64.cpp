@@ -58,6 +58,8 @@
 
 #ifdef JIT
 
+#include "jit/jit_checksum.h"
+
 #ifdef UAE
 #define bug write_log
 #include "options.h"
@@ -4496,41 +4498,21 @@ void alloc_cache(void)
 
 static void calc_checksum(blockinfo* bi, uae_u32* c1, uae_u32* c2)
 {
-	uae_u32 k1 = 0;
-	uae_u32 k2 = 0;
+	jit_checksum checksum;
 
 #if USE_CHECKSUM_INFO
-	checksum_info *csi = bi->csi;
+	const checksum_info* csi = bi->csi;
 	Dif(!csi) abort();
 	while (csi) {
-		uae_s32 len = csi->length;
-		uintptr tmp = (uintptr)csi->start_p;
-#else
-		uae_s32 len = bi->len;
-		uintptr tmp = (uintptr)bi->min_pcp;
-#endif
-		uae_u32* pos;
-
-		len += (tmp & 3);
-		tmp &= ~((uintptr)3);
-		pos = (uae_u32 *)tmp;
-
-		if (len >= 0 && len <= MAX_CHECKSUM_LEN) {
-			while (len > 0) {
-				k1 += *pos;
-				k2 ^= *pos;
-				pos++;
-				len -= 4;
-			}
-		}
-
-#if USE_CHECKSUM_INFO
+		checksum.add_range(csi->start_p, csi->length, MAX_CHECKSUM_LEN);
 		csi = csi->next;
 	}
+#else
+	checksum.add_range(bi->min_pcp, bi->len, MAX_CHECKSUM_LEN);
 #endif
 
-	*c1 = k1;
-	*c2 = k2;
+	*c1 = checksum.low();
+	*c2 = checksum.high();
 }
 
 #if 0
