@@ -197,6 +197,15 @@ int inet_aton(const char *cp, struct in_addr *ia);
 #include <sys/socket.h>
 #endif
 
+// Keep a closed TCP peer from sending SIGPIPE to the emulator.
+static inline int slirp_send(SLIRP_SOCKET fd, const void *buf, int len, int flags)
+{
+#ifdef MSG_NOSIGNAL
+	flags |= MSG_NOSIGNAL;
+#endif
+	return (int)send(fd, (const char *)buf, len, flags);
+}
+
 #if defined(HAVE_SYS_IOCTL_H) && !defined(_WIN32)
 # include <sys/ioctl.h>
 #endif

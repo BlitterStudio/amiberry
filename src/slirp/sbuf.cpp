@@ -103,7 +103,7 @@ void sbappend(struct socket *so, struct mbuf *m)
 	 * ottherwise it'll arrive out of order, and hence corrupt
 	 */
 	if (!so->so_rcv.sb_cc)
-	   ret = send(so->s, m->m_data, (int)m->m_len, 0);
+	   ret = slirp_send(so->s, m->m_data, (int)m->m_len, 0);
 	
 	if (ret <= 0) {
 		/* 
