@@ -1176,6 +1176,126 @@ jobs:
         name: ${{ matrix.artifact_name }}
         path: amiberry-*.zip
 
+  build-almalinux:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86_64_v2
+            runner: ubuntu-24.04
+            platform: linux/amd64/v2
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-x86_64_v2
+            release_suffix: almalinux-x86_64_v2
+            codename: el10
+            rpm_arch: x86_64_v2
+            qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
+          - name: x86_64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-x86_64
+            release_suffix: almalinux-x86_64
+            codename: el10
+            rpm_arch: x86_64
+            qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
+          - name: aarch64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-aarch64
+            release_suffix: almalinux-aarch64
+            codename: el10
+            rpm_arch: aarch64
+            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: recursive
+
+    - name: Download QEMU-UAE plugin
+      run: .github/scripts/download-qemu-uae-plugin.sh ${{ matrix.qemu_uae_asset }}
+
+    - name: Run the build process with Docker
+      run: |
+        QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
+        docker run --rm --platform ${{ matrix.platform }} -w /build -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
+          bash -euo pipefail -c '
+            QEMU_PLUGIN="$1"
+            test -f "$QEMU_PLUGIN"
+            dnf install -y dnf-plugins-core epel-release
+            dnf config-manager --set-enabled crb
+            dnf install -y \
+              cmake gcc gcc-c++ make ninja-build pkgconfig rpm-build binutils curl tar gzip \
+              SDL3-devel dbus-devel ffmpeg-free-devel \
+              flac-devel json-devel libcurl-devel libmpeg2-devel libpcap-devel \
+              libpng-devel libwebp-devel libzstd-devel \
+              mesa-libGL-devel mpg123-devel portmidi-devel wayland-devel zlib-devel
+            mkdir -p /tmp/sdl3_image /tmp/libserialport
+            curl -fsSL https://github.com/libsdl-org/SDL_image/releases/download/release-3.2.0/SDL3_image-3.2.0.tar.gz -o /tmp/sdl3_image/SDL3_image-3.2.0.tar.gz
+            echo "1690baea71b2b4ded9895126cddbc03a1000b027d099a4fb4669c4d23d73b19f  /tmp/sdl3_image/SDL3_image-3.2.0.tar.gz" | sha256sum -c -
+            tar xzf /tmp/sdl3_image/SDL3_image-3.2.0.tar.gz -C /tmp/sdl3_image
+            cmake -S /tmp/sdl3_image/SDL3_image-3.2.0 -B /tmp/sdl3_image/build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_INSTALL_PREFIX=/opt/amiberry-deps \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+              -DSDLIMAGE_VENDORED=OFF \
+              -DSDLIMAGE_DEPS_SHARED=OFF \
+              -DSDLIMAGE_TESTS=OFF \
+              -DSDLIMAGE_SAMPLES=OFF \
+              -DSDLIMAGE_AVIF=OFF \
+              -DSDLIMAGE_JXL=OFF \
+              -DSDLIMAGE_TIF=OFF
+            cmake --build /tmp/sdl3_image/build -j$(nproc)
+            cmake --install /tmp/sdl3_image/build
+            curl -fsSL https://sigrok.org/download/source/libserialport/libserialport-0.1.2.tar.gz -o /tmp/libserialport/libserialport-0.1.2.tar.gz
+            echo "5deb92b5ca72c0347b07b786848350deca2dcfd975ce613b8e0e1d947a4b4ca9  /tmp/libserialport/libserialport-0.1.2.tar.gz" | sha256sum -c -
+            tar xzf /tmp/libserialport/libserialport-0.1.2.tar.gz -C /tmp/libserialport
+            (
+              cd /tmp/libserialport/libserialport-0.1.2
+              ./configure --prefix=/opt/amiberry-deps --enable-static --disable-shared CFLAGS="-O2 -fPIC"
+              make -j$(nproc)
+              make install
+            )
+            for needed in libglib-2.0.so.0 libz.so.1; do
+              readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
+            done
+            PKG_CONFIG_PATH=/opt/amiberry-deps/lib/pkgconfig \
+              cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH=/opt/amiberry-deps \
+                -DDISTRO_CODENAME=${{ matrix.codename }} -DUSE_LIBENET=OFF -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN"
+            cmake --build build -j$(nproc)
+            cpack -G RPM -D CPACK_RPM_PACKAGE_ARCHITECTURE=${{ matrix.rpm_arch }} --config build/CPackConfig.cmake
+            rpm -qlp /build/amiberry-*.rpm | grep -E "/amiberry/qemu-uae\\.so$"
+            rpm -qpR /build/amiberry-*.rpm | grep -E "^glib2($|[ <>=])"
+            rpm -qpR /build/amiberry-*.rpm | grep -E "^SDL3($|[ <>=])"
+            ! rpm -qpR /build/amiberry-*.rpm | grep -E "^(SDL3_image|libserialport|enet)($|[ <>=])"
+          ' bash "$QEMU_PLUGIN"
+
+    - name: Upload artifact
+      if: always() && github.ref_type != 'tag'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.artifact_name }}
+        path: amiberry-*.rpm
+        retention-days: 7
+
+    - name: ZIP package for release
+      if: github.ref_type == 'tag'
+      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip amiberry-*.rpm
+
+    - name: Upload artifact for release
+      if: always() && github.ref_type == 'tag'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ matrix.artifact_name }}
+        path: amiberry-*.zip
+
   build-debian-amd64:
     name: build-debian-${{ matrix.name }}-amd64
     runs-on: ubuntu-24.04
