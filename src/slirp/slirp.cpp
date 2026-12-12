@@ -539,7 +539,7 @@ void slirp_select_poll(fd_set *readfds, fd_set *writefds, fd_set *xfds)
 
 				/* tcp_input will take care of it */
 			} else {
-				ret = send(so->s, &ret, 0,0);
+				ret = slirp_send(so->s, &ret, 0, 0);
 				if (ret < 0) {
 					/* XXX */
 					int error = WSAGetLastError();

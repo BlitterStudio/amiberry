@@ -281,8 +281,34 @@ static void test_urgent_fin()
 	close_control(control);
 }
 
+static volatile sig_atomic_t saw_sigpipe;
+
+static void record_sigpipe(int)
+{
+	saw_sigpipe = 1;
+}
+
+static void test_closed_peer_send()
+{
+	int pair[2];
+	require(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "open a local stream pair");
+	require(close(pair[1]) == 0, "close the peer");
+
+	struct sigaction handler{}, original{};
+	handler.sa_handler = record_sigpipe;
+	require(sigemptyset(&handler.sa_mask) == 0 &&
+		sigaction(SIGPIPE, &handler, &original) == 0, "install SIGPIPE observer");
+	const int sent = slirp_send(pair[0], "x", 1, 0);
+	const int error = errno;
+	require(sigaction(SIGPIPE, &original, nullptr) == 0, "restore SIGPIPE handler");
+	require(close(pair[0]) == 0, "close the sender");
+	require(sent == -1 && error == EPIPE && !saw_sigpipe,
+		"a closed stream must return EPIPE without raising SIGPIPE");
+}
+
 int main()
 {
+	test_closed_peer_send();
 	require(slirp_init() == 0, "initialize Slirp");
 	test_passthrough(21);
 	slirp_ftp_active = true;

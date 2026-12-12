@@ -338,7 +338,7 @@ int sosendoob(struct socket *so)
 	
 	if (sb->sb_rptr < sb->sb_wptr) {
 		/* We can send it directly */
-		n = send(so->s, sb->sb_rptr, urgc, (MSG_OOB)); /* |MSG_DONTWAIT)); */
+		n = slirp_send(so->s, sb->sb_rptr, urgc, MSG_OOB);
 	} else {
 		/* 
 		 * Since there's no sendv or sendtov like writev,
@@ -355,7 +355,7 @@ int sosendoob(struct socket *so)
 			memcpy((buff + len), sb->sb_data, n);
 			len += n;
 		}
-		n = send(so->s, buff, len, (MSG_OOB)); /* |MSG_DONTWAIT)); */
+		n = slirp_send(so->s, buff, len, MSG_OOB);
 #ifdef DEBUG
 		if (n != len)
 		   DEBUG_ERROR(("Didn't send all data urgently XXXXX\n"));
@@ -398,11 +398,18 @@ static int sowrite_buffer(struct socket *so)
 	}
 
 #ifdef HAVE_READV
-	return writev(so->s, iov, n);
+	struct msghdr msg = {};
+	msg.msg_iov = iov;
+	msg.msg_iovlen = n;
+#ifdef MSG_NOSIGNAL
+	return sendmsg(so->s, &msg, MSG_NOSIGNAL);
 #else
-	int nn = send(so->s, iov[0].iov_base, (int)iov[0].iov_len, 0);
+	return sendmsg(so->s, &msg, 0);
+#endif
+#else
+	int nn = slirp_send(so->s, iov[0].iov_base, (int)iov[0].iov_len, 0);
 	if (n == 2 && nn == iov[0].iov_len) {
-		int ret = send(so->s, iov[1].iov_base, (int)iov[1].iov_len, 0);
+		int ret = slirp_send(so->s, iov[1].iov_base, (int)iov[1].iov_len, 0);
 		if (ret > 0)
 			nn += ret;
 	}
@@ -498,7 +505,7 @@ static int sowrite_ftp(struct socket *so)
 		}
 	}
 	if (ftp->original_len) {
-		const int n = send(so->s, ftp->line + ftp->offset, ftp->line_len - ftp->offset, 0);
+		const int n = slirp_send(so->s, ftp->line + ftp->offset, ftp->line_len - ftp->offset, 0);
 		if (n <= 0)
 			return n;
 		ftp->offset += n;
@@ -516,7 +523,7 @@ static int sowrite_ftp(struct socket *so)
 	const char *nl = (const char *)memchr(sb->sb_rptr, '\n', len);
 	if (nl)
 		len = (int)(nl + 1 - sb->sb_rptr);
-	const int n = send(so->s, sb->sb_rptr, len, 0);
+	const int n = slirp_send(so->s, sb->sb_rptr, len, 0);
 	if (n > 0)
 		ftp->passthrough = !nl || n != len;
 	return n;
