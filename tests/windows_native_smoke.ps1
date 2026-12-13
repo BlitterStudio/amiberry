@@ -15,6 +15,16 @@ public static class AmiberrySmokeDesktop {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr window);
     [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(System.IntPtr window, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(System.IntPtr window, System.IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    public static void ResizeWindow(System.IntPtr window, int width, int height) {
+        if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, 9);
+        if (!SetWindowPos(window, System.IntPtr.Zero, 0, 0, width, height, 0x0016))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
     [DllImport("user32.dll")] public static extern System.IntPtr GetWindow(System.IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [StructLayout(LayoutKind.Sequential)]
@@ -538,9 +548,8 @@ try {
     Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Hardware' -and (Find-Control 'Setting_cpu_model') } 'cleared search restores Hardware' | Out-Null
     Save-WindowImage $ScreenshotPath
 
-    $transform = $script:Window.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
     $desktopBounds = $script:Window.Current.BoundingRectangle
-    $transform.Resize(700, 880)
+    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, 700, [int][Math]::Min(880, $desktopBounds.Height))
     Wait-For {
         $bounds = $script:Window.Current.BoundingRectangle
         $cpu = (Find-Control 'Setting_cpu_model').Current.BoundingRectangle
@@ -551,7 +560,7 @@ try {
     if ($ScreenshotPath) { Save-WindowImage (Join-Path $imageDirectory "$imageStem-narrow.png") }
     # Return to the size the window had before narrowing. A fixed target is unreachable on a
     # hosted runner whose display is smaller than the app's default window.
-    $transform.Resize($desktopBounds.Width, $desktopBounds.Height)
+    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, [int]$desktopBounds.Width, [int]$desktopBounds.Height)
     Wait-For {
         $cpu = Find-Control 'Setting_cpu_model'
         $script:Window.Current.BoundingRectangle.Width -ge $desktopBounds.Width - 10 -and $cpu -and -not $cpu.Current.IsOffscreen
