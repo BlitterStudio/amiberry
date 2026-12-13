@@ -75,6 +75,27 @@ def run_cpp(code):
 
 
 class EmulatorRegressions(unittest.TestCase):
+    def test_daynaport_rejects_station_address_changes_before_data_out(self):
+        net = source("src/scsinet.cpp")
+        definitions = net[net.index("// DaynaPORT commands"):net.index("struct scsi_data_net")]
+        analyze = function(net, "bool scsi_net_analyze(")
+        run_cpp(definitions + analyze + r"""
+int main() {
+    int length, direction;
+    uae_u8 opcode[10] = {0x40};
+    assert(!scsi_net_analyze(opcode, &length, &direction));
+    assert(length == 0 && direction == 0);
+
+    uae_u8 set_mode[6] = {0x0c, 0, 0, 0, 4, 0x40};
+    assert(!scsi_net_analyze(set_mode, &length, &direction));
+    assert(length == 0 && direction == 0);
+
+    set_mode[5] = 0x80; // Ordinary broadcast mode is still accepted.
+    assert(scsi_net_analyze(set_mode, &length, &direction));
+    assert(length == 0 && direction == 0);
+}
+""")
+
     def test_a4092_starts_ncr_scripts_at_the_full_dsp_address(self):
         access = function(source("src/a4092.cpp"), "uae_u32 a4092_access(")
         run_cpp(r"""

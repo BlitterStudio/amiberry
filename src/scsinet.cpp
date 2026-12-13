@@ -31,8 +31,10 @@
 #define NETCMD_MULTICAST 0x0d
 #define NETCMD_ENABLE 0x0e
 #define NETCMD_WIFI 0x1c
-#define NETCMD_SETMAC 0x40
 #define NETCMD_SETMODE2 0x80
+
+// The MAC address is fixed when the host backend and its filters open.
+#define NET_SETMODE_MAC 0x40
 
 // Wi-Fi sub-commands (cdb[1])
 #define NETWIFI_SCAN 0x01
@@ -217,10 +219,11 @@ bool scsi_net_analyze(const uae_u8 *cmd, int *data_len, int *direction)
 	switch (cmd[0])
 	{
 	case 0x00: // TEST UNIT READY
-	case NETCMD_SETMODE:
 	case NETCMD_ENABLE:
 	case NETCMD_SETMODE2:
 		return true;
+	case NETCMD_SETMODE:
+		return cmd[5] != NET_SETMODE_MAC;
 	case 0x03: // REQUEST SENSE
 	case 0x12: // INQUIRY
 	case 0x1a: // MODE SENSE
@@ -235,10 +238,6 @@ bool scsi_net_analyze(const uae_u8 *cmd, int *data_len, int *direction)
 	case NETCMD_WRITE:
 	case NETCMD_MULTICAST:
 		*data_len = size;
-		*direction = 1;
-		return true;
-	case NETCMD_SETMAC:
-		*data_len = 6;
 		*direction = 1;
 		return true;
 	case NETCMD_WIFI:
@@ -429,9 +428,11 @@ int scsi_net_emulate(struct scsi_data_net *sn, const uae_u8 *cmd,
 	{
 	case 0x00: // TEST UNIT READY
 	case 0x1a: // MODE SENSE
-	case NETCMD_SETMODE:
 	case NETCMD_SETMODE2:
-	case NETCMD_SETMAC:
+		break;
+	case NETCMD_SETMODE:
+		if (cmd[5] == NET_SETMODE_MAC)
+			return net_illegal(s, sense_len, data_len, SCSI_INVALID_FIELD);
 		break;
 	case 0x12: // INQUIRY
 		r[0] = 0x03; // processor device
