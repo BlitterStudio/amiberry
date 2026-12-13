@@ -171,27 +171,25 @@ static bool cpuboard_non_byte_ea;
 static uae_u16 a2630_io;
 
 #ifdef WITH_PPC
-static bool ppc_irq_pending;
+static std::atomic<bool> ppc_irq_pending{false};
 
 static void set_ppc_interrupt(void)
 {
-	if (ppc_irq_pending)
+	if (ppc_irq_pending.exchange(true) && !uae_self_is_ppc())
 		return;
 #if PPC_IRQ_DEBUG
 	write_log(_T("set_ppc_interrupt\n"));
 #endif
-	uae_ppc_interrupt(true);
-	ppc_irq_pending = true;
+	uae_ppc_interrupt(ppc_irq_pending);
 }
 static void clear_ppc_interrupt(void)
 {
-	if (!ppc_irq_pending)
+	if (!ppc_irq_pending.exchange(false) && !uae_self_is_ppc())
 		return;
 #if PPC_IRQ_DEBUG
 	write_log(_T("clear_ppc_interrupt\n"));
 #endif
-	uae_ppc_interrupt(false);
-	ppc_irq_pending = false;
+	uae_ppc_interrupt(ppc_irq_pending);
 }
 
 static void check_ppc_int_lvl(void)

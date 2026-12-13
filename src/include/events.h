@@ -38,6 +38,7 @@ extern void events_schedule(void);
 extern void do_cycles_slow(int cycles_to_add);
 extern void do_cycles_normal(int cycles_to_add);
 extern void events_reset_syncline(void);
+extern void events_wait_extra_cpu_time(void);
 extern void clear_events(void);
 
 extern bool is_cycle_ce(uaecptr);

@@ -964,14 +964,15 @@ bool uae_ppc_cpu_unlock(void)
 }
 
 
-void uae_ppc_interrupt(bool active)
+void uae_ppc_interrupt(const std::atomic<bool>& active)
 {
 	if (!using_qemu() || !impl.external_interrupt) {
 		return;
 	}
 
 	PPCLockStatus status = get_ppc_lock(PPC_RELEASE_SPINLOCK);
-	impl.external_interrupt(active);
+	// The PPC may have changed the line while we were acquiring its lock.
+	impl.external_interrupt(active.load());
 	release_ppc_lock(status);
 }
 

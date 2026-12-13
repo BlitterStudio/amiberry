@@ -2088,7 +2088,7 @@ void audio_reset (void)
 		for (i = 0; i < AUDIO_CHANNELS_PAULA; i++) {
 			cdp = &audio_channel[i];
 			memset (cdp, 0, sizeof *audio_channel);
-			cdp->per = static_cast<int>(PERIOD_MAX) - 1;
+			cdp->per = PERIOD_MAX;
 			cdp->data.mixvol = 0;
 			cdp->evtime = MAX_EV;
 		}
@@ -2746,7 +2746,7 @@ void AUDxPER (int nr, uae_u16 v)
 		per = PERIOD_MIN_NONCE * CYCLE_UNIT;
 	}
 
-	if (cdp->per == PERIOD_MAX - 1 && per != PERIOD_MAX - 1) {
+	if (cdp->per >= PERIOD_MAX && per < PERIOD_MAX) {
 		cdp->evtime = CYCLE_UNIT;
 		if (isaudio ()) {
 			schedule_audio ();
@@ -2888,7 +2888,7 @@ uae_u8 *restore_audio (int nr, uae_u8 *src)
 	acd->len = restore_u16 ();
 	acd->wlen = restore_u16 ();
 	uae_u16 p = restore_u16 ();
-	acd->per = p ? p * CYCLE_UNIT : static_cast<int>(PERIOD_MAX);
+	acd->per = p ? p * CYCLE_UNIT : PERIOD_MAX;
 	acd->dat = acd->dat2 = restore_u16 ();
 	acd->lc = restore_u32 ();
 	acd->pt = restore_u32 ();
@@ -2920,7 +2920,7 @@ uae_u8 *save_audio (int nr, size_t *len, uae_u8 *dstptr)
 	save_u8 ((acd->dr ? 1 : 0) | (acd->dsr ? 2 : 0) | 0x80);
 	save_u16 (acd->len);
 	save_u16 (acd->wlen);
-	save_u16 (acd->per == PERIOD_MAX ? 0 : acd->per / CYCLE_UNIT);
+	save_u16 (acd->per >= PERIOD_MAX ? 0 : acd->per / CYCLE_UNIT);
 	save_u16 (acd->dat);
 	save_u32 (acd->lc);
 	save_u32 (acd->pt);
