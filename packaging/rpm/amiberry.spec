@@ -83,6 +83,8 @@ cmake --install "_static_deps/build-sdl3-image"
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DUSE_LIBSERIALPORT=ON \
+    -DUSE_FFMPEG=ON \
 %if %{with static_sdl_image}
     -DCMAKE_PREFIX_PATH="$_deps_prefix" \
 %endif
