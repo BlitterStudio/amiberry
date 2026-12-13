@@ -2,6 +2,23 @@ name: C/C++ CI
 
 on:
   workflow_dispatch:
+    inputs:
+      job:
+        description: 'Job to run'
+        type: choice
+        default: all
+        options:
+          - all
+          - build-fedora
+          - build-ubuntu
+          - build-debian-amd64
+          - build-debian-arm64
+          - build-appimage
+          - build-macOS
+          - build-windows
+          - build-windows-arm64
+          - build-libretro
+          - test-host-architecture
   push:
     branches: [master]
     tags:
@@ -36,6 +53,7 @@ env:
 
 jobs:
   build-macOS:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-macOS'
     name: build-macOS-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.arch == 'intel' && 120 || 45 }}
@@ -661,6 +679,7 @@ jobs:
           retention-days: 7
 
   build-ubuntu:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-ubuntu'
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     # The 24.04-amd64 job also runs the test suite, except the slow settings
@@ -859,6 +878,7 @@ jobs:
           path: amiberry-*.zip
 
   test-host-architecture:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'test-host-architecture'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -878,7 +898,7 @@ jobs:
     needs: [build-ubuntu]
     # Another Ubuntu leg's failure does not stop it; a failed 24.04 leg
     # leaves no package, and the download fails.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build-ubuntu.result != 'skipped' }}
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     timeout-minutes: 45
@@ -914,6 +934,7 @@ jobs:
         run: sh tests/test_settings_schema.sh
 
   build-appimage:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-appimage'
     runs-on: ${{ matrix.runner }}
     container: ubuntu:22.04
     timeout-minutes: 60
@@ -1108,6 +1129,7 @@ jobs:
           bash packaging/appimage/smoke-appimage.sh --image "${images[0]}" --mode extract
 
   build-fedora:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-fedora'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -1177,6 +1199,7 @@ jobs:
         path: amiberry-*.zip
 
   build-debian-amd64:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian-amd64'
     name: build-debian-${{ matrix.name }}-amd64
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1251,6 +1274,7 @@ jobs:
           path: "amiberry-*.zip"
 
   build-debian-arm64:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian-arm64'
     name: build-debian-${{ matrix.name }}-arm64
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -1331,6 +1355,7 @@ jobs:
   # use a single compiler stack. Replaced the previous MSYS2/MinGW-w64 GCC
   # build once the llvm-mingw shakeout was stable.
   build-windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows'
     runs-on: windows-2025
     # Cold-cache runs (vcpkg + llvm-mingw downloads) finish in ~24 min,
     # warm-cache runs in ~10-15 min — see build-windows-arm64 for comparison.
@@ -1701,6 +1726,7 @@ jobs:
   # is mandatory and a failure blocks the workflow (and downstream
   # create-release).
   build-windows-arm64:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows-arm64'
     runs-on: windows-11-arm
     # Cold-cache runs finish in ~24 min, warm-cache runs in ~8 min. The
     # extra time vs. x64 mostly comes from the InnoSetup-via-Chocolatey
@@ -2059,6 +2085,7 @@ jobs:
           retention-days: 7
 
   build-libretro:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-libretro'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
