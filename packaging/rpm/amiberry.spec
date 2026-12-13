@@ -98,20 +98,6 @@ cmake --install "_static_deps/build-sdl3-image"
 %install
 %cmake_install
 
-%post
-%{_bindir}/update-desktop-database 2>/dev/null || :
-%{_bindir}/update-mime-database %{_datadir}/mime 2>/dev/null || :
-touch --no-create %{_datadir}/icons/hicolor 2>/dev/null || :
-%{_bindir}/gtk-update-icon-cache %{_datadir}/icons/hicolor 2>/dev/null || :
-
-%postun
-%{_bindir}/update-desktop-database 2>/dev/null || :
-%{_bindir}/update-mime-database %{_datadir}/mime 2>/dev/null || :
-if [ $1 -eq 0 ] ; then
-    touch --no-create %{_datadir}/icons/hicolor 2>/dev/null || :
-    %{_bindir}/gtk-update-icon-cache %{_datadir}/icons/hicolor 2>/dev/null || :
-fi
-
 %files
 %license LICENSE
 %if %{with static_sdl_image}
