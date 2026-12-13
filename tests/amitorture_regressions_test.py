@@ -375,6 +375,7 @@ int main() {
 #define RES_SUPERHIRES 2
 #define RES_MAX 2
 #define BLANK_COLOR 0
+#define NOINLINE
 bool aga_mode = true;
 struct { int collision_level = 3, gfx_lores_mode = 0; } currprefs;
 int hresolution, hresolution_inv, hresolution_add;
@@ -451,6 +452,9 @@ uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
 """ + function(text, "static bool aga_subpixel_collisions(") +
                 function(text, "static inline void denise_track_sprites_aga(") +
                 function(text, "static uae_u8 denise_render_sprites_aga(") +
+                function(text, "static inline void shift_aga_bitplanes(") +
+                function(text, "static inline void advance_aga_bitplanes(") +
+                function(text, "static NOINLINE void advance_aga_bitplane_burst(") +
                 "template<bool collision_hires>\n" + function(text, "static inline void lts_aga_subpixels(") +
                 function(text, "static void lts_aga_collision_hires(int cnt,") +
                 function(text, "static void lts_unaligned_aga(int cnt,") +
@@ -552,6 +556,78 @@ int main() {
             render(20, 21, 0);
             assert(output1[0] == (fetched ? 0x00445566u : 0x00112233u));
         }
+    }
+}
+""")
+
+    def test_aga_bitplane_burst_keeps_shift_then_partial_word_reload(self):
+        drawing = source("src/drawing.cpp")
+        common = source("src/linetoscr_common.cpp")
+        shifters = "".join(
+            function(common, f"STATIC_INLINE void shiftbpl8{parity}_{width}(") + "\n"
+            for parity in ("", "e", "o") for width in (32, 64)
+        )
+        reloads = "".join(
+            function(common, f"STATIC_INLINE void copybpl8{parity}_64(") + "\n"
+            for parity in ("", "e", "o")
+        )
+        run_cpp(r"""
+#define RES_SUPERHIRES 2
+#define NOINLINE
+#define STATIC_INLINE static inline
+uae_u64 bplxdat3_64[8], bplxdat2_64[8];
+int denise_planes, denise_res_size, bplshiftcnt[2];
+int bplcon1_shift_mask_full = 63, bplcon1_shift_full[2];
+bool denise_odd_even, denise_bplfmode64, bpldat_copy[2];
+uae_u8 loaded_pix, loaded_pixs[4];
+""" + shifters + reloads +
+            function(common, "STATIC_INLINE uae_u8 getbpl8_64(") +
+            "static uae_u8 getbpl_aga() { return getbpl8_64(); }\n" +
+            function(drawing, "static inline void shift_aga_bitplanes(") +
+            function(drawing, "static inline void advance_aga_bitplanes(") +
+            function(drawing, "static NOINLINE void advance_aga_bitplane_burst(") + r"""
+int main() {
+    constexpr int start = 60;
+    for (const int step : {1, 2, 4})
+    for (const bool split : {false, true})
+    for (const bool wide : {false, true})
+    for (const int planes : {0, 3, 8})
+    for (int phase = 0; phase < 4; ++phase)
+    for (int reload = -1; reload < 5; ++reload) {
+        const auto init = [&] {
+            denise_res_size = step;
+            denise_odd_even = split;
+            denise_bplfmode64 = wide;
+            denise_planes = planes;
+            bplshiftcnt[0] = phase;
+            bplshiftcnt[1] = split ? 3 - phase : phase;
+            bpldat_copy[0] = reload >= 0;
+            bpldat_copy[1] = reload >= 0;
+            bplcon1_shift_full[0] = (start + reload) & bplcon1_shift_mask_full;
+            bplcon1_shift_full[1] = (start + reload + 1) & bplcon1_shift_mask_full;
+            for (int i = 0; i < 8; ++i) {
+                bplxdat3_64[i] = 0x9000000090000000ULL >> i;
+                bplxdat2_64[i] = 0xc0000000c0000000ULL >> (7 - i);
+            }
+            loaded_pix = getbpl_aga();
+        };
+        init();
+        uae_u8 expected_pixels[4];
+        for (int i = 0; i < 4; ++i) {
+            advance_aga_bitplanes(start + i, step);
+            expected_pixels[i] = loaded_pix;
+        }
+        uae_u64 expected_shifters[8];
+        std::memcpy(expected_shifters, bplxdat3_64, sizeof expected_shifters);
+        const int even = bplshiftcnt[0], odd = bplshiftcnt[1];
+        const bool copy_even = bpldat_copy[0], copy_odd = bpldat_copy[1];
+        init();
+        advance_aga_bitplane_burst(start);
+        assert(std::memcmp(expected_pixels, loaded_pixs, sizeof expected_pixels) == 0);
+        assert(std::memcmp(expected_shifters, bplxdat3_64, sizeof expected_shifters) == 0);
+        assert(loaded_pix == expected_pixels[3]);
+        assert(bplshiftcnt[0] == even && bplshiftcnt[1] == odd);
+        assert(bpldat_copy[0] == copy_even && bpldat_copy[1] == copy_odd);
     }
 }
 """)

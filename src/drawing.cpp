@@ -7475,6 +7475,110 @@ STATIC_INLINE uae_u8 getbpl_aga(void)
 	return pix;
 }
 
+static inline void shift_aga_bitplanes(void)
+{
+	if (denise_bplfmode64) {
+		shiftbpl8_64();
+	} else {
+		shiftbpl8_32();
+	}
+}
+
+static inline void advance_aga_bitplanes(int cnt, int shift_size)
+{
+	if (!denise_odd_even) {
+		bplshiftcnt[0] += shift_size;
+		if (bplshiftcnt[0] >= 4) {
+			bplshiftcnt[0] = 0;
+			shift_aga_bitplanes();
+			loaded_pix = getbpl_aga();
+		}
+	} else {
+		bplshiftcnt[0] += shift_size;
+		if (bplshiftcnt[0] >= 4) {
+			bplshiftcnt[0] = 0;
+			if (denise_bplfmode64) {
+				shiftbpl8e_64();
+			} else {
+				shiftbpl8e_32();
+			}
+			loaded_pix = getbpl_aga();
+		}
+		bplshiftcnt[1] += shift_size;
+		if (bplshiftcnt[1] >= 4) {
+			bplshiftcnt[1] = 0;
+			if (denise_bplfmode64) {
+				shiftbpl8o_64();
+			} else {
+				shiftbpl8o_32();
+			}
+			loaded_pix = getbpl_aga();
+		}
+	}
+
+	const int dhv = cnt & bplcon1_shift_mask_full;
+	if (!denise_odd_even) {
+		if (bpldat_copy[0] && dhv == bplcon1_shift_full[0]) {
+			copybpl8_64();
+			bplshiftcnt[0] = 0;
+			loaded_pix = getbpl_aga();
+		}
+	} else {
+		if (bpldat_copy[0] && dhv == bplcon1_shift_full[0]) {
+			copybpl8e_64();
+			bplshiftcnt[0] = 0;
+			loaded_pix = getbpl_aga();
+		}
+		if (bpldat_copy[1] && dhv == bplcon1_shift_full[1]) {
+			copybpl8o_64();
+			bplshiftcnt[1] = 0;
+			loaded_pix = getbpl_aga();
+		}
+	}
+}
+
+static NOINLINE void advance_aga_bitplane_burst(int cnt)
+{
+	constexpr int slots = 1 << RES_SUPERHIRES;
+	if (denise_odd_even || denise_res_size != 1) {
+		for (int i = 0; i < slots; ++i) {
+			advance_aga_bitplanes(cnt + i, denise_res_size);
+			loaded_pixs[i] = loaded_pix;
+		}
+		return;
+	}
+
+	// Lo-res planes with one phase shift once per half-cycle. A latch
+	// reload, if present, cancels any shift *after* its sample. At the
+	// same sample the shift still runs first (the reload may copy fewer planes).
+	const int shift_at = slots - 1 - bplshiftcnt[0];
+	int copy_at = slots;
+	if (bpldat_copy[0]) {
+		const int delta = bplcon1_shift_full[0] - (cnt & bplcon1_shift_mask_full);
+		if (static_cast<unsigned int>(delta) < slots) {
+			copy_at = delta;
+		}
+	}
+	const uae_u8 before = loaded_pix;
+	uae_u8 shifted = before;
+	if (shift_at <= copy_at) {
+		shift_aga_bitplanes();
+		if (shift_at != copy_at) {
+			shifted = getbpl_aga();
+		}
+	}
+	if (copy_at < slots) {
+		copybpl8_64();
+		loaded_pix = getbpl_aga();
+		bplshiftcnt[0] = slots - 1 - copy_at;
+	} else {
+		loaded_pix = shifted;
+	}
+	for (int i = 0; i < slots; ++i) {
+		loaded_pixs[i] = i >= copy_at ? loaded_pix : i >= shift_at ? shifted : before;
+	}
+}
+
 // Generic and unoptimized shres based (outputs 4xshres,2xhires or 1xlores pixels) display emulation,
 // only used when subpixel support is needed
 // (lores pixel has hires or shres color change or hires pixel has shres color change)
@@ -7521,6 +7625,15 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 	const bool fast_blank = collision_hires && denise_blank_active;
 	const bool fast_bpl = collision_hires && !fast_blank && denise_hdiw && bpl1dat_trigger;
 	const bool fast_filter = collision_hires && currprefs.gfx_lores_mode;
+	uae_u8 bpl_samples[1 << RES_SUPERHIRES];
+	if constexpr (collision_hires) {
+		// Sprite matching and composition use the old pixel latch. With
+		// no register or beam events, the next latch can be prepared in bulk.
+		if (fast_bpl) {
+			std::memcpy(bpl_samples, loaded_pixs, sizeof bpl_samples);
+		}
+		advance_aga_bitplane_burst(cnt);
+	}
 	uae_u32 previous_sprite = 0;
 	uae_u8 previous_sprite_bpl = 0;
 	uae_u8 previous_sprite_colour = 0;
@@ -7569,7 +7682,7 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 			}
 			gpix = 0;
 			if (collision_hires ? fast_bpl : denise_hdiw && bpl1dat_trigger) {
-				pix = loaded_pixs[ipix];
+				pix = collision_hires ? bpl_samples[ipix] : loaded_pixs[ipix];
 				// odd to even bitplane collision
 				if constexpr (collision_hires) {
 					bplcollisions |= bplcoltable[pix];
@@ -7588,67 +7701,10 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 			last_bpl_pix = pix;
 		}
 
-		if (!denise_odd_even) {
-			// both even and odd shifting
-			bplshiftcnt[0] += denise_res_size2;
-			if (bplshiftcnt[0] >= 4) {
-				bplshiftcnt[0] = 0;
-				if (denise_bplfmode64) {
-					shiftbpl8_64();
-				} else {
-					shiftbpl8_32();
-				}
-				loaded_pix = getbpl_aga();
-			}
-		} else {
-			// even planes shifting
-			bplshiftcnt[0] += denise_res_size2;
-			if (bplshiftcnt[0] >= 4) {
-				bplshiftcnt[0] = 0;
-				if (denise_bplfmode64) {
-					shiftbpl8e_64();
-				} else {
-					shiftbpl8e_32();
-				}
-				loaded_pix = getbpl_aga();
-			}
-			// odd planes shifting
-			bplshiftcnt[1] += denise_res_size2;
-			if (bplshiftcnt[1] >= 4) {
-				bplshiftcnt[1] = 0;
-				if (denise_bplfmode64) {
-					shiftbpl8o_64();
-				} else {
-					shiftbpl8o_32();
-				}
-				loaded_pix = getbpl_aga();
-			}
+		if constexpr (!collision_hires) {
+			advance_aga_bitplanes(cnt, denise_res_size2);
+			loaded_pixs[ipix] = loaded_pix;
 		}
-
-		int dhv = cnt & bplcon1_shift_mask_full;
-		if (!denise_odd_even) {
-			// both even and odd planes copy
-			if (bpldat_copy[0] && dhv == bplcon1_shift_full[0]) {
-				copybpl8_64();
-				bplshiftcnt[0] = 0;
-				loaded_pix = getbpl_aga();
-			}
-		} else {
-			// even planes copy
-			if (bpldat_copy[0] && dhv == bplcon1_shift_full[0]) {
-				copybpl8e_64();
-				bplshiftcnt[0] = 0;
-				loaded_pix = getbpl_aga();
-			}
-			// odd planes copy
-			if (bpldat_copy[1] && dhv == bplcon1_shift_full[1]) {
-				copybpl8o_64();
-				bplshiftcnt[1] = 0;
-				loaded_pix = getbpl_aga();
-			}
-		}
-
-		loaded_pixs[ipix] = loaded_pix;
 
 		// sprite rendering
 		uae_u32 sv = 0;
