@@ -107,7 +107,7 @@ void render_panel_rtg() {
     bool color_modes_en = has_memory && is_uae_rtg;
     bool display_opts_en = has_memory || is_hw_board;
     bool sw_rtg_opts_en = has_memory && is_uae_rtg;
-    bool autoswitch_en = has_memory && (!is_hw_board || !gfxboard_get_switcher(rbc));
+    bool autoswitch_en = has_memory && is_hw_board && !gfxboard_get_switcher(rbc);
 
     ImGui::BeginDisabled(!has_memory);
 
@@ -184,14 +184,14 @@ void render_panel_rtg() {
         ImGui::Text("Color modes:");
 
         // 8-bit Mode
-        const char *rtg_8bit_modes[] = {"8-bit", "All", "CLUT (*)"};
+        const char *rtg_8bit_modes[] = {"8-bit", "CLUT (*)"};
         int idx8 = 0;
         uae_u32 mask = changed_prefs.picasso96_modeflags;
-        if (mask & RGBFF_CLUT) idx8 = 2;
+        if (mask & RGBFF_CLUT) idx8 = 1;
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::Combo("##8bit", &idx8, rtg_8bit_modes, IM_ARRAYSIZE(rtg_8bit_modes))) {
             mask &= ~RGBFF_CLUT;
-            if (idx8 == 1 || idx8 == 2) mask |= RGBFF_CLUT;
+            if (idx8 == 1) mask |= RGBFF_CLUT;
             changed_prefs.picasso96_modeflags = mask;
         }
         AmigaBevel(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), ImGui::IsItemActivated());
@@ -201,8 +201,11 @@ void render_panel_rtg() {
         const char *rtg_16bit_modes[] = {
             "15/16-bit", "All", "R5G6B5PC (*)", "R5G5B5PC", "R5G6B5", "R5G5B5", "B5G6R5PC", "B5G5R5PC"
         };
+        constexpr uae_u32 mask16 = RGBFF_R5G6B5PC | RGBFF_R5G5B5PC | RGBFF_R5G6B5 | RGBFF_R5G5B5 | RGBFF_B5G6R5PC |
+                                   RGBFF_B5G5R5PC;
         int idx16 = 0;
-        if (mask & RGBFF_R5G6B5PC) idx16 = 2;
+        if ((mask & mask16) == mask16) idx16 = 1;
+        else if (mask & RGBFF_R5G6B5PC) idx16 = 2;
         else if (mask & RGBFF_R5G5B5PC) idx16 = 3;
         else if (mask & RGBFF_R5G6B5) idx16 = 4;
         else if (mask & RGBFF_R5G5B5) idx16 = 5;
@@ -211,9 +214,8 @@ void render_panel_rtg() {
 
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::Combo("##16bit", &idx16, rtg_16bit_modes, IM_ARRAYSIZE(rtg_16bit_modes))) {
-            mask &= ~(RGBFF_R5G6B5PC | RGBFF_R5G5B5PC | RGBFF_R5G6B5 | RGBFF_R5G5B5 | RGBFF_B5G6R5PC | RGBFF_B5G5R5PC);
-            if (idx16 == 1) mask |= RGBFF_R5G6B5PC | RGBFF_R5G5B5PC | RGBFF_R5G6B5 | RGBFF_R5G5B5 | RGBFF_B5G6R5PC |
-                            RGBFF_B5G5R5PC;
+            mask &= ~mask16;
+            if (idx16 == 1) mask |= mask16;
             else if (idx16 == 2) mask |= RGBFF_R5G6B5PC;
             else if (idx16 == 3) mask |= RGBFF_R5G5B5PC;
             else if (idx16 == 4) mask |= RGBFF_R5G6B5;
@@ -227,14 +229,16 @@ void render_panel_rtg() {
 
         // 24-bit Mode
         const char *rtg_24bit_modes[] = {"24-bit", "All", "R8G8B8", "B8G8R8"};
+        constexpr uae_u32 mask24 = RGBFF_R8G8B8 | RGBFF_B8G8R8;
         int idx24 = 0;
-        if (mask & RGBFF_R8G8B8) idx24 = 2;
+        if ((mask & mask24) == mask24) idx24 = 1;
+        else if (mask & RGBFF_R8G8B8) idx24 = 2;
         else if (mask & RGBFF_B8G8R8) idx24 = 3;
 
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::Combo("##24bit", &idx24, rtg_24bit_modes, IM_ARRAYSIZE(rtg_24bit_modes))) {
-            mask &= ~(RGBFF_R8G8B8 | RGBFF_B8G8R8);
-            if (idx24 == 1) mask |= RGBFF_R8G8B8 | RGBFF_B8G8R8;
+            mask &= ~mask24;
+            if (idx24 == 1) mask |= mask24;
             else if (idx24 == 2) mask |= RGBFF_R8G8B8;
             else if (idx24 == 3) mask |= RGBFF_B8G8R8;
             changed_prefs.picasso96_modeflags = mask;
@@ -244,16 +248,18 @@ void render_panel_rtg() {
 
         // 32-bit Mode
         const char *rtg_32bit_modes[] = {"32-bit", "All", "A8R8G8B8", "A8B8G8R8", "R8G8B8A8 (*)", "B8G8R8A8"};
+        constexpr uae_u32 mask32 = RGBFF_A8R8G8B8 | RGBFF_A8B8G8R8 | RGBFF_R8G8B8A8 | RGBFF_B8G8R8A8;
         int idx32 = 0;
-        if (mask & RGBFF_A8R8G8B8) idx32 = 2;
+        if ((mask & mask32) == mask32) idx32 = 1;
+        else if (mask & RGBFF_A8R8G8B8) idx32 = 2;
         else if (mask & RGBFF_A8B8G8R8) idx32 = 3;
         else if (mask & RGBFF_R8G8B8A8) idx32 = 4;
         else if (mask & RGBFF_B8G8R8A8) idx32 = 5;
 
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x);
         if (ImGui::Combo("##32bit", &idx32, rtg_32bit_modes, IM_ARRAYSIZE(rtg_32bit_modes))) {
-            mask &= ~(RGBFF_A8R8G8B8 | RGBFF_A8B8G8R8 | RGBFF_R8G8B8A8 | RGBFF_B8G8R8A8);
-            if (idx32 == 1) mask |= RGBFF_A8R8G8B8 | RGBFF_A8B8G8R8 | RGBFF_R8G8B8A8 | RGBFF_B8G8R8A8;
+            mask &= ~mask32;
+            if (idx32 == 1) mask |= mask32;
             else if (idx32 == 2) mask |= RGBFF_A8R8G8B8;
             else if (idx32 == 3) mask |= RGBFF_A8B8G8R8;
             else if (idx32 == 4) mask |= RGBFF_R8G8B8A8;
