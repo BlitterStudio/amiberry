@@ -6446,7 +6446,7 @@ static NOINLINE bool aga_sprite_half_replay_no_match(int cnt, bool expires)
 	return true;
 }
 
-static inline bool denise_sprite_uniform_half_aga(uae_u32& sv, int cnt, int start, bool visible)
+static inline bool denise_sprite_uniform_half_aga(int& num, int& raw, int cnt, int start, bool visible)
 {
 	auto* sp = dprspts[0];
 	int phase = 4;
@@ -6473,10 +6473,11 @@ static inline bool denise_sprite_uniform_half_aga(uae_u32& sv, int cnt, int star
 		return false;
 	}
 	if (!sp) {
-		sv = 0;
+		num = raw = 0;
 		return true;
 	}
-	sv = aga_sprite_burst_sample(sp->num, sp->pix);
+	num = sp->num;
+	raw = sp->pix;
 	const auto event = aga_sprite_burst_shift(*sp, phase, pix, a, b, aga_sprite_burst_shift_mask(), visible);
 	if (event) {
 		internal_pixel_cnt = start + phase - 1;
@@ -8005,6 +8006,14 @@ struct AgaStableSample {
 	uae_u8 genlock, sprite;
 };
 
+static inline AgaStableSample finish_aga_stable_sample(uae_u8 pix, uae_u8 sprite, bool blank, bool bitplanes, bool ham)
+{
+	const auto colour = sprite ? denise_colors.acolors[sprite]
+		: bitplanes && !ham ? decode_pixel_aga(pix) : blank ? BLANK_COLOR : bordercolor;
+	const uae_u8 genlock = sprite ? sprite : blank ? 0xff : pix;
+	return {colour, genlock, sprite};
+}
+
 static inline AgaStableSample compose_aga_stable_sample(uae_u8 pix, uae_u32 sv, bool blank, bool bitplanes, bool ham)
 {
 	uae_u8 sprite = 0;
@@ -8013,10 +8022,28 @@ static inline AgaStableSample compose_aga_stable_sample(uae_u8 pix, uae_u32 sv, 
 		denise_collide_sprites(pix, sv);
 		sprite = denise_sprite_colour(pix, sv);
 	}
-	const auto colour = sprite ? denise_colors.acolors[sprite]
-		: bitplanes && !ham ? decode_pixel_aga(pix) : blank ? BLANK_COLOR : bordercolor;
-	const uae_u8 genlock = sprite ? sprite : blank ? 0xff : pix;
-	return {colour, genlock, sprite};
+	return finish_aga_stable_sample(pix, sprite, blank, bitplanes, ham);
+}
+
+static inline uae_u8 denise_single_sprite_colour_aga(uae_u8 pix, int num, int raw)
+{
+	const int* shifts = bpldualpf ? (bpldualpfpri ? dblpf_ms2 : dblpf_ms1) : dblpf_ms;
+	const int shift = shifts[pix];
+	// Shift by 16 twice when neither playfield is opaque, as in the
+	// generic compositor. Restrict its mask to the known sprite's bits.
+	const auto priority = (plf_sprite_mask >> shift) >> shift;
+	const auto mask = magic_sprite_mask & debug_sprite_mask & ~priority;
+	const int pixel = raw & (mask >> (num * 2));
+	if (!pixel) {
+		return 0;
+	}
+
+	const int even = num & ~1;
+	const int odd = num & 1;
+	if (dspr[even].attached) {
+		return sbasecol[1] + (pixel << (odd * 2));
+	}
+	return sbasecol[odd] + even * 2 + pixel;
 }
 
 static NOINLINE void lts_aga_stable_hires_samples(int cnt, int h, int start, uae_u32 packed_bpl,
@@ -8105,11 +8132,28 @@ static void lts_aga_stable_hires(int cnt, int h)
 	const bool uniform_bpl = packed_bpl == pix * 0x01010101u;
 	advance_aga_bitplane_burst(cnt);
 
-	uae_u32 sv;
-	if (uniform_bpl && denise_sprite_uniform_half_aga(sv, cnt, start, visible_sprites)) {
-		sv = visible_sprites ? sv : 0;
+	int num, raw;
+	if (uniform_bpl && denise_sprite_uniform_half_aga(num, raw, cnt, start, visible_sprites)) {
+		raw = visible_sprites ? raw : 0;
+		uae_u16 collisions = bitplanes ? bplcoltable[pix] : 0;
+		uae_u8 sprite = 0;
+		if (raw) {
+			// A single raw shifter can't set sprite-to-sprite bits. Neither
+			// playfield priority nor the render masks feed the collision latch.
+			if (currprefs.collision_level > 1 && (sprcolmask & (1u << num))) {
+				const unsigned pair = 1u << (1 + (num >> 1));
+				const bool aa = (pix & clxcon_bpl_enable_aa) == clxcon_bpl_match_aa;
+				if (aa) {
+					collisions |= pair << 4;
+				}
+				if ((aa || bpldualpf) && (pix & clxcon_bpl_enable_55) == clxcon_bpl_match_55) {
+					collisions |= pair;
+				}
+			}
+			sprite = denise_single_sprite_colour_aga(pix, num, raw);
+		}
 		const bool ham = bitplanes && bplmode == CMODE_HAM;
-		const auto sample = compose_aga_stable_sample(pix, sv, blank, bitplanes, ham);
+		const auto sample = finish_aga_stable_sample(pix, sprite, blank, bitplanes, ham);
 		if (ham) {
 			for (int i = 0; i < slots; ++i) {
 				const auto decoded = decode_pixel_aga(pix);
@@ -8120,13 +8164,11 @@ static void lts_aga_stable_hires(int cnt, int h)
 		}
 		std::memset(dtgbuf[h], sample.genlock, slots);
 
-		if (sv & (0xfe << 16)) {
+		if (raw && num) {
 			track_autoscale_picture_span(start, start + slots - 1 + (1 << hresolution_inv));
 		}
 		// The guest can clear CLXDAT between halves, even if raw inputs repeat.
-		if (bitplanes) {
-			clxdat |= bplcoltable[pix];
-		}
+		clxdat |= collisions;
 		if (!blank) {
 			last_bpl_pix = pix;
 		}

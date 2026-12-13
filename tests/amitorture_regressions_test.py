@@ -45,7 +45,9 @@ def function(text, signature):
 def aga_stable_hires(text):
     return function(text, "struct AgaStableSample") + ";\n" + "\n".join(
         function(text, sig) for sig in (
+            "static inline AgaStableSample finish_aga_stable_sample(",
             "static inline AgaStableSample compose_aga_stable_sample(",
+            "static inline uae_u8 denise_single_sprite_colour_aga(",
             "static NOINLINE void lts_aga_stable_hires_samples(",
             "static void lts_aga_stable_hires(int cnt,",
             "static void lts_aga_collision_hires(int cnt,",
@@ -546,8 +548,14 @@ void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
 void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
 bool denise_sprite_burst_aga(uae_u32 (&)[4], uae_u64&) { return false; }
-bool denise_sprite_uniform_half_aga(uae_u32&, int, int, bool) { return false; }
+bool denise_sprite_uniform_half_aga(int&, int&, int, int, bool) { return false; }
 void denise_sprite_burst_events_aga(uae_u64&, int) { assert(false); }
+bool bpldualpf, bpldualpfpri;
+int dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256];
+uae_u32 plf_sprite_mask, magic_sprite_mask, debug_sprite_mask;
+struct { bool attached; } dspr[8];
+uae_u8 sprcolmask;
+uae_u16 clxcon_bpl_enable_aa, clxcon_bpl_enable_55, clxcon_bpl_match_aa, clxcon_bpl_match_55;
 uae_u8 getbpl_aga() { return 1; }
 void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
 void shiftbpl8e_64() {} void shiftbpl8e_32() {}
@@ -956,6 +964,9 @@ int main() {
         common = source("src/linetoscr_common.cpp")
         custom = source("src/custom.cpp")
         signatures = (
+            "static void gen_pfield_tables(",
+            "static void expand_bplcon2(",
+            "static void expand_colmask(",
             "static bool aga_subpixel_collisions(",
             "static inline int spr_nearest_distance(",
             "static void spr_nearest(",
@@ -980,6 +991,7 @@ int main() {
             "static inline void shift_aga_bitplanes(",
             "static inline void advance_aga_bitplanes(",
             "static NOINLINE void advance_aga_bitplane_burst(",
+            "static void do_aga_unaligned1(",
             "static inline void emit_aga_subpixel(",
             "static inline void finish_aga_subpixel_half(",
             "static void lts_unaligned_aga(int cnt,",
@@ -993,9 +1005,15 @@ int main() {
             for parity in ("", "e", "o")
         )
         nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", drawing, re.M)[0]
+        sprcol_init = drawing.index("\n\t\tsprcoltable[i] = v;")
+        sprcol_tables = drawing[
+            drawing.rindex("\n\tfor (", 0, sprcol_init):
+            drawing.index("\n\tclxcon_bpl_enable_o = -1;", sprcol_init)
+        ]
         run_cpp(r"""
 #include <algorithm>
 #define AMIBERRY
+#define AGA
 #define AUTOSCALE_SPRITES 1
 #define STATIC_INLINE static inline
 #define NOINLINE
@@ -1031,14 +1049,20 @@ int hresolution = 1, hresolution_add = 2, hresolution_inv = 1;
 int denise_planes = 6, bplmode, bplmode_new;
 uae_u32 ham_lastcolor, bordercolor = 0x123456, fullblack, last_bpl_pix;
 struct { uae_u32 acolors[256], color_regs_aga[256]; } denise_colors;
-int dpf_data[256], *dpf_lookup = dpf_data, *dpf_lookup_no = dpf_data;
+int *dpf_lookup, *dpf_lookup_no;
+int dblpf_ind1[256], dblpf_ind2[256], dblpf_ind1_aga[256], dblpf_ind2_aga[256], dblpf_2nd1[256], dblpf_2nd2[256];
 int dblpfofs[8], bpldualpf2of, sprite_offs[256], dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256];
-int sbasecol[2] = {32, 48}, sbasecol2[2] = {32, 48};
-bool bpldualpf, bpldualpfpri;
+int sbasecol[2], sbasecol2[2];
+bool bpldualpf, bpldualpfpri, ecs_denise, bplehb_eke, denisea1000_noehb;
+uae_u16 bplcon2_denise;
+int plf1pri, plf2pri;
+uae_u8 bplehb_mask;
 uae_u32 plf_sprite_mask, magic_sprite_mask, debug_sprite_mask;
-uae_u16 clxdat, bplcoltable[256], sprcoltable[256], sprbplcoltable[256];
-uae_u8 sprcolmask = 0xff;
-int clxcon_bpl_enable_aa, clxcon_bpl_enable_55, clxcon_bpl_match_aa, clxcon_bpl_match_55;
+void setbplmode() {} void update_specials() {} void check_lts_request() {}
+uae_u16 clxdat, bplcoltable[256], sprcoltable[256], sprbplcoltable[256], clxcon, clxcon2;
+uae_u8 sprcolmask;
+int clxcon_bpl_enable, clxcon_bpl_match, clxcon_bpl_enable_o, clxcon_bpl_match_o;
+uae_u16 clxcon_bpl_enable_aa, clxcon_bpl_enable_55, clxcon_bpl_match_aa, clxcon_bpl_match_55;
 int ham_updates;
 uae_u32 convert_rgb(uae_u32 v) { ++ham_updates; return v; }
 #define CONVERT_RGB(v) convert_rgb(v)
@@ -1061,9 +1085,15 @@ void select_lts() {
 }
 void do_hbstrt(int) {} void do_hbstop(int) {} void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
-void do_aga_unaligned0() {} void do_aga_unaligned1(int) {}
+void do_aga_unaligned0() {}
+uae_u16 spr_unalign_val[2];
+uae_u64 spr_unalign_val64[2];
+void bpl1dat_enable_bpls() { assert(false); }
+void sprwrite_64(int, uae_u64) { assert(false); }
+void sprwrite(int, uae_u16) { assert(false); }
+void expand_fmode(int) { assert(false); }
 int draw_line_next_line, linear_vpos_start;
-// Both halves have already been drawn when the guest reads the latch.
+// The fixture renders up to each guest read explicitly.
 void draw_line(int, bool, uae_s8) {} bool doflickerfix_active() { return false; }
 void draw_denise_line_queue_flush() {}
 """ + nearest + "\n" + shifters + reloads +
@@ -1077,13 +1107,16 @@ void draw_denise_line_queue_flush() {}
 
 struct Case {
     int channel = 5, phase = 4, old = 1, next = 1, nearest = 4, clock = 4;
-    int second = -1, halves = 1, clip = 2;
+    int second = -1, halves = 1, clip = 2, bpl_res = 0;
     int beam = 20, next_beam = 21, new_beam = 21, position = -1, extra_armed = 0;
     int admission = -1;
-    bool expired = false, wide = false, hidden = false, priority = false, host_only = false;
+    int banks = 0x23, pending_banks = -1, debug = 3, magic = 3, bplcon2 = 0x24;
+    int collision_level = 3, sprite_clx_enable = 0xf000, clx_enable = 1, clx_match = 1;
+    uae_u8 bpl_pixel = 0x13;
+    bool expired = false, wide = false, hidden = false, dual = false, attached = false;
     bool blank = false, fetch = true, distinct = false, ham = false, filter = false, strlong = false;
     bool clip_reselect = false, alias = false, copydone = false, disarm = false, subpixel_scroll = true;
-    uae_u16 expect_clx = 0;
+    uae_u16 sticky_clx = 0, expect_clx = 0;
 };
 
 std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
@@ -1115,8 +1148,10 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
         spr_arms(&s, 1);
         s.shift = phase;
     };
-    if (c.channel >= 0)
+    if (c.channel >= 0) {
         activate(c.channel, c.old, c.next, c.phase);
+        dspr[c.channel & ~1].attached = c.attached;
+    }
     if (c.second >= 0)
         activate(c.second, 2, 1, 2);
     for (int num = 0; num < c.extra_armed; ++num) {
@@ -1142,23 +1177,37 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
     sprites_hidden = sprites_hidden2 = c.hidden;
     bpl1dat_trigger = c.fetch;
     denise_hdiw = true;
+    denise_res = c.bpl_res;
+    denise_res_size = 1 << denise_res;
     denise_odd_even = false;
     denise_bplfmode64 = c.wide;
     bplshiftcnt[0] = bplshiftcnt[1] = 0;
-    bplmode = bplmode_new = c.ham ? CMODE_HAM : CMODE_NORMAL;
-    plf_sprite_mask = c.priority ? 0xffff : 0;
-    magic_sprite_mask = c.host_only ? ~3u : ~0u;
-    debug_sprite_mask = 0xffff;
+    bpldualpf = c.dual;
+    bplmode = bplmode_new = c.ham ? CMODE_HAM : c.dual ? CMODE_DUALPF : CMODE_NORMAL;
+    expand_bplcon2(c.bplcon2);
+    const int shift = std::max(c.channel, 0) * 2;
+    magic_sprite_mask = ~(3u << shift) | (uae_u32(c.magic) << shift);
+    debug_sprite_mask = ~(3u << shift) | (uae_u32(c.debug) << shift);
+    const int pending = c.pending_banks < 0 ? c.banks : c.pending_banks;
+    sbasecol[0] = c.banks & 0xf0;
+    sbasecol[1] = (c.banks & 0x0f) << 4;
+    sbasecol2[0] = pending & 0xf0;
+    sbasecol2[1] = (pending & 0x0f) << 4;
     currprefs.gfx_lores_mode = c.filter;
+    currprefs.collision_level = c.collision_level;
+    clxcon = c.sprite_clx_enable | ((c.clx_enable & 63) << 6) | (c.clx_match & 63);
+    clxcon2 = (c.clx_enable & 0xc0) | (c.clx_match >> 6);
+    clxcon_bpl_enable_o = clxcon_bpl_match_o = -1;
+    expand_colmask();
     lol = c.strlong;
     if (probe) {
-        uae_u32 raw;
-        assert(denise_sprite_uniform_half_aga(raw, c.beam << 2, internal_pixel_cnt,
+        int num, raw;
+        assert(denise_sprite_uniform_half_aga(num, raw, c.beam << 2, internal_pixel_cnt,
             !c.blank && !c.hidden) == (c.admission != 0));
         return {};
     }
 
-    const uae_u8 pix = 0x13;
+    const uae_u8 pix = c.bpl_pixel;
     std::fill_n(loaded_pixs, 4, pix);
     if (c.distinct) {
         loaded_pixs[1] = 0x24;
@@ -1168,7 +1217,8 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
     for (int i = 0; i < 8; ++i)
         bplxdat3_64[i] = pix & (1u << i) ? 0xe000000080000000ULL : 0;
     ham_lastcolor = 0x1122aa;
-    ham_updates = clxdat = 0;
+    ham_updates = 0;
+    clxdat = c.sticky_clx;
     last_bpl_pix = 0xff;
     diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = autoscale_picture_firstpixel = 30000;
     diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = autoscale_picture_lastpixel = 0;
@@ -1221,12 +1271,10 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
 }
 
 int main() {
-    for (int i = 0; i < 256; ++i) {
+""" + sprcol_tables + r"""
+    gen_pfield_tables();
+    for (int i = 0; i < 256; ++i)
         denise_colors.acolors[i] = denise_colors.color_regs_aga[i] = i * 0x010503u;
-        sprite_offs[i] = i & 0x0f ? 0 : 2;
-        bplcoltable[i] = i ? 1 : 0;
-        sprbplcoltable[i] = i ? 2 : 0;
-    }
     auto compare = [](const Case& c) {
         if (c.admission >= 0)
             run(c, true, true);
@@ -1336,14 +1384,84 @@ int main() {
 
     c = {};
     c.channel = 0;
-    c.host_only = true;
+    c.magic = 0;
     c.halves = 2;
     c.nearest = 8;
     c.expect_clx = 0x8023; // Still collides after each real CLXDAT read/clear.
     compare(c);
     c.channel = 5;
-    c.host_only = false;
-    c.priority = true;
+    c.magic = 3;
+    c.bplcon2 = 0; // Single playfield now hides the sprite, but not its pair bits.
+    c.expect_clx = 0x8089;
+    compare(c);
+    c.fetch = false; // No priority mask applies to a transparent playfield.
+    c.expect_clx = 0x8080;
+    compare(c);
+ 
+    // Both visual mask bits are independent. Switch the opaque foreground
+    // between PF1 and PF2 with opposing priorities on either side of the pair.
+    for (int num = 0; num < MAX_SPRITES; ++num)
+    for (int raw = 0; raw < 4; ++raw)
+    for (int debug = 0; debug < 4; ++debug)
+    for (int magic = 0; magic < 4; ++magic)
+    for (bool attached : {false, true})
+    for (int banks : {0x2d, 0xf0}) {
+        Case visual;
+        visual.channel = num;
+        visual.old = visual.next = raw;
+        visual.debug = debug;
+        visual.magic = magic;
+        visual.attached = attached;
+        visual.banks = banks;
+        visual.dual = true;
+        const int pair = num >> 1;
+        for (int swap : {0, 1})
+        for (int front : {0, 0x40}) {
+            visual.bplcon2 = front | (pair + swap) | ((pair + 1 - swap) << 3);
+            compare(visual);
+        }
+    }
+    for (int front : {0, 0x40})
+    for (uae_u8 pix : {0x00, 0x11, 0x22, 0x33}) {
+        Case visual;
+        visual.dual = true;
+        visual.bpl_pixel = pix;
+        visual.bplcon2 = front | 2 | (3 << 3); // PF1 hides sprite 5; PF2 does not.
+        compare(visual);
+    }
+
+    // Independently match or miss the two CLX groups, including the AGA-only
+    // planes in CLXCON2. A disabled odd sprite must contribute nothing; even
+    // sprites remain enabled by the hardware. Colours are deliberately masked.
+    // Call the half renderers directly: super-hires bitplanes keep the scalar
+    // renderer on four clocks even at level 0, when normal dispatch bypasses
+    // the collision fast path.
+    for (int num = 0; num < MAX_SPRITES; ++num)
+    for (int raw = 0; raw < 4; ++raw)
+    for (bool dual : {false, true})
+    for (bool enabled : {false, true})
+    for (int level = 0; level <= 3; ++level)
+    for (int missed : {0, 0x40, 0x80, 0xc0}) {
+        Case collision;
+        collision.channel = num;
+        collision.old = collision.next = raw;
+        collision.dual = dual;
+        collision.magic = 0;
+        collision.bpl_res = RES_SUPERHIRES;
+        collision.collision_level = level;
+        collision.sprite_clx_enable = 0x1000 << (enabled ? num / 2 : (num / 2 + 1) % 4);
+        collision.bpl_pixel = collision.clx_enable = 0xd3;
+        collision.clx_match = collision.bpl_pixel ^ missed;
+        collision.sticky_clx = 0x4000;
+        compare(collision);
+    }
+
+    // The first half must use the current banks even when a write is pending;
+    // the second half commits them at the scalar sprite-register boundary.
+    c = {};
+    c.halves = 2;
+    c.nearest = 8;
+    c.pending_banks = 0xe7;
     compare(c);
 
     c = {};
