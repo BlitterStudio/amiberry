@@ -526,6 +526,7 @@ struct { uae_u32 acolors[256]; } denise_colors;
 uae_u32 dtbuf[2][4], output1[8], output2[8];
 uae_u8 dtgbuf[2][4];
 uae_u32 *buf1 = output1, *buf2 = output2, *denise_pixtotal_max_buf_1x = output1 + 8;
+uae_u32 *denise_pixtotal_max_buf_2x = output1 + 7;
 uae_u8 *gbuf;
 int lol, sprite_samples, collision_mask, shifts;
 int crop_start, crop_end;
@@ -1050,11 +1051,13 @@ int denise_hcounter, denise_hcounter_cmp, denise_hcounter_next, denise_hcounter_
 int lol, internal_pixel_cnt, denise_pixtotal, reselect_at;
 bool clip_on_reselect;
 uae_u8 loaded_pix, loaded_pixs[4], dtgbuf[2][4], *gbuf;
-uae_u32 dtbuf[2][4], *buf1, *buf2, *denise_pixtotal_max_buf_1x, *output_base;
+uae_u32 dtbuf[2][4], *buf1, *buf2, *denise_pixtotal_max_buf_1x, *denise_pixtotal_max_buf_2x, *output_base;
 void select_lts() {
     reselect_at = internal_pixel_cnt;
-    if (clip_on_reselect)
+    if (clip_on_reselect) {
         denise_pixtotal_max_buf_1x = output_base + 1;
+        denise_pixtotal_max_buf_2x = output_base;
+    }
 }
 void do_hbstrt(int) {} void do_hbstop(int) {} void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
@@ -1186,6 +1189,7 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
         buf2 = output2;
         gbuf = keys;
         denise_pixtotal_max_buf_1x = output1 + c.clip;
+        denise_pixtotal_max_buf_2x = output1 + std::max(0, c.clip - 1);
         (stable ? lts_aga_collision_hires : lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
         const auto guest = CLXDAT();
         assert(CLXDAT() == 0x8000);

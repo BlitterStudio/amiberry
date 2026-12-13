@@ -8137,9 +8137,28 @@ static void lts_aga_stable_hires(int cnt, int h)
 	// STRLONG may read the other row, including its filtered colour data.
 	// Keep all four latches even when the host only emits two pixels.
 	if (buf1 && denise_pixtotal >= 0) {
-		const int filter = currprefs.gfx_lores_mode ? 1 : 0;
-		for (int i = 0; i < slots && buf1 < denise_pixtotal_max_buf_1x; i += 2) {
-			emit_aga_subpixel(h, i + filter, cnt + i + filter, filter ? i : -1);
+		if (!currprefs.gfx_lores_mode && buf1 < denise_pixtotal_max_buf_2x) {
+			const int row = h ^ lol;
+			const auto colour0 = dtbuf[row][0];
+			const auto colour2 = dtbuf[row][2];
+			buf1[0] = colour0;
+			buf2[0] = colour0;
+			if (gbuf) {
+				gbuf[0] = dtgbuf[row][0];
+			}
+			buf1[1] = colour2;
+			buf2[1] = colour2;
+			buf1 += 2;
+			buf2 += 2;
+			if (gbuf) {
+				gbuf[1] = dtgbuf[row][2];
+				gbuf += 2;
+			}
+		} else {
+			const int filter = currprefs.gfx_lores_mode ? 1 : 0;
+			for (int i = 0; i < slots && buf1 < denise_pixtotal_max_buf_1x; i += 2) {
+				emit_aga_subpixel(h, i + filter, cnt + i + filter, filter ? i : -1);
+			}
 		}
 	}
 
