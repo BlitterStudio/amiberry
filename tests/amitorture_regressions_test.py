@@ -415,6 +415,8 @@ void do_aga_unaligned1(int) {
 void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
 void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
+bool denise_sprite_burst_aga(uae_u32 (&)[4], uae_u64&) { return false; }
+void denise_sprite_burst_events_aga(uae_u64&, int) { assert(false); }
 uae_u8 getbpl_aga() { return 1; }
 void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
 void shiftbpl8e_64() {} void shiftbpl8e_32() {}
@@ -632,6 +634,158 @@ int main() {
 }
 """)
 
+    def test_aga_lores_sprite_burst_matches_scalar_slots(self):
+        text = source("src/drawing.cpp")
+        nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", text, re.M)[0]
+        events = function(text, "enum AgaSpriteBurstEvent") + ";\n"
+        run_cpp(r"""
+#include <algorithm>
+#define AMIBERRY
+#define AUTOSCALE_SPRITES 1
+constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2, RES_MAX = 2;
+struct denise_spr {
+    int num, pix, shift, armeds;
+    uae_u64 dataas64, databs64;
+} dspr[MAX_SPRITES];
+denise_spr *dprspts[MAX_SPRITES + 1];
+int denise_spr_nr_armed, denise_spr_nr_armeds, sprite_lts_selected;
+int denise_spr_shiftsize = 4, denise_spr_nearestcnt, internal_pixel_cnt;
+bool denise_ecsshres, denise_sprfmode64, denise_spr_may_have_zero_phase;
+bool denise_blank_active, sprites_hidden;
+uae_u32 magic_sprite_mask, debug_sprite_mask;
+int diwfirstword_total, diwlastword_total, plffirstline_total, plflastline_total;
+int autoscale_sprite_zero_firstword, autoscale_sprite_zero_lastword, reselect_at;
+bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
+struct { int linear_vpos = 42; } line, *this_line = &line;
+std::vector<int> spans;
+void track_autoscale_picture_span(int left, int right) {
+    spans.push_back(left);
+    spans.push_back(right);
+}
+void select_lts() { reselect_at = internal_pixel_cnt; }
+void matchsprites2_aga(int) { assert(false); }
+void spr_nearest() { assert(false); }
+""" + nearest + "\n" + events +
+                function(text, "static void spr_arms(") +
+                function(text, "static void spr_disarms(") +
+                function(text, "static void autoscale_sprites(") +
+                function(text, "static void track_autoscale_sprite_zero(") +
+                function(text, "static inline bool sprite_zero_has_crop_data(") +
+                function(text, "static uae_u32 denise_render_sprites_aga(int add)") +
+                function(text, "static void matchsprites_aga(") +
+                function(text, "static inline bool denise_sprite_burst_aga(") +
+                function(text, "static inline void denise_sprite_burst_events_aga(") + r"""
+void reset(int nearest) {
+    for (auto& s : dspr)
+        s = {};
+    std::fill_n(dprspts, MAX_SPRITES + 1, nullptr);
+    denise_spr_nr_armed = denise_spr_nr_armeds = 0;
+    sprite_lts_selected = 1;
+    denise_ecsshres = denise_spr_may_have_zero_phase = false;
+    denise_spr_nearestcnt = nearest;
+    diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = 30000;
+    diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = 0;
+    autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
+    reselect_at = -1;
+    spans.clear();
+}
+
+std::vector<uae_u64> run(bool burst, bool expire_all, int start, int nearest) {
+    reset(nearest);
+    const denise_spr initial[] = {
+        {5, 1, 1, 0, 0, (uae_u64{1} << 63) | (uae_u64{1} << 31)},
+        {0, 2, 2, 0, uae_u64{1} << 62, 0},
+        {2, 0, 4, 0, uae_u64{1} << 63, uae_u64{1} << 31},
+        {7, 3, 3, 0, 0, 0},
+    };
+    for (auto s : initial) {
+        if (expire_all && s.shift == 4)
+            continue; // Last expiry/reselection occurs before the fourth sample.
+        if (expire_all)
+            s.dataas64 = s.databs64 = 0;
+        dspr[s.num] = s;
+        spr_arms(&dspr[s.num], 1);
+        dspr[s.num].shift = s.shift;
+    }
+
+    internal_pixel_cnt = start;
+    uae_u32 raw[4];
+    uae_u64 events;
+    if (burst)
+        assert(denise_sprite_burst_aga(raw, events));
+    std::vector<uae_u64> observed;
+    for (int i = 0; i < 4; ++i, ++internal_pixel_cnt) {
+        if (burst) {
+            denise_sprite_burst_events_aga(events, internal_pixel_cnt);
+        } else {
+            matchsprites_aga(80 + i);
+            raw[i] = denise_render_sprites_aga(1);
+        }
+        observed.push_back(raw[i]);
+        observed.push_back(denise_spr_nr_armeds);
+        for (auto* sp : dprspts)
+            observed.push_back(sp ? sp->num + 1 : 0);
+        observed.push_back(reselect_at + 1);
+        observed.push_back(diwfirstword_total);
+        observed.push_back(diwlastword_total);
+        observed.push_back(autoscale_sprite_zero_firstword);
+        observed.push_back(autoscale_sprite_zero_lastword);
+        observed.push_back(spans.size());
+    }
+    for (auto& s : dspr) {
+        observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix),
+            uae_u64(s.armeds), s.dataas64, s.databs64});
+    }
+    for (int x : spans)
+        observed.push_back(x);
+    observed.insert(observed.end(), {uae_u64(plffirstline_total), uae_u64(plflastline_total),
+        autoscale_sprite_left_edge, autoscale_sprite_right_edge});
+    assert(denise_spr_nearestcnt == nearest - 4);
+    return observed;
+}
+
+int main() {
+    for (bool wide : {false, true})
+        for (int hide = 0; hide < 3; ++hide)
+            for (auto magic : {1u, 3u})
+                for (auto debug : {2u, 3u})
+                    for (int start : {191, 320, 1790}) {
+                        denise_sprfmode64 = wide;
+                        denise_blank_active = hide == 1;
+                        sprites_hidden = hide == 2;
+                        magic_sprite_mask = magic;
+                        debug_sprite_mask = debug;
+                        for (bool expire_all : {false, true}) {
+                            const int nearest = expire_all ? -3 : 4;
+                            auto scalar = run(false, expire_all, start, nearest);
+                            assert(run(true, expire_all, start, nearest) == scalar);
+                        }
+                    }
+
+    // Reject a possible X match, any non-LORES sprite clock, or an ECS zero
+    // phase before consuming either the shifters or the match countdown.
+    auto rejected = [](int nearest, int size, bool ecs) {
+        reset(nearest);
+        denise_ecsshres = ecs;
+        denise_spr_shiftsize = size;
+        auto& s = dspr[4];
+        s = {4, 2, 0, 0, 0, 1};
+        spr_arms(&s, 1);
+        const int phase = s.shift;
+        uae_u32 raw[4];
+        uae_u64 events;
+        assert(!denise_sprite_burst_aga(raw, events));
+        assert(s.shift == phase && s.pix == 2 && s.databs64 == 1);
+        assert(denise_spr_nearestcnt == nearest);
+    };
+    for (int nearest = -2; nearest < 4; ++nearest)
+        rejected(nearest, 4, false);
+    rejected(4, 2, false);
+    rejected(4, 1, false);
+    rejected(4, 4, true);
+}
+""")
+
     def test_ecs_shres_sprites_4_to_7_feed_collisions_but_not_colour(self):
         text = source("src/drawing.cpp")
         run_cpp(r"""
@@ -644,7 +798,7 @@ struct denise_spr {
 denise_spr *dprspts[MAX_SPRITES + 1];
 int denise_spr_nr_armed, denise_spr_nr_armeds, sprite_lts_selected;
 int denise_spr_shiftsize = 4;
-bool denise_ecsshres = true, bpldualpfpri;
+bool denise_ecsshres = true, bpldualpfpri, denise_spr_may_have_zero_phase;
 int dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256], sprite_offs[256];
 uae_u32 plf_sprite_mask, debug_sprite_mask = 0xffff;
 void select_lts() {}

@@ -555,6 +555,7 @@ struct denise_spr
 static struct denise_spr dspr[MAX_SPRITES];
 static struct denise_spr *dprspt[MAX_SPRITES + 1], *dprspts[MAX_SPRITES + 1];
 static int denise_spr_nr_armed, denise_spr_nr_armeds;
+static bool denise_spr_may_have_zero_phase;
 static int sprite_lts_selected;
 static uae_u16 bplcoltable[256];
 static uae_u16 sprcoltable[256];
@@ -3087,6 +3088,7 @@ static void spr_arms(struct denise_spr *s, int state)
 				// ECS Denise: only sprites 0 to 3 have hires horizontal bit.
 				if (s->num >= 4) {
 					s->shift = 0;
+					denise_spr_may_have_zero_phase = true;
 				}
 			}
 		}
@@ -3959,6 +3961,7 @@ void denise_reset(bool hard)
 		}
 		denise_spr_nr_armed = 0;
 		denise_spr_nr_armeds = 0;
+		denise_spr_may_have_zero_phase = false;
 		denise_diwhigh = 0;
 		denise_diwhigh2 = -1;
 		diwhigh_written = false;
@@ -5083,17 +5086,17 @@ static uae_u8 denise_render_sprites_aga(uae_u8 apixel, uae_u32 vs)
 	return denise_sprite_colour(apixel, vs);
 }
 
-static void autoscale_sprites(void)
+static void autoscale_sprites(int position)
 {
 #if AUTOSCALE_SPRITES
-	if (diwfirstword_total > internal_pixel_cnt && internal_pixel_cnt > (48 << RES_MAX)) {
-		diwfirstword_total = internal_pixel_cnt;
+	if (diwfirstword_total > position && position > (48 << RES_MAX)) {
+		diwfirstword_total = position;
 #ifdef AMIBERRY
 		autoscale_sprite_left_edge = true;
 #endif
 	}
-	if (diwlastword_total < internal_pixel_cnt && internal_pixel_cnt < (448 << RES_MAX)) {
-		diwlastword_total = internal_pixel_cnt;
+	if (diwlastword_total < position && position < (448 << RES_MAX)) {
+		diwlastword_total = position;
 #ifdef AMIBERRY
 		autoscale_sprite_right_edge = true;
 #endif
@@ -5105,26 +5108,28 @@ static void autoscale_sprites(void)
 		plflastline_total = this_line->linear_vpos;
 	}
 #ifdef AMIBERRY
-	track_autoscale_picture_span(internal_pixel_cnt - (1 << RES_MAX),
-		internal_pixel_cnt + (1 << RES_MAX));
+	track_autoscale_picture_span(position - (1 << RES_MAX), position + (1 << RES_MAX));
 #endif
 #endif
 }
 
 #ifdef AMIBERRY
-static void track_autoscale_sprite_zero(void)
+static void track_autoscale_sprite_zero(int position)
 {
 #if AUTOSCALE_SPRITES
 	// Sprite 0 remains excluded from autoscale_sprites(), but native AutoCrop
 	// needs its would-be edge to distinguish pointer motion from raster content.
-	if (internal_pixel_cnt > (48 << RES_MAX)
-		&& internal_pixel_cnt < (448 << RES_MAX)) {
-		autoscale_sprite_zero_firstword = std::min(
-			autoscale_sprite_zero_firstword, internal_pixel_cnt);
-		autoscale_sprite_zero_lastword = std::max(
-			autoscale_sprite_zero_lastword, internal_pixel_cnt);
+	if (position > (48 << RES_MAX) && position < (448 << RES_MAX)) {
+		autoscale_sprite_zero_firstword = std::min(autoscale_sprite_zero_firstword, position);
+		autoscale_sprite_zero_lastword = std::max(autoscale_sprite_zero_lastword, position);
 	}
 #endif
+}
+
+static inline bool sprite_zero_has_crop_data(uae_u64 a, uae_u64 b)
+{
+	const uae_u32 render_mask = magic_sprite_mask & debug_sprite_mask;
+	return ((render_mask & 1) && a) || ((render_mask & 2) && b);
 }
 #endif
 
@@ -5438,9 +5443,7 @@ static uae_u32 denise_render_sprites_aga(int add)
 				asp = true;
 #ifdef AMIBERRY
 			} else {
-				const uae_u32 render_mask = magic_sprite_mask & debug_sprite_mask & 3;
-				sprite_zero_autoscale = ((render_mask & 1) && sp->dataas64)
-					|| ((render_mask & 2) && sp->databs64);
+				sprite_zero_autoscale = sprite_zero_has_crop_data(sp->dataas64, sp->databs64);
 #endif
 			}
 			sp->pix = ((sp->dataas64 >> 63) & 1) << 0;
@@ -5456,16 +5459,18 @@ static uae_u32 denise_render_sprites_aga(int add)
 		}
 		sidx++;
 	}
+	// The scalar pass has reloaded any zero phase inherited from ECS.
+	denise_spr_may_have_zero_phase = false;
 	if (d) {
 		spr_disarms(d);
 	}
 	if (asp && !denise_blank_active && !sprites_hidden) {
 		// only sprites 1-7
-		autoscale_sprites();
+		autoscale_sprites(internal_pixel_cnt);
 	}
 #ifdef AMIBERRY
 	if (sprite_zero_autoscale && !denise_blank_active && !sprites_hidden) {
-		track_autoscale_sprite_zero();
+		track_autoscale_sprite_zero(internal_pixel_cnt);
 	}
 #endif
 	return v;
@@ -6252,6 +6257,97 @@ static void matchsprites_aga(int cnt)
 		matchsprites2_aga(cnt);
 		spr_nearest();
 	}
+}
+
+// Each 16-bit slot holds the sprite disarm mask and two crop flags.
+enum AgaSpriteBurstEvent {
+	AGA_SPRITE_BURST_DISARM = 0xff,
+	AGA_SPRITE_BURST_CROP = 0x100,
+	AGA_SPRITE_BURST_CROP_ZERO = 0x200,
+};
+
+// Only used in a half-cycle with no beam or delayed register events.
+static inline bool denise_sprite_burst_aga(uae_u32 (&vs)[4], uae_u64& events)
+{
+	// matchsprites_aga() tests the countdown after decrementing it.
+	if (!denise_spr_nr_armeds || denise_spr_shiftsize != 4 || denise_spr_may_have_zero_phase
+		|| (denise_spr_nearestcnt < 4 && denise_spr_nearestcnt >= SPRITE_NEAREST_MIN + 1)) {
+		return false;
+	}
+	denise_spr_nearestcnt -= 4;
+
+	vs[0] = vs[1] = vs[2] = vs[3] = 0;
+	events = 0;
+	const bool visible = !denise_blank_active && !sprites_hidden;
+	const uae_u64 shift_mask = denise_sprfmode64 ? ~uae_u64{0} : ~(uae_u64{1} << 32);
+	for (int i = 0; dprspts[i]; ++i) {
+		auto* sp = dprspts[i];
+		const int num = sp->num;
+		// Arms start at 4 (ECS may use 2 or the guarded 0); all serializers
+		// reload to 1, 2 or 4 on expiry. Thus a live phase is in [1, 4].
+		const int phase = sp->shift;
+		assert(phase >= 1 && phase <= 4);
+		const uae_u32 active_bit = 1u << (num + 16);
+		const int old_pix = sp->pix;
+		const uae_u32 old = (old_pix << (num * 2)) | (old_pix ? active_bit : 0);
+		const uae_u64 a = sp->dataas64;
+		const uae_u64 b = sp->databs64;
+		const int pix = (a >> 63) | ((b >> 62) & 2);
+		vs[0] |= old;
+		if (phase < 4) {
+			const uae_u32 next = (pix << (num * 2)) | (pix ? active_bit : 0);
+			// A sprite owns disjoint bits, so its XOR change can be applied
+			// to all samples starting with the slot after its shift.
+			vs[phase] |= old ^ next;
+		}
+
+		const bool expired = !(a | b);
+		sp->pix = pix;
+		sp->dataas64 = (a << 1) & shift_mask;
+		sp->databs64 = (b << 1) & shift_mask;
+		// A survivor counts down for the remaining 4 - phase slots.
+		sp->shift = expired ? 4 : phase;
+
+		unsigned event = 0;
+		if (expired) {
+			event = 1u << num;
+		} else if (visible) {
+			if (num) {
+				event = AGA_SPRITE_BURST_CROP;
+#ifdef AMIBERRY
+			} else if (sprite_zero_has_crop_data(a, b)) {
+				event = AGA_SPRITE_BURST_CROP_ZERO;
+#endif
+			}
+		}
+		events |= uae_u64{event} << (16 * (phase - 1));
+	}
+	vs[1] ^= vs[0];
+	vs[2] ^= vs[1];
+	vs[3] ^= vs[2];
+	return true;
+}
+
+static inline void denise_sprite_burst_events_aga(uae_u64& events, int position)
+{
+	const uae_u16 event = static_cast<uae_u16>(events);
+	events >>= 16;
+	if (!event) {
+		return;
+	}
+	// Reselecting the renderer when the last sprite expires can change
+	// bitplane and output state. Keep that call in the original slot.
+	if (event & AGA_SPRITE_BURST_DISARM) {
+		spr_disarms(event & AGA_SPRITE_BURST_DISARM);
+	}
+	if (event & AGA_SPRITE_BURST_CROP) {
+		autoscale_sprites(position);
+	}
+#ifdef AMIBERRY
+	if (event & AGA_SPRITE_BURST_CROP_ZERO) {
+		track_autoscale_sprite_zero(position);
+	}
+#endif
 }
 
 static uae_u16 s_bplcon0, s_bplcon1, s_bplcon2, s_bplcon3, s_bplcon4, s_fmode;
@@ -7626,6 +7722,9 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 	const bool fast_bpl = collision_hires && !fast_blank && denise_hdiw && bpl1dat_trigger;
 	const bool fast_filter = collision_hires && currprefs.gfx_lores_mode;
 	uae_u8 bpl_samples[1 << RES_SUPERHIRES];
+	uae_u32 burst_samples[1 << RES_SUPERHIRES];
+	uae_u64 burst_events;
+	bool sprite_burst = false;
 	if constexpr (collision_hires) {
 		// Sprite matching and composition use the old pixel latch. With
 		// no register or beam events, the next latch can be prepared in bulk.
@@ -7633,6 +7732,7 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 			std::memcpy(bpl_samples, loaded_pixs, sizeof bpl_samples);
 		}
 		advance_aga_bitplane_burst(cnt);
+		sprite_burst = denise_sprite_burst_aga(burst_samples, burst_events);
 	}
 	uae_u32 previous_sprite = 0;
 	uae_u8 previous_sprite_bpl = 0;
@@ -7666,7 +7766,9 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 			}
 		}
 
-		matchsprites_aga(cnt);
+		if (!sprite_burst) {
+			matchsprites_aga(cnt);
+		}
 
 		// bitplanes
 		uae_u8 pix = 0;
@@ -7708,14 +7810,14 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 
 		// sprite rendering
 		uae_u32 sv = 0;
-		if (denise_spr_nr_armeds) {
-			uae_u32 svt = denise_render_sprites_aga(xadd);
-			if (!(collision_hires ? fast_blank : denise_blank_active) && !sprites_hidden) {
-				sv = svt;
-			}
+		if (sprite_burst) {
+			sv = burst_samples[ipix];
+			denise_sprite_burst_events_aga(burst_events, internal_pixel_cnt);
+		} else if (denise_spr_nr_armeds) {
+			sv = denise_render_sprites_aga(xadd);
 		}
 
-		if (sv) {
+		if (sv && !(collision_hires ? fast_blank : denise_blank_active) && !sprites_hidden) {
 			uae_u8 spix;
 			if constexpr (collision_hires) {
 				// With no register writes, an identical input cannot add
