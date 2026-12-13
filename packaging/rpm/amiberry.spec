@@ -30,20 +30,6 @@ BuildRequires:  libcurl-devel
 BuildRequires:  openssl-devel >= 3.0
 BuildRequires:  json-devel
 
-Requires:       glibc
-Requires:       libstdc++
-Requires:       SDL3
-Requires:       SDL3_image
-Requires:       flac
-Requires:       libwebp
-Requires:       mpg123
-Requires:       zlib
-Requires:       libcurl
-Requires:       zstd
-Requires:       libserialport
-Requires:       portmidi
-Requires:       enet
-
 %description
 Amiberry is an optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms.
 It is based on the latest WinUAE and supports various Amiga models, including
