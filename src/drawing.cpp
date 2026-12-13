@@ -5063,11 +5063,8 @@ static uae_u8 denise_render_sprites_ecs(uae_u8 apixel, uae_u8 apixelc, uae_u32 v
 #endif
 	return denise_sprite_colour(apixel, vs);
 }
-static uae_u8 denise_render_sprites_aga(uae_u8 apixel, uae_u32 vs)
+static inline void denise_track_sprites_aga(uae_u32 vs)
 {
-	if (currprefs.collision_level) {
-		denise_collide_sprites(apixel, vs);
-	}
 #ifdef AMIBERRY
 	// Visible pixel of sprites 1-7 (sprite 0 is the pointer): picture data
 	// even where no bitplane word was fetched.
@@ -5075,6 +5072,14 @@ static uae_u8 denise_render_sprites_aga(uae_u8 apixel, uae_u32 vs)
 		track_autoscale_picture_span(internal_pixel_cnt, internal_pixel_cnt + (1 << hresolution_inv));
 	}
 #endif
+}
+
+static uae_u8 denise_render_sprites_aga(uae_u8 apixel, uae_u32 vs)
+{
+	if (currprefs.collision_level) {
+		denise_collide_sprites(apixel, vs);
+	}
+	denise_track_sprites_aga(vs);
 	return denise_sprite_colour(apixel, vs);
 }
 
@@ -5922,6 +5927,9 @@ static void burst_disable(void)
 
 static void lts_unaligned_ecs(int, int, int);
 static void lts_unaligned_aga(int, int, int);
+#ifdef AMIBERRY
+static void lts_aga_collision_hires(int, int, int);
+#endif
 
 #ifdef AMIBERRY
 static bool checkhorizontal1_ecs_events(int cnt, int cnt_next, int h);
@@ -6040,19 +6048,22 @@ static inline __attribute__((always_inline)) bool checkhorizontal1_aga(int cnt, 
 STATIC_INLINE bool checkhorizontal1_aga(int cnt, int cnt_next, int h)
 #endif
 {
-	if (aga_subpixel_collisions()) {
-		denise_cycle_half = h;
-		lts_unaligned_aga(cnt, cnt_next, h);
-		return true;
-	}
+	const bool collision_samples = aga_subpixel_collisions();
 #if !DEBUG_ALWAYS_UNALIGNED_DRAWING
-	if (denise_hevent_valid && aga_unalign0 <= 0 && aga_unalign1 <= 0
+	if (denise_hevent_valid
 		&& static_cast<unsigned int>(cnt) < DENISE_HEVENT_POSITIONS
 		&& static_cast<unsigned int>(cnt_next) < DENISE_HEVENT_POSITIONS
-		&& !denise_hevent_cnt[cnt] && !denise_hevent_next[cnt_next]
-		&& !(h && (spr_unalign_reg[0] || spr_unalign_reg[1]))) {
-		denise_cycle_half = h;
-		return false;
+		&& !denise_hevent_cnt[cnt] && !denise_hevent_next[cnt_next]) {
+		if (collision_samples && hresolution == RES_HIRES) {
+			denise_cycle_half = h;
+			lts_aga_collision_hires(cnt, cnt_next, h);
+			return true;
+		}
+		if (!collision_samples && aga_unalign0 <= 0 && aga_unalign1 <= 0
+			&& !(h && (spr_unalign_reg[0] || spr_unalign_reg[1]))) {
+			denise_cycle_half = h;
+			return false;
+		}
 	}
 #endif
 	return checkhorizontal1_aga_events(cnt, cnt_next, h);
@@ -7470,43 +7481,53 @@ STATIC_INLINE uae_u8 getbpl_aga(void)
 // For example:
 // HDIW or HB is not lores-aligned
 // or BPLCON4 changes or AGA color register is modified.
-static void lts_unaligned_aga(int cnt, int cnt_next, int h)
+template<bool collision_hires>
+static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 {
 	if (!denise_odd_even) {
 		bplshiftcnt[1] = bplshiftcnt[0];
 	}
 
-	// hardwired hblank
-	if (cnt_next == denise_hbstrt_lores) {
-		do_hbstrt(cnt);
-	}
-	if (cnt_next == denise_hbstop_lores) {
-		do_hbstop(cnt);
+	if constexpr (!collision_hires) {
+		// hardwired hblank
+		if (cnt_next == denise_hbstrt_lores) {
+			do_hbstrt(cnt);
+		}
+		if (cnt_next == denise_hbstop_lores) {
+			do_hbstop(cnt);
+		}
 	}
 
 	cnt <<= 2;
 	cnt_next <<= 2;
 
 	int dpixcnt = 0;
-
-	int xshift = hresolution_inv;
-	int xadd = 1 << xshift;
-	int denise_res_size2 = denise_res_size << xshift;
-	if (denise_res > hresolution) {
-		xshift = RES_SUPERHIRES - denise_res;
-		xadd = 1 << xshift;
-		denise_res_size2 = denise_res_size;
-	}
-	if (aga_subpixel_collisions()) {
+	int xshift = 0;
+	int xadd = 1;
+	int denise_res_size2 = denise_res_size;
+	if constexpr (!collision_hires) {
 		// Collisions sample the hardware pixels before host output decimation.
-		xshift = 0;
-		xadd = 1;
-		denise_res_size2 = denise_res_size;
+		if (!aga_subpixel_collisions()) {
+			if (denise_res > hresolution) {
+				xshift = RES_SUPERHIRES - denise_res;
+			} else {
+				xshift = hresolution_inv;
+				denise_res_size2 <<= xshift;
+			}
+			xadd <<= xshift;
+		}
 	}
+	uae_u32 bplcollisions = 0;
+	const bool fast_blank = collision_hires && denise_blank_active;
+	const bool fast_bpl = collision_hires && !fast_blank && denise_hdiw && bpl1dat_trigger;
+	const bool fast_filter = collision_hires && currprefs.gfx_lores_mode;
+	uae_u32 previous_sprite = 0;
+	uae_u8 previous_sprite_bpl = 0;
+	uae_u8 previous_sprite_colour = 0;
 	int ipix = 0;
 	for (int i = 0; i < (1 << RES_MAX); i += xadd, ipix += xadd) {
 
-		if (i == 2 || !hresolution) {
+		if (!collision_hires && (i == 2 || !hresolution)) {
 			if (!h) {
 				do_aga_unaligned0();
 			} else {
@@ -7514,41 +7535,54 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 			}
 		}
 
-		if (cnt == denise_hstrt) {
-			do_hstrt_aga(cnt);
+		if constexpr (!collision_hires) {
+			if (cnt == denise_hstrt) {
+				do_hstrt_aga(cnt);
+			}
+			if (cnt == denise_hstop) {
+				do_hstop_aga(cnt);
+			}
+			if (cnt_next == denise_phbstrt) {
+				do_phbstrt_aga(cnt);
+			}
+			if (cnt_next == denise_phbstop) {
+				do_phbstop_aga(cnt);
+			}
+			if (!exthblankon_aga && cnt_next == denise_strlong_hd) {
+				copy_strlong();
+			}
 		}
-		if (cnt == denise_hstop) {
-			do_hstop_aga(cnt);
-		}
-		if (cnt_next == denise_phbstrt) {
-			do_phbstrt_aga(cnt);
-		}
-		if (cnt_next == denise_phbstop) {
-			do_phbstop_aga(cnt);
-		}
-		if (!exthblankon_aga && cnt_next == denise_strlong_hd) {
-			copy_strlong();
-		}
-		
+
 		matchsprites_aga(cnt);
 
 		// bitplanes
 		uae_u8 pix = 0;
 		uae_u32 dpix_val = BLANK_COLOR;
 		uae_u8 gpix = 0xff;
-		if (!denise_blank_active) {
-			// borderblank ends 1 shres pixel early
-			dpix_val = cnt == denise_brdstop && (!denise_hdiw && bpl1dat_trigger && cnt + 1 == denise_hstrt) ? denise_colors.acolors[0] : bordercolor;
+		if (collision_hires ? !fast_blank : !denise_blank_active) {
+			dpix_val = bordercolor;
+			if constexpr (!collision_hires) {
+				// borderblank ends 1 shres pixel early
+				if (cnt == denise_brdstop && !denise_hdiw && bpl1dat_trigger && cnt + 1 == denise_hstrt) {
+					dpix_val = denise_colors.acolors[0];
+				}
+			}
 			gpix = 0;
-			if (denise_hdiw && bpl1dat_trigger) {
+			if (collision_hires ? fast_bpl : denise_hdiw && bpl1dat_trigger) {
 				pix = loaded_pixs[ipix];
 				// odd to even bitplane collision
-				clxdat |= bplcoltable[pix];
+				if constexpr (collision_hires) {
+					bplcollisions |= bplcoltable[pix];
+				} else {
+					clxdat |= bplcoltable[pix];
+				}
 				dpix_val = decode_pixel_aga(pix);
 				gpix = pix;
-				// borderblank starts 1 shres pixel early
-				if (cnt == denise_brdstrt) {
-					dpix_val = fullblack;
+				if constexpr (!collision_hires) {
+					// borderblank starts 1 shres pixel early
+					if (cnt == denise_brdstrt) {
+						dpix_val = fullblack;
+					}
 				}
 			}
 			last_bpl_pix = pix;
@@ -7620,13 +7654,28 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 		uae_u32 sv = 0;
 		if (denise_spr_nr_armeds) {
 			uae_u32 svt = denise_render_sprites_aga(xadd);
-			if (!denise_blank_active && !sprites_hidden) {
+			if (!(collision_hires ? fast_blank : denise_blank_active) && !sprites_hidden) {
 				sv = svt;
 			}
 		}
 
 		if (sv) {
-			uae_u32 spix = denise_render_sprites_aga(pix, sv);
+			uae_u8 spix;
+			if constexpr (collision_hires) {
+				// With no register writes, an identical input cannot add
+				// collision bits or change the sprite colour. Crop tracking
+				// still needs the position of every covered hardware pixel.
+				if (sv == previous_sprite && pix == previous_sprite_bpl) {
+					denise_track_sprites_aga(sv);
+					spix = previous_sprite_colour;
+				} else {
+					previous_sprite = sv;
+					previous_sprite_bpl = pix;
+					spix = previous_sprite_colour = denise_render_sprites_aga(pix, sv);
+				}
+			} else {
+				spix = denise_render_sprites_aga(pix, sv);
+			}
 			if (spix) {
 				dpix_val = denise_colors.acolors[spix];
 				gpix = spix;
@@ -7637,12 +7686,13 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 		dtgbuf[h][ipix] = gpix;
 
 		// bitplane and sprite merge & output
-		int dpixcnt_add = hresolution_add << xshift;
-		if (buf1 && denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_1x) {
+		int dpixcnt_add = collision_hires ? (1 << RES_HIRES) : hresolution_add << xshift;
+		if ((!collision_hires || ((ipix & 1) == fast_filter))
+			&& buf1 && denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_1x) {
 
 			uae_u32 t = 0;
-			if (currprefs.gfx_lores_mode && dpixcnt_add == 2) {
-				if (hresolution_inv == 2 && ipix == 2) {
+			if (collision_hires ? fast_filter : currprefs.gfx_lores_mode && dpixcnt_add == 2) {
+				if (!collision_hires && hresolution_inv == 2 && ipix == 2) {
 					uae_u32 t0 = dtbuf[h ^ lol][2];
 					uae_u32 t1 = dtbuf[h ^ lol][0];
 					t = filter_pixel(t0, t1);
@@ -7656,7 +7706,7 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 					if (gbuf) {
 						*gbuf++ = dtgbuf[h ^ lol][ipix];
 					}
-				} else if (hresolution_inv == 1 && (ipix == 1 || ipix == 3)) {
+				} else if ((collision_hires || hresolution_inv == 1) && (ipix == 1 || ipix == 3)) {
 					uae_u32 t0 = dtbuf[h ^ lol][ipix];
 					uae_u32 t1 = dtbuf[h ^ lol][ipix - 1];
 					t = filter_pixel(t0, t1);
@@ -7672,7 +7722,7 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 					}
 				}
 			} else {
-				if (!dpixcnt) {
+				if (collision_hires ? !(ipix & 1) : !dpixcnt) {
 					uae_u32 t = dtbuf[h ^ lol][ipix];
 #ifdef DEBUGGER
 					if (decode_specials_debug) {
@@ -7696,6 +7746,10 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 		internal_pixel_cnt += xadd;
 	}
 
+	if constexpr (collision_hires) {
+		// There is no CLXDAT read/reset inside this half-cycle.
+		clxdat |= bplcollisions;
+	}
 	sprites_hidden = sprites_hidden2;
 
 #ifdef DEBUGGER
@@ -7715,6 +7769,29 @@ static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 	}
 }
 
+
+static void lts_unaligned_aga(int cnt, int cnt_next, int h)
+{
+	lts_aga_subpixels<false>(cnt, cnt_next, h);
+}
+
+#ifdef AMIBERRY
+static void lts_aga_collision_hires(int cnt, int cnt_next, int h)
+{
+	// The horizontal tables cover beam positions. Pending RGA changes are
+	// phase-specific: do_aga_unaligned0() commits colour/mode; ...1() commits
+	// sprite, bitplane, and fetch-mode changes.
+	const bool delayed = h ? bpl1dat_unalign > 0 || spr_unalign_reg[0] || spr_unalign_reg[1]
+		|| delayed_fmode != fmode_denise || bplcon4_denise_xor_val != bplcon4_denise_xor_val2
+		|| sbasecol[0] != sbasecol2[0] || sbasecol[1] != sbasecol2[1]
+		: aga_delayed_color_idx >= 0 || bplmode != bplmode_new;
+	if (delayed) {
+		lts_aga_subpixels<false>(cnt, cnt_next, h);
+	} else {
+		lts_aga_subpixels<true>(cnt, cnt_next, h);
+	}
+}
+#endif
 
 static void lts_unaligned_ecs(int cnt, int cnt_next, int h)
 {

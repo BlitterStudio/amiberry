@@ -370,6 +370,8 @@ int main() {
     def test_denise_collision_sampling_and_unaligned_borderblank(self):
         text = source("src/drawing.cpp")
         run_cpp(r"""
+#define AMIBERRY
+#define RES_HIRES 1
 #define RES_SUPERHIRES 2
 #define RES_MAX 2
 #define BLANK_COLOR 0
@@ -395,12 +397,23 @@ uae_u32 dtbuf[2][4], output1[8], output2[8];
 uae_u8 dtgbuf[2][4];
 uae_u32 *buf1 = output1, *buf2 = output2, *denise_pixtotal_max_buf_1x = output1 + 8;
 uae_u8 *gbuf;
-int lol, samples, sprite_samples, collision_samples, shifts;
+int lol, sprite_samples, collision_mask, shifts;
+int crop_start, crop_end;
+int bpl1dat_unalign, spr_unalign_reg[2], delayed_fmode, fmode_denise;
+int bplcon4_denise_xor_val, bplcon4_denise_xor_val2, sbasecol[2], sbasecol2[2];
+int aga_delayed_color_idx = -1, bplmode, bplmode_new;
 void do_hbstrt(int) {} void do_hbstop(int) {}
-void do_aga_unaligned0() {} void do_aga_unaligned1(int) {}
+void do_aga_unaligned0() {
+    if (aga_delayed_color_idx >= 0)
+        denise_colors.acolors[3] = 0xabc;
+}
+void do_aga_unaligned1(int) {
+    if (bplcon4_denise_xor_val != bplcon4_denise_xor_val2)
+        denise_colors.acolors[3] = 0xdef;
+}
 void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
-void matchsprites_aga(int cnt) { assert(cnt == 80 + samples++); }
+void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
 uae_u8 getbpl_aga() { return 1; }
 void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
 void shiftbpl8e_64() {} void shiftbpl8e_32() {}
@@ -408,11 +421,15 @@ void shiftbpl8o_64() {} void shiftbpl8o_32() {}
 void copybpl8_64() {} void copybpl8e_64() {} void copybpl8o_64() {}
 uae_u32 decode_pixel_aga(uae_u8 p) { return p; }
 uae_u32 denise_render_sprites_aga(int add) {
-    assert(add == 1); sprite_samples++; return 0x10001;
+    assert(add == 1); sprite_samples++; return 0x20004;
 }
 void denise_collide_sprites(uae_u8 p, uae_u32 sv) {
-    assert(p == 1 + collision_samples++);
-    assert(sv == 0x10001);
+    collision_mask |= 1U << p;
+    assert(sv == 0x20004);
+}
+void track_autoscale_picture_span(int start, int end) {
+    if (start < crop_start) crop_start = start;
+    if (end > crop_end) crop_end = end;
 }
 uae_u8 denise_sprite_colour(uae_u8 p, uae_u32) { return p; }
 uae_u32 filter_pixel(uae_u32 p, uae_u32) { return p; }
@@ -432,31 +449,75 @@ uae_u32 decode_pixel(uae_u8 p) { return p; }
 uae_u32 denise_render_sprites() { return 0; }
 uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
 """ + function(text, "static bool aga_subpixel_collisions(") +
+                function(text, "static inline void denise_track_sprites_aga(") +
                 function(text, "static uae_u8 denise_render_sprites_aga(") +
+                "template<bool collision_hires>\n" + function(text, "static inline void lts_aga_subpixels(") +
+                function(text, "static void lts_aga_collision_hires(int cnt,") +
                 function(text, "static void lts_unaligned_aga(int cnt,") +
                 function(text, "static void lts_unaligned_ecs(int cnt,") + r"""
 int main() {
+    bplcoltable[4] = 1; // A collision on the last hardware sample is not lost to decimation.
+    for (auto render : {lts_unaligned_aga, lts_aga_collision_hires})
     for (hresolution = 0; hresolution <= 2; ++hresolution)
+    for (currprefs.gfx_lores_mode = 0; currprefs.gfx_lores_mode <= 1; ++currprefs.gfx_lores_mode)
         for (denise_res = 0; denise_res <= 2; ++denise_res) {
+            if (render == lts_aga_collision_hires && hresolution != RES_HIRES)
+                continue;
             hresolution_inv = 2 - hresolution;
             hresolution_add = 1 << hresolution;
             denise_res_size = 1 << denise_res;
             bplshiftcnt[0] = bplshiftcnt[1] = 0;
-            samples = sprite_samples = collision_samples = shifts = internal_pixel_cnt = 0;
+            sprite_samples = collision_mask = shifts = internal_pixel_cnt = 0;
+            crop_start = 100;
+            crop_end = 0;
+            clxdat = 0;
             for (int i = 0; i < 4; ++i) {
                 loaded_pixs[i] = i + 1;
                 denise_colors.acolors[i + 1] = 0x101 + i;
             }
             buf1 = output1; buf2 = output2;
-            lts_unaligned_aga(20, 21, 0);
-            assert(samples == 4 && sprite_samples == 4);
-            assert(collision_samples == 4);
+            render(20, 21, 0);
+            assert(sprite_samples == 4);
+            assert(collision_mask == 0x1e);
+            assert(crop_start == 0 && crop_end == 3 + (1 << hresolution_inv));
+            assert(clxdat == 1);
             assert(shifts == (1 << denise_res));
             assert(internal_pixel_cnt == 4);
-            assert(buf1 - output1 == (1 << hresolution));
-            for (int i = 0; i < hresolution_add; ++i)
-                assert(output1[i] == 0x101u + (i << hresolution_inv));
+            const int output_count = 1 << hresolution;
+            assert(buf1 - output1 == output_count);
+            const int offset = currprefs.gfx_lores_mode && hresolution == RES_HIRES ? 1 : 0;
+            for (int i = 0; i < output_count; ++i)
+                assert(output1[i] == 0x101u + offset + (i << hresolution_inv));
         }
+    currprefs.gfx_lores_mode = 0;
+    hresolution = RES_HIRES;
+    hresolution_inv = 1;
+    hresolution_add = 2;
+    denise_res = 0;
+    denise_res_size = 1;
+    for (int half = 0; half < 2; ++half) {
+        aga_delayed_color_idx = half == 0 ? 3 : -1;
+        bplcon4_denise_xor_val2 = half;
+        for (int i = 0; i < 4; ++i) {
+            loaded_pixs[i] = i + 1;
+            denise_colors.acolors[i + 1] = 0x101 + i;
+        }
+        sprite_samples = collision_mask = internal_pixel_cnt = 0;
+        buf1 = output1; buf2 = output2;
+        lts_aga_collision_hires(20, 21, half);
+        assert(output1[0] == 0x101 && output1[1] == (half ? 0xdef : 0xabc));
+    }
+    // A repeat may reuse its colour/collision result, not its crop coordinate.
+    bplcon4_denise_xor_val2 = 0;
+    for (int i = 0; i < 4; ++i)
+        loaded_pixs[i] = 1 + i / 2;
+    sprite_samples = collision_mask = internal_pixel_cnt = 0;
+    crop_start = 100;
+    crop_end = 0;
+    buf1 = output1; buf2 = output2;
+    lts_aga_collision_hires(20, 21, 0);
+    assert(output1[0] == 0x101 && output1[1] == 0x102);
+    assert(collision_mask == 0x06 && crop_start == 0 && crop_end == 5);
     currprefs.collision_level = 0;
     hresolution = 0;
     assert(!aga_subpixel_collisions());
@@ -486,7 +547,7 @@ int main() {
         aga_mode = render == lts_unaligned_aga;
         for (bool fetched : {false, true}) {
             bpl1dat_trigger = fetched;
-            samples = 0;
+            internal_pixel_cnt = 0;
             buf1 = output1; buf2 = output2;
             render(20, 21, 0);
             assert(output1[0] == (fetched ? 0x00445566u : 0x00112233u));
