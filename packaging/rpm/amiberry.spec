@@ -1,5 +1,4 @@
 %global _hardened_build 1
-%global debug_package %{nil}
 
 %bcond_with static_sdl_image
 %bcond_without libenet
@@ -83,6 +82,7 @@ cmake --install "_static_deps/build-sdl3-image"
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DWITH_STRIP=OFF \
     -DUSE_LIBSERIALPORT=ON \
     -DUSE_FFMPEG=ON \
 %if %{with static_sdl_image}
