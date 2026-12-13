@@ -510,7 +510,7 @@ static bool denise_lol_shift_enable;
 static int decode_specials, decode_specials_debug;
 static int *dpf_lookup, *dpf_lookup_no;
 static int denise_sprres, denise_spr_add, denise_spr_shiftsize;
-static int denise_xposmask, denise_xposmask_lores, denise_xposmask_mask_lores;
+static int denise_xposmask, denise_xposmask_mask_lores;
 static uae_u16 clxcon, clxcon2;
 static int clxcon_bpl_enable_o, clxcon_bpl_match_o;
 static int clxcon_bpl_enable, clxcon_bpl_match;
@@ -544,7 +544,8 @@ struct denise_spr
 	uae_u64 dataa64, datab64;
 	uae_u64 dataa64_delayed, datab64_delayed;
 	int xpos, xpos_lores;
-	int armed, armeds;
+	int armed; // One-based slot in dprspt, or zero when disarmed.
+	int armeds;
 	uae_u16 dataas, databs;
 	uae_u64 dataas64, databs64;
 	bool attached;
@@ -554,6 +555,9 @@ struct denise_spr
 };
 static struct denise_spr dspr[MAX_SPRITES];
 static struct denise_spr *dprspt[MAX_SPRITES + 1], *dprspts[MAX_SPRITES + 1];
+static constexpr uae_u16 SPRITE_XPOS_ARMED = 0x8000;
+static_assert(MAX_SPRITES == 8);
+static uae_u16 dprspt_xpos[MAX_SPRITES]; // Same order as dprspt; unused lanes are zero.
 static int denise_spr_nr_armed, denise_spr_nr_armeds;
 static bool denise_spr_may_have_zero_phase;
 static int sprite_lts_selected;
@@ -2984,87 +2988,82 @@ static bool aga_subpixel_collisions(void)
 			|| ((bplcon1_denise >> 8) & 0x33));
 }
 
+static inline int spr_nearest_distance(const uae_u16 *positions, int count, int current, int next, int alias)
+{
+	if (!count) {
+		return 0x7fffffff;
+	}
+#ifdef HAVE_NEON
+	// The arm bit offsets live lanes by 8192 in lores units. Biasing the
+	// two beam counters by the same amount leaves unused lanes behind them,
+	// including when the counter is briefly negative after a quick strobe.
+	const uint16x8_t coarse = vshrq_n_u16(vld1q_u16(positions), 2);
+	const uint16x8_t cnt = vdupq_n_u16((SPRITE_XPOS_ARMED >> 2) + current);
+	const uint16x8_t cnt_next = vdupq_n_u16((SPRITE_XPOS_ARMED >> 2) + next);
+	const auto distance = [&](uint16x8_t x) {
+		return vminq_u16(vsubq_u16(x, cnt), vsubq_u16(x, cnt_next));
+	};
+	const uint16x8_t bit = vdupq_n_u16(alias);
+	// A negative delta wraps high, so unsigned min chooses the lowest
+	// nonnegative distance to either alias and either comparator.
+	const unsigned nearest = vminvq_u16(alias
+		? vminq_u16(distance(vbicq_u16(coarse, bit)), distance(vorrq_u16(coarse, bit)))
+		: distance(coarse));
+	return nearest < 0x8000 ? (int)nearest : 0x7fffffff;
+#else
+	unsigned nearest = 0x7fffffff;
+	for (int i = 0; i < count; i++) {
+		const unsigned x = (positions[i] & (SPRITE_XPOS_ARMED - 1)) >> 2;
+		const unsigned low = x & ~alias;
+		const unsigned high = x | alias;
+		unsigned distance = std::min(low - current, low - next);
+		if (alias) {
+			distance = std::min(distance, std::min(high - current, high - next));
+		}
+		nearest = std::min(nearest, distance);
+	}
+	return (int)nearest;
+#endif
+}
+
 static void spr_nearest(void)
 {
-	int min = 0x7fffffff;
-	int cnt1 = denise_hcounter_new;
-	int cnt2 = denise_hcounter;
-	for (int i = 0; i < MAX_SPRITES; i++) {
-		struct denise_spr *s = &dspr[i];
-		if (s->armed) {
-			if (denise_xposmask_mask_lores) {
-				int diff = (s->xpos_lores & denise_xposmask_lores) - cnt1;
-				if (diff < 0) {
-					diff = (s->xpos_lores | denise_xposmask_mask_lores) - cnt1;
-				}
-				if (diff < min && diff >= 0) {
-					min = diff;
-				}
-				diff = (s->xpos_lores & denise_xposmask_lores) - cnt2;
-				if (diff < 0) {
-					diff = (s->xpos_lores | denise_xposmask_mask_lores) - cnt2;
-				}
-				if (diff < min && diff >= 0) {
-					min = diff;
-				}
-			} else {
-				int diff = s->xpos_lores - cnt1;
-				if (diff < min && diff >= 0) {
-					min = diff;
-				}
-				diff = s->xpos_lores - cnt2;
-				if (diff < min && diff >= 0) {
-					min = diff;
-				}
-			}
-		}
-	}
-	denise_spr_nearestcnt = min - 2;
-	if (aga_mode && denise_spr_nearestcnt > 0 && denise_spr_nearestcnt < 0x7fffffff) {
-		denise_spr_nearestcnt <<= aga_subpixel_collisions() ? RES_SUPERHIRES : hresolution;
+	denise_spr_nearestcnt = spr_nearest_distance(dprspt_xpos, denise_spr_nr_armed,
+		denise_hcounter, denise_hcounter_new, denise_xposmask_mask_lores) - 2;
+	if (aga_mode && denise_spr_nearestcnt > 0) {
+		// Keep the countdown's 32-bit wrap when there is no future match.
+		denise_spr_nearestcnt = (uae_s32)((uae_u32)denise_spr_nearestcnt
+			<< (aga_subpixel_collisions() ? RES_SUPERHIRES : hresolution));
 	}
 }
 
 // arm/disarm sprite
 static void spr_arm(struct denise_spr *s, int state)
 {
-	if (state) {
-		if (!s->armed) {
-			for (int i = 0; i < MAX_SPRITES; i++) {
-				if (dprspt[i] == NULL) {
-					dprspt[i] = s;
-					break;
-				}
-			}
-			denise_spr_nr_armed++;
-			if (denise_spr_nr_armed == 1 && !sprite_lts_selected) {
-				select_lts();
-			}
-			s->armed = 1;
-			spr_nearest();
+	if (state && !s->armed) {
+		const int i = denise_spr_nr_armed++;
+		dprspt[i] = s;
+		dprspt_xpos[i] = s->xpos | SPRITE_XPOS_ARMED;
+		if (i == 0 && !sprite_lts_selected) {
+			select_lts();
 		}
-	} else {
-		for (int i = 0; i < MAX_SPRITES; i++) {
-			if (dprspt[i] == s) {
-				dprspt[i] = NULL;
-				for (int j = i + 1; j < MAX_SPRITES; j++) {
-					if (!dprspt[j]) {
-						break;
-					}
-					dprspt[j - 1] = dprspt[j];
-					dprspt[j] = NULL;
-				}
-				break;
-			}
+		s->armed = i + 1;
+		spr_nearest();
+	} else if (!state && s->armed) {
+		int i = s->armed - 1;
+		--denise_spr_nr_armed;
+		for (; i < denise_spr_nr_armed; i++) {
+			dprspt[i] = dprspt[i + 1];
+			dprspt[i]->armed = i + 1;
+			dprspt_xpos[i] = dprspt_xpos[i + 1];
 		}
-		if (s->armed) {
-			denise_spr_nr_armed--;
-			if (denise_spr_nr_armed == 0 && denise_spr_nr_armeds == 0 && sprite_lts_selected) {
-				select_lts();
-			}
-			s->armed = 0;
-			s->shiftercopydone = false;
+		dprspt[i] = NULL;
+		dprspt_xpos[i] = 0;
+		if (denise_spr_nr_armed == 0 && denise_spr_nr_armeds == 0 && sprite_lts_selected) {
+			select_lts();
 		}
+		s->armed = 0;
+		s->shiftercopydone = false;
 	}
 }
 
@@ -3231,6 +3230,7 @@ static void sprwrite(int reg, uae_u16 v)
 		s->xpos = sprxp;
 		dspr[num & ~1].attached = (dspr[num | 1].ctl & 0x80) != 0;
 		if (s->armed) {
+			dprspt_xpos[s->armed - 1] = sprxp | SPRITE_XPOS_ARMED;
 			spr_nearest();
 		}
 	}
@@ -3804,7 +3804,6 @@ static void expand_fmode(uae_u16 v)
 	fmode_denise = v;
 	denise_xposmask = (v & 0x8000) ? 0x0ff : 0x1ff;
 	denise_xposmask_mask_lores = (v & 0x8000) ? 0x100 : 0x000;
-	denise_xposmask_lores = denise_xposmask;
 	denise_xposmask <<= 2;
 	denise_xposmask |= hresolution == RES_SUPERHIRES ? 3 : (hresolution == RES_HIRES ? 2 : 0);
 
@@ -3957,6 +3956,7 @@ void denise_reset(bool hard)
 			s->num = i;
 			s->armeds = 0;
 			dprspt[i] = NULL;
+			dprspt_xpos[i] = 0;
 			dprspts[i] = NULL;
 		}
 		denise_spr_nr_armed = 0;
@@ -6229,24 +6229,40 @@ static void matchsprites(int cnt)
 
 static void matchsprites2_aga(int cnt)
 {
-	int sidx = 0;
-	int xposmask = denise_xposmask | (aga_subpixel_collisions() ? 3 : 0);
-	while (dprspt[sidx]) {
-		struct denise_spr *sp = dprspt[sidx];
-		if (sp->armed) {
-			if ((cnt & xposmask) == (sp->xpos & xposmask)) {
-				if (sp->shiftercopydone) {
-					sp->shiftercopydone = false;
-				} else {
-					sp->dataas64 = sp->dataa64;
-					sp->databs64 = sp->datab64;
-					if (sp->dataas64 || sp->databs64) {
-						spr_arms(sp, 1);
-					}
-				}
+	const int xposmask = denise_xposmask | (aga_subpixel_collisions() ? 3 : 0);
+	const int target = cnt & xposmask;
+	const int position_mask = xposmask & (SPRITE_XPOS_ARMED - 1);
+#ifdef HAVE_NEON
+	const uint16x8_t positions = vld1q_u16(dprspt_xpos);
+	const uint16x8_t equal = vceqq_u16(vandq_u16(positions, vdupq_n_u16(position_mask)),
+		vdupq_n_u16(target));
+	// Keep the armed bit from each equal lane, then visit in dprspt order.
+	const uint8x8_t armed_equal = vshrn_n_u16(vandq_u16(equal, positions), 8);
+	uae_u64 matches = vget_lane_u64(vreinterpret_u64_u8(armed_equal), 0) & 0x8080808080808080ULL;
+	for (; matches; matches &= matches - 1) {
+#ifdef _MSC_VER
+		unsigned long bit;
+		_BitScanForward64(&bit, matches);
+#else
+		const int bit = __builtin_ctzll(matches);
+#endif
+		const int i = bit >> 3;
+#else
+	for (int i = 0; i < denise_spr_nr_armed; i++) {
+		if ((dprspt_xpos[i] & position_mask) != target) {
+			continue;
+		}
+#endif
+		struct denise_spr *sp = dprspt[i];
+		if (sp->shiftercopydone) {
+			sp->shiftercopydone = false;
+		} else {
+			sp->dataas64 = sp->dataa64;
+			sp->databs64 = sp->datab64;
+			if (sp->dataas64 || sp->databs64) {
+				spr_arms(sp, 1);
 			}
 		}
-		sidx++;
 	}
 }
 

@@ -329,27 +329,74 @@ int main() {
 
     def test_aga_fine_scroll_and_sprite_comparisons_keep_hardware_positions(self):
         text = source("src/drawing.cpp")
+        state = text[text.index("struct denise_spr\n{"):text.index("static uae_u16 bplcoltable[256];")]
         run_cpp(r"""
-constexpr int RES_SUPERHIRES = 2;
-bool aga_mode = true, ecs_denise;
+#include <algorithm>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define HAVE_NEON
+#endif
+constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2;
+bool aga_mode = true, ecs_denise, denise_ecsshres;
 struct { int collision_level = 3; } currprefs;
-int hresolution, denise_res, denise_spr_nr_armed = 1, denise_spr_nr_armeds;
+int hresolution, denise_res;
 int bplcon1_denise, bplcon1_shift[2], bplcon1_shift_full[2];
 int bplcon1_shift_full_masked[2], bplcon1_shift_mask, bplcon1_shift_mask_full;
 int fetchmode_mask_denise = 15, reswitch_unalign;
 bool lts_request;
-int denise_xposmask = 0x7fe, matches;
-struct denise_spr {
-    bool armed, shiftercopydone;
-    int xpos;
-    uae_u64 dataas64, databs64, dataa64, datab64;
-} sprite;
-denise_spr *dprspt[2] = {&sprite, nullptr};
-void spr_arms(denise_spr *, int state) { assert(state == 1); matches++; }
-""" + function(text, "static bool aga_subpixel_collisions(") +
-                function(text, "static void update_bplcon1(") +
-                function(text, "static void matchsprites2_aga(") + r"""
+int denise_xposmask, denise_xposmask_mask_lores;
+int denise_hcounter, denise_hcounter_new, denise_spr_nearestcnt;
+void select_lts() {}
+""" + state + "".join(function(text, signature) + "\n" for signature in (
+            "static bool aga_subpixel_collisions(",
+            "static inline int spr_nearest_distance(",
+            "static void spr_nearest(",
+            "static void spr_arm(",
+            "static void spr_arms(",
+            "static void sprwrite(",
+            "static void update_bplcon1(",
+            "static void matchsprites2_aga(",
+        )) + r"""
+static int reference_nearest(const int *x, int count, int current, int next, int alias) {
+    int nearest = 0x7fffffff;
+    for (int i = 0; i < count; ++i)
+        for (int cnt : {current, next}) {
+            int diff = x[i] - cnt;
+            if (alias) {
+                diff = (x[i] & 255) - cnt;
+                if (diff < 0)
+                    diff = (x[i] | 256) - cnt;
+            }
+            if (diff >= 0)
+                nearest = std::min(nearest, diff);
+        }
+    return nearest;
+}
+
 int main() {
+    // All list sizes, both aliases, independent current/new positions,
+    // a negative fast-mode strobe position, wrap, and no eligible lane.
+    uae_u32 rng = 0x1397bde;
+    for (int trial = 0; trial < 64; ++trial) {
+        int x[] = {0, 1, 253, 254, 255, 256, 257, 511};
+        if (trial)
+            for (int &position : x) {
+                rng = rng * 1664525u + 1013904223u;
+                position = (rng >> 16) & 511;
+            }
+        for (int count = 0; count <= MAX_SPRITES; ++count) {
+            uae_u16 packed[MAX_SPRITES]{};
+            for (int i = 0; i < count; ++i)
+                packed[i] = SPRITE_XPOS_ARMED | (x[i] << 2) | (i & 3);
+            for (int alias : {0, 256})
+                for (int current : {-8, -1, 0, 1, 254, 255, 256, 257, 510, 511})
+                    for (int next : {-8, -1, 0, 1, 254, 255, 256, 257, 510, 511})
+                        assert(spr_nearest_distance(packed, count, current, next, alias)
+                            == reference_nearest(x, count, current, next, alias));
+        }
+    }
+
+    auto &sprite = dspr[0];
     for (hresolution = 0; hresolution <= 2; ++hresolution)
         for (int fine = 0; fine < 4; ++fine) {
             bplcon1_denise = fine << 8;
@@ -357,13 +404,64 @@ int main() {
             assert(bplcon1_shift_full[0] == fine);
             assert(bplcon1_shift_full_masked[0] == (fine & ~(3 >> hresolution)));
             denise_xposmask = 0x7fc | (3 & ~(3 >> hresolution));
-            sprite = {true, false, 80 + fine, 0, 0, 1, 0};
-            matches = 0;
+            sprwrite(0, 10);
+            sprwrite(2, (fine & 2 ? 0x10 : 0) | (fine & 1 ? 8 : 0));
+            sprite.dataas64 = 0;
+            sprite.dataa64 = 1;
+            spr_arm(&sprite, 1);
+            for (denise_hcounter = 16; denise_hcounter <= 21; ++denise_hcounter) {
+                denise_hcounter_new = denise_hcounter;
+                spr_nearest();
+                const int corrected[] = {8, 4, 0, -1, -2, -12};
+                assert(denise_spr_nearestcnt == corrected[denise_hcounter - 16]);
+            }
             for (int cnt = 80; cnt < 84; ++cnt) {
                 matchsprites2_aga(cnt);
-                assert(matches == (cnt >= 80 + fine ? 1 : 0));
+                assert(sprite.dataas64 == (cnt >= 80 + fine ? 1u : 0u));
+            }
+            spr_arms(&sprite, 0);
+            spr_arm(&sprite, 0);
+        }
+
+    // CTL removes a middle entry, POS moves a compacted entry, and the
+    // disarmed entry is appended on rearm. Hits must use that list order.
+    hresolution = bplcon1_denise = 0;
+    for (int num : {6, 0, 4, 1, 7, 3, 2, 5}) {
+        sprwrite(num * 8, num & 1 ? 0 : 0x80);
+        sprwrite(num * 8 + 2, num & 2 ? 8 : 0);
+        spr_arm(&dspr[num], 1);
+    }
+    sprwrite(2, 0);
+    sprwrite(4 * 8, 0x81);
+    spr_arm(&dspr[0], 1);
+    for (int collision : {0, 3}) {
+        currprefs.collision_level = collision;
+        for (int high_mask : {0x3fc, 0x7fc}) {
+            denise_xposmask = high_mask;
+            for (int cnt : {0, 1, 2, 7, 8, 1024, 1025, 1032, 2047}) {
+                for (int num = 0; num < MAX_SPRITES; ++num) {
+                    auto &s = dspr[num];
+                    spr_arms(&s, 0);
+                    s.dataa64 = num == 3 ? 0 : num + 1;
+                    s.dataas64 = 0xffff;
+                    s.shiftercopydone = num == 7;
+                }
+                matchsprites2_aga(cnt);
+                int matched = 0;
+                for (int num : {6, 4, 1, 7, 3, 2, 5, 0}) {
+                    const int x = (num & 1 ? 0 : 1024) + (num == 4 ? 8 : 0) + (num & 2 ? 1 : 0);
+                    const int mask = high_mask | (collision ? 3 : 0);
+                    const bool hit = (cnt & mask) == (x & mask);
+                    const auto &s = dspr[num];
+                    assert(s.dataas64 == (hit && num != 7 ? s.dataa64 : 0xffff));
+                    assert(s.shiftercopydone == (num == 7 && !hit));
+                    if (hit && num != 7 && num != 3)
+                        assert(dprspts[matched++] == &s);
+                }
+                assert(!dprspts[matched]);
             }
         }
+    }
 }
 """)
 
