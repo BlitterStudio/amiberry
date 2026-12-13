@@ -42,6 +42,11 @@ def function(text, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
+def cpu_request_modes(text):
+    constant = re.search(r"^static constexpr uae_u32 CPU_THREAD_REQUEST_IACK\b.*$", text, re.M)[0]
+    return constant + "\n" + function(text, "static inline bool cpu_thread_request_pending(") + "\n"
+
+
 def served_credit(text):
     """The progress credit of served requests (newcpu.cpp): what
     service_cpu_indirect_request() adds to and the chipset loop takes."""
@@ -1167,7 +1172,7 @@ int clock_reads, spins, requests;
 void cpu_thread_spin_pause() { ++spins; }
 bool cpu_worker;
 uae_u32 cpu_thread_blit_held;
-""" + declarations + kick_state +
+""" + declarations + kick_state + cpu_request_modes(text) +
                 function(text, "static bool cpu_thread_jit_total(") +
                 function(text, "static uae_s64 cpu_thread_progress(") +
                 function(text, "static bool cpu_thread_unpaced(") +
@@ -1938,7 +1943,7 @@ int main() {
 
     def test_threaded_cpu_mailbox_completes_during_mode_changes(self):
         text = source("src/newcpu.cpp")
-        run_cpp(r"""
+        run_cpp(cpu_request_modes(text) + r"""
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
@@ -1962,7 +1967,7 @@ volatile uae_atomic cpu_thread_indirect_mode = 0xff;
 std::atomic<unsigned> lost_wakeups, worker_sleeps;
 bool missed(uae_sem_t *s) {
     uae_u32 mode = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_SEQ_CST);
-    return s == &cpu_request_sema ? mode == 1 || mode == 2 : mode >= 0xfd;
+    return s == &cpu_request_sema ? cpu_thread_request_pending(mode) : mode >= 0xfd;
 }
 void uae_sem_trywait_delay(uae_sem_t *s, int ms) {
     if (s == &cpu_reply_sema) ++worker_sleeps;
@@ -1991,6 +1996,10 @@ void cpu_thread_diag_log_wait(uae_u64) {}
 void cpu_thread_spin_pause() { std::this_thread::yield(); }
 int bankindex(uaecptr) { return 0; }
 void hardware_exception2(uaecptr, uae_u32, bool, bool, int) { throw 2; }
+int device_check_intrevector(int vector) {
+    assert(!worker);
+    return vector == 25 ? 225 : vector;
+}
 unsigned reads, writes;
 uae_u32 stored;
 uae_u32 read(uaecptr addr) {
@@ -2051,6 +2060,7 @@ struct { uae_atomic pending; } cpu_thread_uae_kick;
                 function(text, "static inline void cpu_thread_wait_reply(") +
                 wake_main(text) +
                 function(text, "static inline void cpu_thread_post_request(") +
+                function(text, "static int cpu_thread_iack(") +
                 function(text, "static inline void cpu_thread_post_reply(") +
                 function(text, "static bool cpu_thread_main_has_work(") +
                 function(text, "static bool cpu_thread_limiter_has_work(") +
@@ -2082,7 +2092,10 @@ int main() {
                 assert(exc == (address == 1 ? 2 : 3));
             }
         }
-        // A fault response must not poison the next successful transaction.
+        // Interrupt acknowledge also completes with a pending mode change.
+        assert(cpu_thread_iack(25) == 225);
+        assert(cpu_thread_iack(26) == 26);
+        // Neither the fault nor the interrupt reply poisons the next read.
         assert(process_cpu_indirect_memory_read(0, 2) == 99);
         done = true;
     });
@@ -2107,7 +2120,7 @@ int main() {
         if (service_cpu_indirect_request())
             continue;
         cpu_thread_main_sleep(1);
-        if (__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE) <= 2
+        if (cpu_thread_request_pending(__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE))
             && ++served % 8 == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
