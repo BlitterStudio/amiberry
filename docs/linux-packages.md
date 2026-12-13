@@ -16,7 +16,7 @@ curl -fsSL https://packages.amiberry.com/install.sh | sudo sh
 ```
 
 This script auto-detects your distribution and configures the repository.
-After setup, install with `sudo apt install amiberry` (Debian/Ubuntu) or `sudo dnf install amiberry` (Fedora).
+After setup, install with `sudo apt install amiberry` (Debian/Ubuntu) or `sudo dnf install amiberry` (Fedora/AlmaLinux 10).
 
 ---
 
@@ -94,6 +94,27 @@ sudo dnf update amiberry
 
 ---
 
+## Manual Installation — AlmaLinux 10 (EL10)
+
+Amiberry on AlmaLinux 10 requires the EPEL repository for runtime dependencies (such as FFmpeg and PortMidi):
+
+```bash
+# Enable EPEL
+sudo dnf install -y epel-release
+
+# Add repository
+sudo curl -fsSL https://packages.amiberry.com/rpm/el10/amiberry.repo \
+  -o /etc/yum.repos.d/amiberry.repo
+
+# Import GPG key
+sudo rpm --import https://packages.amiberry.com/gpg.asc
+
+# Install
+sudo dnf install amiberry
+```
+
+---
+
 ## AppImage
 
 Each GitHub release publishes `Amiberry-<version>-x86_64.AppImage` for Intel and AMD systems and `Amiberry-<version>-aarch64.AppImage` for 64-bit ARM systems, with a corresponding `.zsync` file for each image. Download the matching image from the [GitHub releases page](https://github.com/BlitterStudio/amiberry/releases/latest), make it executable, and run it:
@@ -147,6 +168,7 @@ The AppImage uses your system's certificate store for update checks and download
 | Debian | 13 (Trixie) | trixie | amd64, arm64 |
 | Raspberry Pi OS | Bookworm, Trixie | bookworm, trixie | arm64 |
 | Fedora | 45 | rpm | x86_64, aarch64 |
+| AlmaLinux | 10 (EL10) | rpm/el10 | x86_64, x86_64_v2, aarch64 |
 
 The install script also maps compatible derivatives to the matching base suite:
 

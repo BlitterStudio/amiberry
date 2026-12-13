@@ -240,7 +240,7 @@ EOF
     echo "  sudo apt install amiberry"
 else
     case "$ID" in
-    fedora|rhel|centos|rocky|almalinux)
+    fedora)
         echo "Detected ${PRETTY_NAME}"
         
         # Install curl if not available
@@ -260,10 +260,41 @@ else
         echo "Repository configured! Install Amiberry with:"
         echo "  sudo dnf install amiberry"
         ;;
+
+    almalinux|rhel|centos|rocky)
+        echo "Detected ${PRETTY_NAME}"
+        MAJOR=$(echo "${VERSION_ID:-0}" | cut -d. -f1)
+        if [ "${MAJOR:-0}" != "10" ]; then
+            echo "Error: the Amiberry RPM repository only publishes EL10 packages (detected version ${VERSION_ID:-unknown})."
+            echo "For other versions, consider Flatpak or AppImage: https://packages.amiberry.com"
+            exit 1
+        fi
+
+        # Runtime dependencies (such as FFmpeg and PortMidi) come from EPEL
+        echo "Enabling EPEL repository..."
+        dnf install -y epel-release
+
+        # Install curl if not available
+        if ! command -v curl >/dev/null 2>&1; then
+            dnf install -y curl
+        fi
+
+        # Download EL10 .repo file
+        echo "Installing Amiberry EL10 repository..."
+        curl -fsSL "${REPO_BASE}/rpm/el10/amiberry.repo" -o /etc/yum.repos.d/amiberry.repo
+
+        # Import GPG key
+        echo "Importing GPG signing key..."
+        rpm --import "$GPG_ASC_URL"
+
+        echo ""
+        echo "Repository configured! Install Amiberry with:"
+        echo "  sudo dnf install amiberry"
+        ;;
     
     *)
         echo "Error: Unsupported distribution: $ID"
-        echo "Supported: Ubuntu (22.04+), Debian (12+), Devuan (5+), Fedora"
+        echo "Supported: Ubuntu (22.04+), Debian (12+), Devuan (5+), Fedora, AlmaLinux (10)"
         echo "Also supported through compatible suites: Linux Mint, LMDE,"
         echo "Elementary OS, Pop!_OS, Zorin OS, Parrot OS, and SparkyLinux"
         echo "Other Debian/Ubuntu-based systems can name a suite with"
