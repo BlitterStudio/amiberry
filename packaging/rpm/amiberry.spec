@@ -2,8 +2,8 @@
 %global debug_package %{nil}
 
 Name:           amiberry
-Version:        8.6.0
-Release:        1%{?dist}
+Version:        %{?amiberry_version}%{!?amiberry_version:8.6.0}
+Release:        %{?amiberry_release}%{!?amiberry_release:1}%{?dist}
 Summary:        Optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms
 
 License:        GPL-3.0-or-later
@@ -50,6 +50,9 @@ titles, RetroArch integration, custom controller mappings, and more.
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+%if 0%{?qemu_uae_plugin:1}
+    -DQEMU_UAE_PLUGIN=%{qemu_uae_plugin} \
+%endif
     -DCMAKE_INSTALL_PREFIX=%{_prefix}
 %cmake_build
 
