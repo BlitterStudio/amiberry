@@ -377,6 +377,7 @@ int main() {
 #define BLANK_COLOR 0
 #define NOINLINE
 constexpr int CMODE_HAM = 1, SPRITE_NEAREST_MIN = -3;
+uae_u64 bplxdat3_64[8];
 int denise_spr_nearestcnt, decoded_samples;
 bool aga_mode = true;
 struct { int collision_level = 3, gfx_lores_mode = 0; } currprefs;
@@ -436,7 +437,8 @@ void track_autoscale_picture_span(int start, int end) {
     if (start < crop_start) crop_start = start;
     if (end > crop_end) crop_end = end;
 }
-uae_u8 denise_sprite_colour(uae_u8 p, uae_u32) { return p; }
+bool playfield_has_priority;
+uae_u8 denise_sprite_colour(uae_u8 p, uae_u32) { return playfield_has_priority ? 0 : p; }
 uae_u32 filter_pixel(uae_u32 p, uae_u32) { return p; }
 int denise_hstrt_lores = -1, denise_hstop_lores = -1, bplcon1_shift[2], bplcon1_shift_mask;
 bool exthblankon_ecsonly, denise_csync_blanken, denise_csync_blanken2, denise_vblank_active;
@@ -528,6 +530,16 @@ int main() {
     lts_aga_collision_hires(20, 21, 0);
     assert(output1[0] == 0x101 && output1[1] == 0x102);
     assert(collision_mask == 0x06 && crop_start == 0 && crop_end == 5);
+    // Priority hides the sprite colour, not its collision against either
+    // repeated playfield sample. Both output latches take the playfield.
+    playfield_has_priority = true;
+    for (int i = 0; i < 4; ++i)
+        loaded_pixs[i] = 1 + i / 2;
+    sprite_samples = collision_mask = internal_pixel_cnt = 0;
+    buf1 = output1; buf2 = output2;
+    lts_aga_collision_hires(20, 21, 0);
+    assert(output1[0] == 1 && output1[1] == 2 && collision_mask == 0x06);
+    playfield_has_priority = false;
     // Opaque sprites hide the colour but must not stop the four HAM updates.
     bplmode = bplmode_new = CMODE_HAM;
     currprefs.gfx_lores_mode = 1;
@@ -614,12 +626,14 @@ uae_u8 loaded_pix, loaded_pixs[4];
             function(drawing, "static inline void advance_aga_bitplanes(") +
             function(drawing, "static NOINLINE void advance_aga_bitplane_burst(") + r"""
 int main() {
-    constexpr int start = 60;
+    for (const int start : {4, 60, 124})
     for (const int step : {1, 2, 4})
     for (const bool split : {false, true})
     for (const bool wide : {false, true})
     for (const int planes : {0, 3, 8})
     for (int phase = 0; phase < 4; ++phase)
+    for (int odd_phase = 0; odd_phase < (split ? 4 : 1); ++odd_phase)
+    for (int pending = 0; pending < (split ? 4 : 2); ++pending)
     for (int reload = -1; reload < 5; ++reload) {
         const auto init = [&] {
             denise_res_size = step;
@@ -627,16 +641,16 @@ int main() {
             denise_bplfmode64 = wide;
             denise_planes = planes;
             bplshiftcnt[0] = phase;
-            bplshiftcnt[1] = split ? 3 - phase : phase;
-            bpldat_copy[0] = reload >= 0;
-            bpldat_copy[1] = reload >= 0;
+            bplshiftcnt[1] = split ? odd_phase : phase;
+            bpldat_copy[0] = pending & 1;
+            bpldat_copy[1] = split ? (pending & 2) != 0 : bpldat_copy[0];
             bplcon1_shift_full[0] = (start + reload) & bplcon1_shift_mask_full;
             bplcon1_shift_full[1] = (start + reload + 1) & bplcon1_shift_mask_full;
             for (int i = 0; i < 8; ++i) {
-                bplxdat3_64[i] = 0x9000000090000000ULL >> i;
+                bplxdat3_64[i] = 0xd0000000d0000000ULL >> (i % 3);
                 bplxdat2_64[i] = 0xc0000000c0000000ULL >> (7 - i);
             }
-            loaded_pix = getbpl_aga();
+            loaded_pix = getbpl_aga() ^ 0xff;
         };
         init();
         uae_u8 expected_pixels[4];

@@ -7636,6 +7636,48 @@ static inline void advance_aga_bitplanes(int cnt, int shift_size)
 static NOINLINE void advance_aga_bitplane_burst(int cnt)
 {
 	constexpr int slots = 1 << RES_SUPERHIRES;
+	bool split_no_reload = denise_odd_even && denise_res_size == 1;
+	if (split_no_reload) {
+		for (int parity = 0; parity < 2; ++parity) {
+			if (bpldat_copy[parity]
+				&& ((bplcon1_shift_full[parity] - cnt) & bplcon1_shift_mask_full) < slots) {
+				split_no_reload = false;
+				break;
+			}
+		}
+	}
+	if (split_no_reload) {
+		const int even_at = slots - 1 - bplshiftcnt[0];
+		const int odd_at = slots - 1 - bplshiftcnt[1];
+		const int first_at = std::min(even_at, odd_at);
+		const int last_at = std::max(even_at, odd_at);
+		const auto before = loaded_pix;
+		uae_u8 first;
+		if (even_at == odd_at) {
+			shift_aga_bitplanes();
+			first = loaded_pix = getbpl_aga();
+		} else {
+			const auto mask = denise_bplfmode64 ? ~uae_u64{0} : ~(uae_u64{1} << 31);
+			const int first_parity = even_at < odd_at ? 0 : 1;
+			unsigned early = 0, late = 0;
+			// Each parity shifts once. Gather both post-edge pixels in
+			// one pass, including the still-unshifted parity at the first edge.
+			for (int plane = 0; plane < 8; ++plane) {
+				const auto data = bplxdat3_64[plane];
+				const unsigned shifted = (data >> 62) & 1;
+				const unsigned previous = data >> 63;
+				early |= ((plane & 1) == first_parity ? shifted : previous) << plane;
+				late |= shifted << plane;
+				bplxdat3_64[plane] = (data & mask) << 1;
+			}
+			first = early;
+			loaded_pix = late;
+		}
+		for (int i = 0; i < slots; ++i) {
+			loaded_pixs[i] = i >= last_at ? loaded_pix : i >= first_at ? first : before;
+		}
+		return;
+	}
 	if (denise_odd_even || denise_res_size != 1) {
 		for (int i = 0; i < slots; ++i) {
 			advance_aga_bitplanes(cnt + i, denise_res_size);
@@ -7861,33 +7903,46 @@ static void lts_aga_stable_hires(int cnt, int h)
 	const bool ham = bitplanes && bplmode == CMODE_HAM;
 	const auto background = blank ? BLANK_COLOR : bordercolor;
 	uae_u32 previous_sprite = 0;
-	uae_u8 previous_sprite_bpl = 0, previous_sprite_colour = 0;
+	int previous_bpl = -1;
+	uae_u8 spix = 0, genlock = 0;
+	uae_u32 colour = background;
 	uae_u32 bplcollisions = 0;
+	int first_sprite = slots, last_sprite = 0;
 	for (int i = 0; i < slots; ++i) {
 		const auto pix = bpl[i];
 		const auto sv = visible_sprites ? sprites[i] : 0;
-		uae_u8 spix = 0;
-		if (sv) {
-			denise_track_sprites_aga(sv, start + i);
-			if (sv != previous_sprite || pix != previous_sprite_bpl) {
-				previous_sprite = sv;
-				previous_sprite_bpl = pix;
+		if (sv & (0xfe << 16)) {
+			first_sprite = std::min(first_sprite, i);
+			last_sprite = i;
+		}
+		// In this event-free span identical raw pairs have identical
+		// colours and only set the same sticky collision bits.
+		if (pix != previous_bpl || sv != previous_sprite) {
+			previous_bpl = pix;
+			previous_sprite = sv;
+			spix = 0;
+			if (sv) {
 				denise_collide_sprites(pix, sv);
-				previous_sprite_colour = denise_sprite_colour(pix, sv);
+				spix = denise_sprite_colour(pix, sv);
 			}
-			spix = previous_sprite_colour;
+			if (bitplanes) {
+				bplcollisions |= bplcoltable[pix];
+			}
+			colour = spix ? denise_colors.acolors[spix] : bitplanes && !ham ? decode_pixel_aga(pix) : background;
+			genlock = spix ? spix : blank ? 0xff : pix;
 		}
-
-		uae_u32 colour = background;
-		if (bitplanes) {
-			bplcollisions |= bplcoltable[pix];
-			// An opaque sprite can hide colour, but never a HAM update.
-			if (!spix || ham) {
-				colour = decode_pixel_aga(pix);
+		// HAM consumes every sample, even underneath an opaque sprite.
+		if (ham) {
+			const auto decoded = decode_pixel_aga(pix);
+			if (!spix) {
+				colour = decoded;
 			}
 		}
-		dtbuf[h][i] = spix ? denise_colors.acolors[spix] : colour;
-		dtgbuf[h][i] = spix ? spix : blank ? 0xff : pix;
+		dtbuf[h][i] = colour;
+		dtgbuf[h][i] = genlock;
+	}
+	if (first_sprite < slots) {
+		track_autoscale_picture_span(start + first_sprite, start + last_sprite + (1 << hresolution_inv));
 	}
 	clxdat |= bplcollisions;
 	if (!blank) {
