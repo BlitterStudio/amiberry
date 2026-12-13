@@ -77,6 +77,15 @@ if grep -q '^input\.1\.' "$work/headerless-input_err.txt"; then
 	exit 1
 fi
 
+# Network targets use a backend name, not a hardfile path, and attach only to SCSI.
+printf 'uaehf0=net,rw,:HD_test,0,0,0,512,0,,scsi4_a2091\nuaehf1=net1,rw,:slirp,0,0,0,512,0,,uae0\n' > "$work/scsinet.uae"
+"$bin" --dump-config -f "$work/scsinet.uae" > "$work/scsinet.txt" 2>/dev/null
+check "$work/scsinet.txt" '^uaehf0=net0,rw,:HD_test,0,0,0,512,0,,scsi4_a2091'
+if grep -q '^uaehf[0-9][0-9]*=net1,' "$work/scsinet.txt"; then
+	echo "SCSI network target accepted on a non-SCSI controller" >&2
+	exit 1
+fi
+
 # Defaults-only dump: header present, exits cleanly.
 "$bin" --dump-config > "$work/def.txt" 2> "$work/def_err.txt"
 check "$work/def.txt" '^; --dump-config: resolved configuration'

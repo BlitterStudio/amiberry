@@ -223,6 +223,7 @@ extern int decode_cloanto_rom_do(uae_u8 *mem, int size, int real_size);
 #define ROMTYPE_512KWOM		0x00100096
 #define ROMTYPE_AIDE		0x00100097
 #define ROMTYPE_ATONCE		0x00100098
+#define ROMTYPE_A4092		0x00100099
 
 #define ROMTYPE_NOT			0x00800000
 #define ROMTYPE_QUAD		0x01000000

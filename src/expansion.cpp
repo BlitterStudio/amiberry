@@ -5694,6 +5694,12 @@ const struct expansionromtype expansionroms[] = {
 		0, 0, 0, false, NULL,
 		true, 0, a4091_settings
 	},
+	{
+		_T("a4092"), _T("A4092"), _T("SCSI.me"),
+		NULL, ncr710_a4092_autoconfig_init, NULL, a4092_add_scsi_unit, ROMTYPE_A4092, 0, 0, BOARD_AUTOCONFIG_Z3, false,
+		NULL, 0,
+		false, EXPANSIONTYPE_SCSI
+	},
 #endif
 	{
 		_T("comspec"), _T("SA series"), _T("Comspec Communications"),
@@ -6919,8 +6925,8 @@ static const struct cpuboardsubtype macrosystem_sub[] = {
 	{
 		_T("Falcon 040"),
 		_T("Falcon040"),
-		ROMTYPE_CB_FALCON40, 0,
-		0, 0,
+		ROMTYPE_CB_FALCON40, 0, 4,
+		NULL, 0,
 		0,
 		128 * 1024 * 1024,
 	},
@@ -7086,8 +7092,8 @@ static const struct cpuboardsubtype hardital_sub[] = {
 	{
 		_T("TQM"),
 		_T("tqm"),
-		ROMTYPE_CB_TQM, 0,
-		0, 0,
+		ROMTYPE_CB_TQM, 0, 3,
+		NULL, 0,
 		BOARD_MEMORY_HIGHMEM,
 		128 * 1024 * 1024,
 	},

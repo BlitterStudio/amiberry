@@ -191,6 +191,7 @@ struct wh {
 #define UAEDEV_HDF 1
 #define UAEDEV_CD 2
 #define UAEDEV_TAPE 3
+#define UAEDEV_NET 4
 
 #define HD_LEVEL_SCSI_1 0
 #define HD_LEVEL_SCSI_2 1

@@ -146,6 +146,15 @@ bool scsi_emulate_analyze (struct scsi_data *sd)
 	data_len = sd->data_len;
 	data_len2 = 0;
 	cmd_len = scsicmdsizes[sd->cmd[0] >> 5];
+	if (sd->device_type == UAEDEV_NET) {
+		sd->cmd_len = cmd_len;
+		if (!scsi_net_analyze(sd->cmd, &sd->data_len, &sd->direction))
+			goto nocmd;
+		if (sd->data_len == 0)
+			sd->direction = 0;
+		scsi_grow_buffer(sd, sd->data_len);
+		return true;
+	}
 	if (sd->hdhfd && sd->hdhfd->ansi_version < 2 && cmd_len > 10)
 		goto nocmd;
 	sd->cmd_len = cmd_len;
@@ -470,6 +479,18 @@ void scsi_emulate_cmd(struct scsi_data *sd)
 			}
 		}
 
+	} else if (sd->device_type == UAEDEV_NET) {
+
+		if (handle_ca(sd)) {
+			if (sd->cmd[0] == 0x03) { /* REQUEST SENSE */
+				copysense(sd);
+			} else {
+				sd->status = scsi_net_emulate(sd->net, sd->cmd, sd->buffer,
+					&sd->data_len, sd->reply, &sd->reply_len, sd->sense, &sd->sense_len);
+				copyreply(sd);
+			}
+		}
+
 	} else if (sd->device_type == UAEDEV_DIR) {
 
 		uae_u32 ua = 0;
@@ -628,6 +649,7 @@ void scsi_free(struct scsi_data *sd)
 		sd->cd_emu_unit = -1;
 	}
 	tape_free (sd->tape);
+	net_free(sd->net);
 	xfree(sd->buffer);
 	xfree(sd);
 }
@@ -719,6 +741,20 @@ int add_scsi_tape (struct scsi_data **sd, int ch, const TCHAR *tape_directory, b
 
 int add_scsi_device(struct scsi_data **sd, int ch, struct uaedev_config_info *ci, struct romconfig *rc)
 {
+	if (ci->type == UAEDEV_NET) {
+		free_scsi(*sd);
+		auto *net = xcalloc(struct scsi_data, 1);
+		net->id = ch;
+		net->nativescsiunit = -1;
+		net->cd_emu_unit = -1;
+		net->blocksize = 512;
+		net->device_type = UAEDEV_NET;
+		net->uae_unitnum = ci->device_emu_unit;
+		net->net = net_alloc(ci->uae_unitnum, ci->rootdir);
+		allocscsibuf(net);
+		*sd = net;
+		return 1;
+	}
 	if (ci->type == UAEDEV_CD)
 		return add_scsi_cd(sd, ch, ci->device_emu_unit);
 	else if (ci->type == UAEDEV_TAPE)

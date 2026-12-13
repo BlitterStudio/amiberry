@@ -28,6 +28,7 @@
 #include "gensound.h"
 #include "picasso96.h"
 #include "filesys.h"
+#include "gayle.h"
 #ifdef AMIBERRY
 #ifndef LIBRETRO
 #include "mhi_host.h"
@@ -1532,6 +1533,7 @@ static uae_u32 uaelib_demux_common(TrapContext *ctx, uae_u32 ARG0, uae_u32 ARG1,
 			trap_set_dreg(ctx, 1, d1);
 			return d0;
 		}
+		case GAYLE_PCMCIA_HOTPLUG_FN: return gayle_pcmcia_hotplug(ARG1);
 #ifdef AMIBERRY
 		case 88:
 			return emulib_execute_on_host(ctx, ARG1);

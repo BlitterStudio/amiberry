@@ -68,6 +68,13 @@ platforms your product depends on exist because of community and corporate suppo
 - **Auto-Update** — Built-in update checker with SHA256-verified downloads
 - **RetroArch Ready** — Seamless controller mapping for RetroArch setups
 
+### Expansion and serial options
+
+- **A4092:** Select the A4092 Zorro III SCSI controller under Expansions and supply a board ROM. Guest flash writes go to a per-board `.flash` file beside the supplied ROM, not to the ROM itself.
+- **DaynaPORT / AmigaNET:** Attach a network target in a `.uae` file, for example `uaehf0=net0,rw,:slirp,0,0,0,512,0,,scsi4_a2091` for an enabled A2091 at SCSI ID 4. Use `scsidayna.device` in the guest. Only one emulated network card can use SLIRP at a time.
+- **PCMCIA:** On the default Amiga keyboard layout, press **End+F7** to insert the configured card or **End+Shift+F7** to eject it. Insertion waits until the card has been out for half a second of emulated time.
+- **Serial logging:** Set `serial_port=FILE:<path>` in a `.uae` file to create or append an output log. A bare path also works for an existing regular file or, on POSIX hosts, a named FIFO.
+
 ## Quick Install
 
 ### Linux

@@ -563,6 +563,7 @@ const char* mount_kind_name(const uaedev_config_info& ci)
 	case UAEDEV_HDF: return "hdf";
 	case UAEDEV_CD: return "cd";
 	case UAEDEV_TAPE: return "tape";
+	case UAEDEV_NET: return "net";
 	default: return nullptr;
 	}
 }
