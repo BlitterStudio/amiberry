@@ -42,6 +42,34 @@ def function(text, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
+def aga_stable_hires(text):
+    return function(text, "struct AgaStableSample") + ";\n" + "\n".join(
+        function(text, sig) for sig in (
+            "static inline AgaStableSample compose_aga_stable_sample(",
+            "static NOINLINE void lts_aga_stable_hires_samples(",
+            "static void lts_aga_stable_hires(int cnt,",
+            "static void lts_aga_collision_hires(int cnt,",
+        )
+    ) + "\n"
+
+
+def aga_sprite_burst(text):
+    return function(text, "enum AgaSpriteBurstEvent") + ";\n" + "\n".join(
+        function(text, sig) for sig in (
+            "static inline bool aga_sprite_half_without_match(",
+            "static inline bool aga_sprite_half_lores_clock(",
+            "static inline uae_u32 aga_sprite_burst_sample(",
+            "static inline int aga_sprite_burst_next_pixel(",
+            "static inline unsigned aga_sprite_burst_shift(",
+            "static inline uae_u64 aga_sprite_burst_shift_mask(",
+            "static inline bool denise_sprite_burst_aga(",
+            "static inline void denise_sprite_burst_event_aga(",
+            "static inline void denise_sprite_burst_events_aga(",
+            "static inline bool denise_sprite_uniform_half_aga(",
+        )
+    ) + "\n"
+
+
 def cpu_request_modes(text):
     constant = re.search(r"^static constexpr uae_u32 CPU_THREAD_REQUEST_IACK\b.*$", text, re.M)[0]
     return constant + "\n" + function(text, "static inline bool cpu_thread_request_pending(") + "\n"
@@ -468,6 +496,7 @@ int main() {
     def test_denise_collision_sampling_and_unaligned_borderblank(self):
         text = source("src/drawing.cpp")
         run_cpp(r"""
+#include <algorithm>
 #define AMIBERRY
 #define RES_HIRES 1
 #define RES_SUPERHIRES 2
@@ -517,6 +546,7 @@ void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
 void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
 bool denise_sprite_burst_aga(uae_u32 (&)[4], uae_u64&) { return false; }
+bool denise_sprite_uniform_half_aga(uae_u32&, int, bool) { return false; }
 void denise_sprite_burst_events_aga(uae_u64&, int) { assert(false); }
 uae_u8 getbpl_aga() { return 1; }
 void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
@@ -562,8 +592,8 @@ uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
                 function(text, "static inline void emit_aga_subpixel(") +
                 function(text, "static inline void finish_aga_subpixel_half(") +
                 function(text, "static void lts_unaligned_aga(int cnt,") +
-                function(text, "static void lts_aga_stable_hires(int cnt,") +
-                function(text, "static void lts_aga_collision_hires(int cnt,") +
+                function(text, "static inline bool aga_sprite_half_without_match(") +
+                aga_stable_hires(text) +
                 function(text, "static void lts_unaligned_ecs(int cnt,") + r"""
 int main() {
     bplcoltable[4] = 1; // A collision on the last hardware sample is not lost to decimation.
@@ -774,7 +804,6 @@ int main() {
     def test_aga_lores_sprite_burst_matches_scalar_slots(self):
         text = source("src/drawing.cpp")
         nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", text, re.M)[0]
-        events = function(text, "enum AgaSpriteBurstEvent") + ";\n"
         run_cpp(r"""
 #include <algorithm>
 #define AMIBERRY
@@ -802,7 +831,7 @@ void track_autoscale_picture_span(int left, int right) {
 void select_lts() { reselect_at = internal_pixel_cnt; }
 void matchsprites2_aga(int) { assert(false); }
 void spr_nearest() { assert(false); }
-""" + nearest + "\n" + events +
+""" + nearest + "\n" +
                 function(text, "static void spr_arms(") +
                 function(text, "static void spr_disarms(") +
                 function(text, "static void autoscale_sprites(") +
@@ -810,8 +839,7 @@ void spr_nearest() { assert(false); }
                 function(text, "static inline bool sprite_zero_has_crop_data(") +
                 function(text, "static uae_u32 denise_render_sprites_aga(int add)") +
                 function(text, "static void matchsprites_aga(") +
-                function(text, "static inline bool denise_sprite_burst_aga(") +
-                function(text, "static inline void denise_sprite_burst_events_aga(") + r"""
+                aga_sprite_burst(text) + r"""
 void reset(int nearest) {
     for (auto& s : dspr)
         s = {};
@@ -920,6 +948,329 @@ int main() {
     rejected(4, 2, false);
     rejected(4, 1, false);
     rejected(4, 4, true);
+}
+""")
+
+    def test_aga_stable_half_matches_scalar_raw_clocks_and_latches(self):
+        drawing = source("src/drawing.cpp")
+        common = source("src/linetoscr_common.cpp")
+        custom = source("src/custom.cpp")
+        signatures = (
+            "static bool aga_subpixel_collisions(",
+            "static inline int spr_nearest_distance(",
+            "static void spr_nearest(",
+            "static void spr_arm(",
+            "static void spr_arms(",
+            "static void matchsprites2_aga(",
+            "static void matchsprites_aga(",
+            "static void track_autoscale_picture_span(",
+            "static void track_autoscale_sprite_zero(",
+            "static inline bool sprite_zero_has_crop_data(",
+            "static void autoscale_sprites(",
+            "static void spr_disarms(",
+            "static uae_u32 denise_render_sprites_aga(int add)",
+            "static uae_u32 decode_ham_pixel_aga(uint8_t pw)",
+            "static uae_u32 decode_pixel_aga(uint8_t pix)",
+            "static void denise_collide_sprites(",
+            "static uae_u8 denise_sprite_colour(",
+            "static inline void denise_track_sprites_aga(",
+            "static uae_u8 denise_render_sprites_aga(uae_u8",
+            "static uae_u32 filter_pixel(",
+            "STATIC_INLINE uae_u8 getbpl_aga(",
+            "static inline void shift_aga_bitplanes(",
+            "static inline void advance_aga_bitplanes(",
+            "static NOINLINE void advance_aga_bitplane_burst(",
+            "static inline void emit_aga_subpixel(",
+            "static inline void finish_aga_subpixel_half(",
+            "static void lts_unaligned_aga(int cnt,",
+        )
+        shifters = "".join(
+            function(common, f"STATIC_INLINE void shiftbpl8{parity}_{width}(") + "\n"
+            for parity in ("", "e", "o") for width in (32, 64)
+        )
+        reloads = "".join(
+            function(common, f"STATIC_INLINE void copybpl8{parity}_64(") + "\n"
+            for parity in ("", "e", "o")
+        )
+        nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", drawing, re.M)[0]
+        run_cpp(r"""
+#include <algorithm>
+#define AMIBERRY
+#define AUTOSCALE_SPRITES 1
+#define STATIC_INLINE static inline
+#define NOINLINE
+constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2, RES_MAX = 2, BLANK_COLOR = 0;
+constexpr uae_u16 SPRITE_XPOS_ARMED = 0x8000;
+enum { CMODE_NORMAL, CMODE_HAM, CMODE_DUALPF, CMODE_EXTRAHB, CMODE_EXTRAHB_ECS_KILLEHB };
+struct denise_spr {
+    int num, pix, shift, armed, armeds, xpos;
+    bool attached, shiftercopydone;
+    uae_u64 dataas64, databs64, dataa64, datab64;
+} dspr[MAX_SPRITES];
+denise_spr *dprspt[MAX_SPRITES + 1], *dprspts[MAX_SPRITES + 1];
+uae_u16 dprspt_xpos[MAX_SPRITES];
+int denise_spr_nr_armed, denise_spr_nr_armeds, sprite_lts_selected;
+int denise_spr_shiftsize, denise_spr_nearestcnt, denise_xposmask = 0x7fc, denise_xposmask_mask_lores;
+bool denise_ecsshres, denise_sprfmode64, denise_spr_may_have_zero_phase;
+bool aga_mode = true, denise_blank_active, sprites_hidden, sprites_hidden2;
+struct { int collision_level = 3, gfx_lores_mode; bool cpu_memory_cycle_exact = true; int m68k_speed; } currprefs;
+int diwfirstword_total, diwlastword_total, plffirstline_total, plflastline_total;
+int autoscale_sprite_zero_firstword, autoscale_sprite_zero_lastword;
+int autoscale_picture_firstpixel, autoscale_picture_lastpixel;
+bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
+struct { int linear_vpos = 42; } line, *this_line = &line;
+uae_u64 bplxdat3_64[8], bplxdat2_64[8];
+int denise_res_size = 1, denise_res, bplshiftcnt[2], bplcon1_denise = 0x100;
+int bplcon1_shift_mask_full = 63, bplcon1_shift_full[2];
+bool denise_odd_even, denise_bplfmode64, bpldat_copy[2];
+int hresolution = 1, hresolution_add = 2, hresolution_inv = 1;
+int denise_planes = 6, bplmode, bplmode_new;
+uae_u32 ham_lastcolor, bordercolor = 0x123456, fullblack, last_bpl_pix;
+struct { uae_u32 acolors[256], color_regs_aga[256]; } denise_colors;
+int dpf_data[256], *dpf_lookup = dpf_data, *dpf_lookup_no = dpf_data;
+int dblpfofs[8], bpldualpf2of, sprite_offs[256], dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256];
+int sbasecol[2] = {32, 48}, sbasecol2[2] = {32, 48};
+bool bpldualpf, bpldualpfpri;
+uae_u32 plf_sprite_mask, magic_sprite_mask, debug_sprite_mask;
+uae_u16 clxdat, bplcoltable[256], sprcoltable[256], sprbplcoltable[256];
+uae_u8 sprcolmask = 0xff;
+int clxcon_bpl_enable_aa, clxcon_bpl_enable_55, clxcon_bpl_match_aa, clxcon_bpl_match_55;
+int ham_updates;
+uae_u32 convert_rgb(uae_u32 v) { ++ham_updates; return v; }
+#define CONVERT_RGB(v) convert_rgb(v)
+int bpl1dat_unalign, spr_unalign_reg[2], delayed_fmode, fmode_denise;
+int bplcon4_denise_xor_val = 0x02, bplcon4_denise_xor_val2 = 0x02, aga_delayed_color_idx = -1;
+bool denise_hdiw, bpl1dat_trigger, exthblankon_aga;
+int denise_hbstrt_lores = -1, denise_hbstop_lores = -1, denise_hstrt = -1, denise_hstop = -1;
+int denise_phbstrt = -1, denise_phbstop = -1, denise_brdstop = -1, denise_brdstrt = -1, denise_strlong_hd = -1;
+int denise_hcounter, denise_hcounter_cmp, denise_hcounter_next, denise_hcounter_new;
+int lol, internal_pixel_cnt, denise_pixtotal, reselect_at;
+bool clip_on_reselect;
+uae_u8 loaded_pix, loaded_pixs[4], dtgbuf[2][4], *gbuf;
+uae_u32 dtbuf[2][4], *buf1, *buf2, *denise_pixtotal_max_buf_1x, *output_base;
+void select_lts() {
+    reselect_at = internal_pixel_cnt;
+    if (clip_on_reselect)
+        denise_pixtotal_max_buf_1x = output_base + 1;
+}
+void do_hbstrt(int) {} void do_hbstop(int) {} void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
+void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
+void do_aga_unaligned0() {} void do_aga_unaligned1(int) {}
+int draw_line_next_line, linear_vpos_start;
+// Both halves have already been drawn when the guest reads the latch.
+void draw_line(int, bool, uae_s8) {} bool doflickerfix_active() { return false; }
+void draw_denise_line_queue_flush() {}
+""" + nearest + "\n" + shifters + reloads +
+                function(common, "STATIC_INLINE uae_u8 getbpl8_64(") +
+                "\n".join(function(drawing, sig) for sig in signatures) +
+                aga_sprite_burst(drawing) + aga_stable_hires(drawing) +
+                function(custom, "static uae_u16 CLXDAT(void)") + r"""
+
+struct Case {
+    int channel = 5, phase = 4, old = 1, next = 1, nearest = 4, clock = 4;
+    int second = -1, match_slot = -1, halves = 1, clip = 2;
+    bool expired = false, wide = false, hidden = false, priority = false, host_only = false;
+    bool blank = false, fetch = true, distinct = false, ham = false, filter = false, strlong = false;
+    bool clip_reselect = false;
+    uae_u16 expect_clx = 0;
+};
+
+std::vector<uae_u64> run(const Case& c, bool stable) {
+    std::fill_n(dspr, MAX_SPRITES, denise_spr{});
+    std::fill_n(dprspt, MAX_SPRITES + 1, nullptr);
+    std::fill_n(dprspts, MAX_SPRITES + 1, nullptr);
+    std::fill_n(dprspt_xpos, MAX_SPRITES, 0);
+    denise_spr_nr_armed = denise_spr_nr_armeds = 0;
+    sprite_lts_selected = 1;
+    denise_hcounter = denise_hcounter_cmp = 20;
+    denise_hcounter_new = denise_hcounter_next = 21;
+    internal_pixel_cnt = 320;
+    denise_pixtotal = 0;
+    reselect_at = -1;
+    clip_on_reselect = c.clip_reselect;
+    denise_spr_shiftsize = c.clock;
+    denise_sprfmode64 = c.wide;
+    denise_spr_may_have_zero_phase = c.phase == 0;
+    auto activate = [&](int num, int old, int next, int phase) {
+        auto& s = dspr[num];
+        s.num = num;
+        s.pix = old;
+        s.dataas64 = c.expired ? 0 : (uae_u64(next & 1) << 63) | 0x80000000u;
+        s.databs64 = c.expired ? 0 : uae_u64(next >> 1) << 63;
+        spr_arms(&s, 1);
+        s.shift = phase;
+    };
+    if (c.channel >= 0)
+        activate(c.channel, c.old, c.next, c.phase);
+    if (c.second >= 0)
+        activate(c.second, 2, 1, 2);
+    if (c.match_slot >= 0) {
+        auto& s = dspr[7];
+        s.num = 7;
+        s.xpos = 80 + c.match_slot;
+        s.dataa64 = 0xf000000000000000ULL;
+        spr_arm(&s, 1); // Armed position is not yet an active shifter.
+    }
+    denise_spr_nearestcnt = c.nearest;
+
+    denise_blank_active = c.blank;
+    sprites_hidden = sprites_hidden2 = c.hidden;
+    bpl1dat_trigger = c.fetch;
+    denise_hdiw = true;
+    denise_odd_even = false;
+    denise_bplfmode64 = c.wide;
+    bplshiftcnt[0] = bplshiftcnt[1] = 0;
+    bplmode = bplmode_new = c.ham ? CMODE_HAM : CMODE_NORMAL;
+    plf_sprite_mask = c.priority ? 0xffff : 0;
+    magic_sprite_mask = c.host_only ? ~3u : ~0u;
+    debug_sprite_mask = 0xffff;
+    currprefs.gfx_lores_mode = c.filter;
+    lol = c.strlong;
+
+    const uae_u8 pix = 0x13;
+    std::fill_n(loaded_pixs, 4, pix);
+    if (c.distinct) {
+        loaded_pixs[1] = 0x24;
+        loaded_pixs[3] = 0x37;
+    }
+    loaded_pix = pix;
+    for (int i = 0; i < 8; ++i)
+        bplxdat3_64[i] = pix & (1u << i) ? 0xe000000080000000ULL : 0;
+    ham_lastcolor = 0x1122aa;
+    ham_updates = clxdat = 0;
+    last_bpl_pix = 0xff;
+    diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = autoscale_picture_firstpixel = 30000;
+    diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = autoscale_picture_lastpixel = 0;
+    autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
+
+    // Keep distinct saved STRLONG samples to catch reading the wrong row,
+    // a wrong filter tap, or writing through the host clipping limit.
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < 4; ++i) {
+            dtbuf[row][i] = 0x102010u + (row * 4 + i) * 0x040209u;
+            dtgbuf[row][i] = 0x80 + row * 4 + i;
+        }
+    std::vector<uae_u64> observed;
+    for (int h = 0; h < c.halves; ++h) {
+        uae_u32 output1[2] = {0xfeed, 0xfade}, output2[2] = {0xcafe, 0xbabe};
+        uae_u8 keys[2] = {0x70, 0x71};
+        output_base = buf1 = output1;
+        buf2 = output2;
+        gbuf = keys;
+        denise_pixtotal_max_buf_1x = output1 + c.clip;
+        (stable ? lts_aga_collision_hires : lts_unaligned_aga)(20 + h, 21 + h, h);
+        const auto guest = CLXDAT();
+        assert(CLXDAT() == 0x8000);
+        if (c.expect_clx)
+            assert(guest == c.expect_clx);
+        observed.insert(observed.end(), {guest, ham_lastcolor, last_bpl_pix,
+            uae_u64(buf1 - output1), uae_u64(buf2 - output2), uae_u64(gbuf - keys)});
+        for (int i = 0; i < 2; ++i)
+            observed.insert(observed.end(), {output1[i], output2[i], keys[i]});
+        for (int i = 0; i < 4; ++i)
+            observed.insert(observed.end(), {dtbuf[0][i], dtbuf[1][i], dtgbuf[0][i], dtgbuf[1][i], loaded_pixs[i]});
+        for (const auto& s : dspr)
+            observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix), uae_u64(s.armeds),
+                s.dataas64, s.databs64, s.shiftercopydone});
+        for (const auto* s : dprspts)
+            observed.push_back(s ? s->num + 1 : 0);
+        for (auto v : bplxdat3_64)
+            observed.push_back(v);
+        for (int v : {denise_spr_nearestcnt, reselect_at, diwfirstword_total, diwlastword_total,
+            plffirstline_total, plflastline_total, autoscale_sprite_zero_firstword, autoscale_sprite_zero_lastword,
+            autoscale_picture_firstpixel, autoscale_picture_lastpixel, autoscale_sprite_left_edge ? 1 : 0,
+            autoscale_sprite_right_edge ? 1 : 0, denise_spr_nr_armeds, denise_spr_may_have_zero_phase ? 1 : 0,
+            int(loaded_pix), bplshiftcnt[0], bplshiftcnt[1], denise_pixtotal, internal_pixel_cnt,
+            denise_hcounter, denise_hcounter_cmp, denise_hcounter_next})
+            observed.push_back(static_cast<uae_u64>(v));
+    }
+    assert(ham_updates == (c.ham && c.fetch && !c.blank ? 4 * c.halves : 0));
+    return observed;
+}
+
+int main() {
+    for (int i = 0; i < 256; ++i) {
+        denise_colors.acolors[i] = denise_colors.color_regs_aga[i] = i * 0x010503u;
+        sprite_offs[i] = i & 0x0f ? 0 : 2;
+        bplcoltable[i] = i ? 1 : 0;
+        sprbplcoltable[i] = i ? 2 : 0;
+    }
+    auto compare = [](const Case& c) { assert(run(c, true) == run(c, false)); };
+    for (bool wide : {false, true})
+    for (int channel : {-1, 0, 5})
+    for (int phase = 1; phase <= 4; ++phase)
+    for (bool expired : {false, true})
+    for (int old : {0, 1})
+    for (int next : {0, 1}) {
+        Case c;
+        c.wide = wide; c.phase = phase; c.channel = channel; c.expired = expired;
+        c.old = old; c.next = next;
+        compare(c);
+    }
+
+    // Exercise both countdown boundaries with armed positions, which may
+    // start a shifter inside the half even when the active list was empty.
+    for (int nearest = -4; nearest <= 5; ++nearest)
+    for (int channel : {-1, 5}) {
+        Case c;
+        c.nearest = nearest; c.channel = channel;
+        c.match_slot = std::clamp(nearest, 0, 3);
+        compare(c);
+    }
+
+    Case c;
+    c.second = 2;
+    compare(c);
+    c.second = -1;
+    c.distinct = true;
+    compare(c);
+    c.fetch = false; // Raw fetched bytes differ, but the colour input is border.
+    compare(c);
+    c.blank = true;
+    compare(c);
+    c = {};
+    c.hidden = true;
+    compare(c);
+    c = {};
+    c.phase = 0; // Guarded phase carried by the ECS sprite clock.
+    compare(c);
+    for (int fast_clock : {1, 2}) {
+        c = {};
+        c.clock = fast_clock;
+        c.phase = 1;
+        compare(c);
+    }
+
+    c = {};
+    c.channel = 0;
+    c.host_only = true;
+    c.halves = 2;
+    c.nearest = 8;
+    c.expect_clx = 0x8023; // Still collides after each real CLXDAT read/clear.
+    compare(c);
+    c.channel = 5;
+    c.host_only = false;
+    c.priority = true;
+    compare(c);
+
+    c = {};
+    c.ham = true;
+    c.halves = 2;
+    c.nearest = 8;
+    c.filter = true;
+    c.strlong = true;
+    c.clip = 1;
+    compare(c); // Four HAM writes even underneath a sprite.
+    c.channel = -1;
+    compare(c);
+    c.distinct = true;
+    compare(c);
+    c.clip = 0;
+    compare(c);
+
+    c = {};
+    c.expired = c.filter = c.clip_reselect = true;
+    compare(c); // Expiry in the last slot reselects before the second filtered emission.
 }
 """)
 
