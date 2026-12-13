@@ -469,7 +469,8 @@ static bool denise_strlong_unalign, strlong_emulation;
 static int denise_phbstrt, denise_phbstop, denise_phbstrt_lores, denise_phbstop_lores;
 static int linear_denise_vbstrt, linear_denise_vbstop;
 static int linear_denise_frame_hbstrt, linear_denise_frame_hbstop;
-static int linear_denise_frame_hbstrt_tmp, linear_denise_frame_hbstop_tmp;
+static int linear_denise_frame_hbstrt_total, linear_denise_frame_hbstop_total;
+static int linear_denise_frame_hbstop_min;
 static int linear_denise_frame_hbstrt_sel, linear_denise_frame_hbstop_sel;
 static bool denise_blanking_changed;
 static int linear_denise_strobe_offset;
@@ -844,16 +845,12 @@ void get_filter_compatibility_offset(int *dx, int *dy, bool mode)
 	}
 	if (!ecs_denise) {
 		x -= 1 << hresolution;
-		if (denise_strlong_seen) {
-			int size = currprefs.gfx_overscanmode <= OVERSCANMODE_OVERSCAN ? 2 : 1;
-			x += size << (hresolution + 2);
-		}
 		if (ecs_agnus || agnusa1000) {
 			y += 1 << currprefs.gfx_vresolution;
 		}
 	}
-	if (interlace_seen) {
-		y--;
+	if (currprefs.gfx_overscanmode >= OVERSCANMODE_BROADCAST) {
+		x += 1 << (hresolution + 1);
 	}
 	*dx = x;
 	*dy = y;
@@ -6920,6 +6917,12 @@ static void blankline(void)
 	}
 }
 
+static bool programmable_double_scan(void)
+{
+	// Guest timing is independent of the host output resolution.
+	return (beamcon0 & BEAMCON0_VARBEAMEN) && htotal <= 164 && vtotal >= 350;
+}
+
 static void draw_denise_line(int gfx_ypos, enum nln_how how, uae_u32 linecnt, int startpos, int startcycle, int endcycle, int skip_start, int skip_end, int dtotal,
 	int calib_start, int calib_len, bool lol, int hdelay, bool blanked, uae_s8 borderline, bool finalseg, struct linestate *ls)
 {
@@ -7135,40 +7138,43 @@ static void draw_denise_line(int gfx_ypos, enum nln_how how, uae_u32 linecnt, in
 		if (internal_pixel_start_cnt > 0) {
 			frame_internal_pixel_start_cnt = internal_pixel_start_cnt - denise_line_xshift * (1 << (RES_MAX + 1));
 		}
-		// detect horizontal blanking
-		if (!denise_vblank_active) {
-			int ipc = internal_pixel_cnt + (denise_strlong_seen ? lol * 8 : 0);
+		// Measure blanking once per complete line, excluding vertical blanking.
+		if (finalseg && !denise_vblank_active) {
 			linear_denise_frame_hbstrt = hbstrt_offset + (hbstrt_offset >= 0 ? (denise_strlong_seen ? lol * 8 : 0) : 0);
 			linear_denise_frame_hbstop = hbstop_offset;
-			//write_log("%d %d\n", linear_denise_frame_hbstrt, linear_denise_frame_hbstop);
-
-			if (linear_denise_frame_hbstrt == linear_denise_frame_hbstrt_tmp && linear_denise_frame_hbstop == linear_denise_frame_hbstop_tmp && linear_denise_frame_hbstrt >= 0 && linear_denise_frame_hbstop >= 0) {
-				denise_hbstrt_relative_cnt++;
-				if (denise_hbstrt_relative_cnt > maxvpos_display / 2) {
-					int ss = linear_denise_frame_hbstrt_sel;
-					int ee = linear_denise_frame_hbstop_sel;
-					linear_denise_frame_hbstrt_sel = linear_denise_frame_hbstrt_tmp;
-					linear_denise_frame_hbstop_sel = linear_denise_frame_hbstop_tmp;
-					if (linear_denise_frame_hbstrt_sel < 0 || linear_denise_frame_hbstop_sel < 0) {
-						linear_denise_frame_hbstrt_sel = -1;
-						linear_denise_frame_hbstop_sel = -1;
-					} else {
-						if (linear_denise_frame_hbstrt_sel > linear_denise_frame_hbstop_sel) {
-							linear_denise_frame_hbstrt_sel -= ipc;
-						}
-					}
-					linear_denise_frame_hbstrt_sel += linear_denise_strobe_offset + 2 * 8;
-					linear_denise_frame_hbstop_sel += linear_denise_strobe_offset + 2 * 8;
-					denise_hbstrt_relative_cnt = 0;
-					if (ss != linear_denise_frame_hbstrt_sel || ee != linear_denise_frame_hbstop_sel) {
-						denise_blanking_changed = true;
-					}
+			if (linear_denise_frame_hbstrt >= 0 && linear_denise_frame_hbstop >= 0) {
+				if (!denise_hbstrt_relative_cnt || linear_denise_frame_hbstop < linear_denise_frame_hbstop_min) {
+					linear_denise_frame_hbstop_min = linear_denise_frame_hbstop;
 				}
-			} else {
-				linear_denise_frame_hbstrt_tmp = linear_denise_frame_hbstrt;
-				linear_denise_frame_hbstop_tmp = linear_denise_frame_hbstop;
-				denise_hbstrt_relative_cnt = 0;
+				denise_hbstrt_relative_cnt++;
+				linear_denise_frame_hbstrt_total += linear_denise_frame_hbstrt;
+				linear_denise_frame_hbstop_total += linear_denise_frame_hbstop;
 			}
+		}
+
+		if (finalseg && denise_hbstrt_relative_cnt > 0 && (denise_vblank_active || denise_hbstrt_relative_cnt > maxvpos_display)) {
+			int start = linear_denise_frame_hbstrt_total / denise_hbstrt_relative_cnt;
+			int end = linear_denise_frame_hbstop_total / denise_hbstrt_relative_cnt;
+			if (start > end) {
+				start -= internal_pixel_cnt + (denise_strlong_seen ? lol * 8 : 0);
+			}
+
+			if (programmable_double_scan()) {
+				// Fixed blanking on some lines must not crop picture pixels on
+				// lines with an earlier programmed blanking end. Capture one
+				// CCK before the earliest end, subject to the sync clamp.
+				end = linear_denise_frame_hbstop_min - (1 << CCK_SHRES_SHIFT);
+			}
+			start += linear_denise_strobe_offset + 2 * 8;
+			end += linear_denise_strobe_offset + 2 * 8;
+			if (start != linear_denise_frame_hbstrt_sel || end != linear_denise_frame_hbstop_sel) {
+				linear_denise_frame_hbstrt_sel = start;
+				linear_denise_frame_hbstop_sel = end;
+				denise_blanking_changed = true;
+			}
+			denise_hbstrt_relative_cnt = 0;
+			linear_denise_frame_hbstrt_total = 0;
+			linear_denise_frame_hbstop_total = 0;
 		}
 	}
 
@@ -7242,7 +7248,7 @@ bool denise_get_hbstate(bool clear)
 
 bool denise_get_hboffsets(int *hbs, int *hbe, int *hblen, int *total)
 {
-	if (denise_afterreset) {
+	if (denise_afterreset && !programmable_double_scan()) {
 		// hardwired defaults (hardcoded to allow correct positioning immediate after reset)
 		if (!exthblanken) {
 			int t = 1816;

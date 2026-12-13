@@ -3,6 +3,10 @@
 
 #include "uae/types.h"
 
+struct ncr_state;
+void ncr710_io_bput(struct ncr_state *ncr, uaecptr addr, uae_u32 value);
+uae_u32 ncr710_io_bget(struct ncr_state *ncr, uaecptr addr);
+
 void ncr710_io_bput_a4000t(uaecptr, uae_u32);
 uae_u32 ncr710_io_bget_a4000t(uaecptr);
 
@@ -21,6 +25,7 @@ extern addrbank ncr_bank_generic;
 extern void ncr_reset(int);
 
 extern bool ncr710_a4091_autoconfig_init(struct autoconfig_info *aci);
+extern bool ncr710_a4092_autoconfig_init(struct autoconfig_info *aci);
 extern bool ncr710_warpengine_autoconfig_init(struct autoconfig_info *aci);
 extern bool ncr710_zeus040_autoconfig_init(struct autoconfig_info *aci);
 extern bool ncr710_magnum40_autoconfig_init(struct autoconfig_info *aci);
@@ -41,6 +46,7 @@ extern void quikpak_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct 
 extern void cyberstorm_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 extern void blizzardppc_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 extern void a4091_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
+extern void a4092_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 extern void wildfire_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 extern void zeus040_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 extern void magnum40_add_scsi_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);

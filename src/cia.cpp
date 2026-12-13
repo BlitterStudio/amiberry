@@ -2489,7 +2489,7 @@ static int cia_cycles(int delay, int phase, int val, int post)
 	return phase;
 }
 
-static void cia_wait_pre(int cianummask)
+static void cia_wait_pre(int cianummask, int reg)
 {
 	// Served for the CPU thread, the E-clock wait becomes chipset time the
 	// main thread may run without waiting for the CPU's progress (see
@@ -2508,6 +2508,11 @@ static void cia_wait_pre(int cianummask)
 	if (ppc_state)
 		return;
 #endif
+
+	// I/O ports are safe during extra CPU time, but timer accesses need the E-clock.
+	if (reg >= 4) {
+		events_wait_extra_cpu_time();
+	}
 
 #if CIA_IRQ_PROCESS_DELAY
 	if (currprefs.cpu_memory_cycle_exact) {
@@ -2690,13 +2695,13 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 	{
 	case 0:
 		if (!issinglecia()) {
-			cia_wait_pre(1 | 2);
+			cia_wait_pre(1 | 2, r);
 			v = (addr & 1) ? ReadCIAA(r, &flags) : ReadCIAB(r, &flags);
 			cia_wait_post(1 | 2, addr, v, false);
 		}
 		break;
 	case 1:
-		cia_wait_pre(2);
+		cia_wait_pre(2, r);
 		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible) {
 			v = (addr & 1) ? regs.irc : ReadCIAB(r, &flags);
 		} else {
@@ -2705,7 +2710,7 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 		cia_wait_post(2, addr, v, false);
 		break;
 	case 2:
-		cia_wait_pre(1);
+		cia_wait_pre(1, r);
 		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible)
 			v = (addr & 1) ? ReadCIAA(r, &flags) : regs.irc >> 8;
 		else
@@ -2714,7 +2719,7 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 		break;
 	case 3:
 		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible) {
-			cia_wait_pre(0);
+			cia_wait_pre(0, r);
 			v = (addr & 1) ? regs.irc : regs.irc >> 8;
 			cia_wait_post(0, addr, v, false);
 		}
@@ -2774,27 +2779,27 @@ static uae_u32 REGPARAM2 cia_wget(uaecptr addr)
 	case 0:
 		if (!issinglecia())
 		{
-			cia_wait_pre(1 | 2);
+			cia_wait_pre(1 | 2, r);
 			v = ReadCIAB(r, &flags) << 8;
 			v |= ReadCIAA(r, &flags);
 			cia_wait_post(1 | 2, addr, v, false);
 		}
 		break;
 	case 1:
-		cia_wait_pre(2);
+		cia_wait_pre(2, r);
 		v = ReadCIAB(r, &flags) << 8;
 		v |= dummy_get_safe(addr + 1, 1, false, 0) & 0xff;
 		cia_wait_post(2, addr, v, false);
 		break;
 	case 2:
-		cia_wait_pre(1);
+		cia_wait_pre(1, r);
 		v = ReadCIAA(r, &flags);
 		v |= dummy_get_safe(addr, 1, false, 0) << 8;
 		cia_wait_post(1, addr, v, false);
 		break;
 	case 3:
 		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible) {
-			cia_wait_pre(0);
+			cia_wait_pre(0, r);
 			v = regs.irc;
 			cia_wait_post(0, addr, v, false);
 		}
@@ -2882,7 +2887,7 @@ static void REGPARAM2 cia_bput(uaecptr addr, uae_u32 value)
 
 	if (!issinglecia() || (cs & 3) != 0) {
 		uae_u32 flags = 0;
-		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0));
+		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), r);
 		if ((cs & 2) == 0)
 			WriteCIAB(r, value, &flags);
 		if ((cs & 1) == 0)
@@ -2936,7 +2941,7 @@ static void REGPARAM2 cia_wput(uaecptr addr, uae_u32 v)
 
 	if (!issinglecia() || (cs & 3) != 0) {
 		uae_u32 flags = 0;
-		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0));
+		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), r);
 		if ((cs & 2) == 0)
 			WriteCIAB(r, v >> 8, &flags);
 		if ((cs & 1) == 0)

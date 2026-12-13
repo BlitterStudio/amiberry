@@ -2,6 +2,7 @@
 set(SOURCE_FILES
         src/a2065.cpp
         src/a2091.cpp
+        src/a4092.cpp
         src/akiko.cpp
         src/amax.cpp
         src/ar.cpp
@@ -110,6 +111,7 @@ set(SOURCE_FILES
         src/scp.cpp
         src/scsi.cpp
         src/scsiemul.cpp
+        src/scsinet.cpp
         src/scsitape.cpp
         src/sndboard.cpp
         src/specialmonitors.cpp

@@ -42,6 +42,11 @@ def function(text, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
+def cpu_request_modes(text):
+    constant = re.search(r"^static constexpr uae_u32 CPU_THREAD_REQUEST_IACK\b.*$", text, re.M)[0]
+    return constant + "\n" + function(text, "static inline bool cpu_thread_request_pending(") + "\n"
+
+
 def served_credit(text):
     """The progress credit of served requests (newcpu.cpp): what
     service_cpu_indirect_request() adds to and the chipset loop takes."""
@@ -75,6 +80,253 @@ def run_cpp(code):
 
 
 class EmulatorRegressions(unittest.TestCase):
+    def test_daynaport_rejects_station_address_changes_before_data_out(self):
+        net = source("src/scsinet.cpp")
+        definitions = net[net.index("// DaynaPORT commands"):net.index("struct scsi_data_net")]
+        analyze = function(net, "bool scsi_net_analyze(")
+        run_cpp(definitions + analyze + r"""
+int main() {
+    int length, direction;
+    uae_u8 opcode[10] = {0x40};
+    assert(!scsi_net_analyze(opcode, &length, &direction));
+    assert(length == 0 && direction == 0);
+
+    uae_u8 set_mode[6] = {0x0c, 0, 0, 0, 4, 0x40};
+    assert(!scsi_net_analyze(set_mode, &length, &direction));
+    assert(length == 0 && direction == 0);
+
+    set_mode[5] = 0x80; // Ordinary broadcast mode is still accepted.
+    assert(scsi_net_analyze(set_mode, &length, &direction));
+    assert(length == 0 && direction == 0);
+}
+""")
+
+    def test_a4092_starts_ncr_scripts_at_the_full_dsp_address(self):
+        access = function(source("src/a4092.cpp"), "uae_u32 a4092_access(")
+        run_cpp(r"""
+constexpr uaecptr A4092_IO_OFFSET = 0x800000, A4092_IO_END = 0x880000, A4092_DSP = 0x80002c;
+struct a4092_state {
+    uae_u32 dsp = 0xdeadbeef;
+    uae_u32 scripts_started_at = 0;
+    int flash_cycles = 0;
+};
+void a4092_io_write(a4092_state *f, uaecptr addr, uae_u8 byte) {
+    assert(addr >= A4092_DSP && addr < A4092_DSP + 4);
+    int shift = (3 - (addr - A4092_DSP)) * 8;
+    f->dsp = (f->dsp & ~(0xffu << shift)) | (static_cast<uae_u32>(byte) << shift);
+    // The highest byte of DSP starts the NCR engine in automatic mode.
+    if (addr == A4092_DSP)
+        f->scripts_started_at = f->dsp;
+}
+uae_u8 a4092_io_read(a4092_state *, uaecptr) { return 0; }
+uae_u8 a4092_flash_cycle(a4092_state *f, uaecptr, bool, uae_u32) {
+    ++f->flash_cycles;
+    return 0xff;
+}
+""" + access + r"""
+int main() {
+    a4092_state f;
+    a4092_access(&f, A4092_DSP, 4, true, 0x12345678);
+    assert(f.scripts_started_at == 0x12345678);
+    a4092_access(&f, 0x7fffc0, 4, true, 0x12345678);
+    assert(f.flash_cycles == 1); // SPI clocks once per aligned bus word.
+}
+""")
+
+    def test_pcmcia_hotplug_waits_for_guest_time_and_discards_reset_queue(self):
+        gayle = source("src/gayle.cpp")
+        pending = gayle[gayle.index("static int pcmcia_delayed_insert,"):
+                        gayle.index("static int external_card_int;")]
+        hotplug = "\n".join(function(gayle, sig) for sig in (
+            "static void pcmcia_clear_pending_changes(",
+            "static int pcmcia_configured_slot(",
+            "static void pcmcia_update_hotplug_availability(",
+            "uae_u32 gayle_pcmcia_hotplug(",
+            "static void pcmcia_apply_hotplug(",
+            "static void gayle_hsync(",
+        ))
+        run_cpp(r"""
+using evt_t = long long;
+constexpr int MAX_EXPANSION_BOARDS = 3, EXPANSIONTYPE_PCMCIA = 2;
+constexpr int CYCLE_UNIT = 512;
+constexpr int CHIPSET_CLOCK_PAL = 3546895, CHIPSET_CLOCK_NTSC = 3579545;
+constexpr uae_u32 GAYLE_PCMCIA_REMOVE = 1, GAYLE_PCMCIA_INSERT = 2;
+struct uae_prefs {
+    int cs_pcmcia = 1;
+    bool ntscmode = false;
+    struct { int device_type; } expansionboard[MAX_EXPANSION_BOARDS] = {{8}, {1}, {2}};
+} currprefs, changed_prefs;
+struct expansionromtype { int deviceflags; };
+const expansionromtype* get_device_expansion_rom(int type) {
+    static const expansionromtype card{EXPANSIONTYPE_PCMCIA}, noncard{0};
+    return type == 1 || type == 2 ? &card : &noncard;
+}
+evt_t cycles;
+evt_t get_cycles() { return cycles; }
+std::atomic<int> pcmcia_card;
+int attached_slot;
+bool insert_on_unmap;
+uae_u32 gayle_pcmcia_hotplug(uae_u32 op);
+int pcmcia_eject2(uae_prefs*) { pcmcia_card = 0; return attached_slot; }
+void pcmcia_card_check(int, int slot) { pcmcia_card = 1; attached_slot = slot - 1; }
+void gayle_map_pcmcia() {
+    if (insert_on_unmap) {
+        insert_on_unmap = false;
+        // An indirect guest trap can submit while the chipset thread ejects.
+        std::thread t([] { assert(gayle_pcmcia_hotplug(2) == 0x50434d00); });
+        t.join();
+    }
+}
+void rethink_gayle() {}
+void devices_rethink_all(void (*)()) {}
+int idedrive[5], archoshd[1];
+bool ide_interrupt_hsync(int) { return false; }
+bool checkpcmciane2000irq() { return false; }
+""" + pending + hotplug + r"""
+int main() {
+    for (bool ntsc : {false, true}) {
+        currprefs.ntscmode = ntsc;
+        pcmcia_clear_pending_changes();
+        pcmcia_update_hotplug_availability();
+        cycles = 512 * 1000;
+        pcmcia_card = 1;
+        attached_slot = 2;
+        assert(gayle_pcmcia_hotplug(1) == 0x50434d01);
+        assert(gayle_pcmcia_hotplug(2) == 0x50434d01);
+        const auto removed_at = cycles;
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d00);
+        const auto clock = ntsc ? 3579545LL : 3546895LL;
+        const auto line = (ntsc ? 228LL : 227LL) * 512;
+        while ((cycles + line - removed_at) * 2 < clock * 512) {
+            cycles += line;
+            gayle_hsync();
+            assert(gayle_pcmcia_hotplug(0) == 0x50434d00);
+        }
+        cycles += line;
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d01 && attached_slot == 2);
+
+        gayle_pcmcia_hotplug(1);
+        gayle_pcmcia_hotplug(2);
+        gayle_hsync();
+        pcmcia_clear_pending_changes();
+        cycles = 0;
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d00);
+        gayle_pcmcia_hotplug(2);
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d01 && attached_slot == 1);
+
+        insert_on_unmap = true;
+        gayle_pcmcia_hotplug(1);
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d00);
+        cycles += clock * 512 / 2 + 1;
+        gayle_hsync();
+        assert(gayle_pcmcia_hotplug(0) == 0x50434d01);
+    }
+    currprefs.cs_pcmcia = 0;
+    pcmcia_update_hotplug_availability();
+    assert(gayle_pcmcia_hotplug(0) == 0);
+    currprefs.cs_pcmcia = 1;
+    currprefs.expansionboard[1].device_type = currprefs.expansionboard[2].device_type = 0;
+    pcmcia_update_hotplug_availability();
+    assert(gayle_pcmcia_hotplug(0) == 0);
+}
+""")
+
+    @unittest.skipUnless(os.name == "posix", "uses native POSIX FIFO and file descriptors")
+    def test_serial_output_append_creation_and_fifo(self):
+        serial = source("src/osdep/amiberry_serial.cpp")
+        backend = "\n".join(function(serial, sig) for sig in (
+            "static bool serial_output_is_pipe(",
+            "static bool open_serial_output(",
+            "int openser (",
+            "void closeser (",
+            "int readser(",
+            "int readseravail(",
+            "static bool serial_has_host_output(",
+            "static bool outser(",
+            "void writeser_flush(",
+            "void writeser(",
+            "int checkserwrite(",
+        ))
+        run_cpp(r"""
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <fcntl.h>
+#include <string>
+#include <strings.h>
+#include <sys/stat.h>
+#include <unistd.h>
+using TCHAR = char;
+using STAT = struct stat;
+#define _T(s) s
+#define _tcsnicmp strncasecmp
+#define O_BINARY 0
+#define FALSE false
+void write_log(const char*, ...) {}
+int host_stat(const char* path, STAT* st) { return stat(path, st); }
+int host_open(const char* path, int flags, int mode) { return open(path, flags, mode); }
+struct { bool use_serial = true; } currprefs;
+int serial_output_fd = -1, serialconn;
+int dataininput, dataininputcnt, datainoutput;
+uae_u8 inputbuffer[100], outputbuffer[100];
+bool tcpserial;
+int opentcp(const char*) { return 0; }
+void closetcp() {}
+bool tcp_is_connected() { return false; }
+void tcp_disconnect() {}
+constexpr int UAE_SELECT_ERROR = -1;
+int uae_socket_select_read(int) { return 0; }
+int uae_socket_read(int, char*, int) { return 0; }
+int uae_socket_write(int, const char*, int) { return 0; }
+void writeser_flush();
+""" + backend + r"""
+int main() {
+    char dir[] = "/tmp/amiberry-serial-XXXXXX";
+    assert(mkdtemp(dir));
+    const auto path = std::string(dir) + "/uart";
+    const auto spec = "FILE:" + path;
+    assert(!openser(path.c_str()) && access(path.c_str(), F_OK) == -1 && errno == ENOENT);
+    assert(openser(spec.c_str()));
+    writeser(0xff);
+    writeser(0);
+    closeser();
+
+    assert(openser(path.c_str()));
+    bool breakcond = true;
+    uae_u8 byte;
+    assert(!readseravail(&breakcond) && !breakcond && !readser(&byte));
+    writeser(10);
+    closeser();
+
+    auto* file = fopen(path.c_str(), "rb");
+    assert(file && fgetc(file) == 255 && fgetc(file) == 0 && fgetc(file) == 10 && fgetc(file) == EOF);
+    fclose(file);
+    assert(unlink(path.c_str()) == 0);
+    assert(mkfifo(path.c_str(), 0600) == 0);
+    assert(!openser(spec.c_str()));
+
+    // Opening and sending with no external reader must not block or SIGPIPE.
+    assert(openser(path.c_str()) && checkserwrite(1));
+    writeser(0x81);
+    assert(!readseravail(nullptr) && !readser(&byte));
+    for (int expected : {0x81, 0x82}) {
+        const int reader = open(path.c_str(), O_RDONLY | O_NONBLOCK);
+        assert(reader >= 0);
+        assert(read(reader, &byte, 1) == 1 && byte == expected);
+        close(reader);
+        if (expected == 0x81)
+            writeser(0x82);
+    }
+    closeser();
+    assert(unlink(path.c_str()) == 0 && rmdir(dir) == 0);
+}
+""")
+
     def test_aga_fine_scroll_and_sprite_comparisons_keep_hardware_positions(self):
         text = source("src/drawing.cpp")
         run_cpp(r"""
@@ -920,7 +1172,7 @@ int clock_reads, spins, requests;
 void cpu_thread_spin_pause() { ++spins; }
 bool cpu_worker;
 uae_u32 cpu_thread_blit_held;
-""" + declarations + kick_state +
+""" + declarations + kick_state + cpu_request_modes(text) +
                 function(text, "static bool cpu_thread_jit_total(") +
                 function(text, "static uae_s64 cpu_thread_progress(") +
                 function(text, "static bool cpu_thread_unpaced(") +
@@ -1691,7 +1943,7 @@ int main() {
 
     def test_threaded_cpu_mailbox_completes_during_mode_changes(self):
         text = source("src/newcpu.cpp")
-        run_cpp(r"""
+        run_cpp(cpu_request_modes(text) + r"""
 #include <mutex>
 #include <condition_variable>
 #include <chrono>
@@ -1715,7 +1967,7 @@ volatile uae_atomic cpu_thread_indirect_mode = 0xff;
 std::atomic<unsigned> lost_wakeups, worker_sleeps;
 bool missed(uae_sem_t *s) {
     uae_u32 mode = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_SEQ_CST);
-    return s == &cpu_request_sema ? mode == 1 || mode == 2 : mode >= 0xfd;
+    return s == &cpu_request_sema ? cpu_thread_request_pending(mode) : mode >= 0xfd;
 }
 void uae_sem_trywait_delay(uae_sem_t *s, int ms) {
     if (s == &cpu_reply_sema) ++worker_sleeps;
@@ -1744,6 +1996,10 @@ void cpu_thread_diag_log_wait(uae_u64) {}
 void cpu_thread_spin_pause() { std::this_thread::yield(); }
 int bankindex(uaecptr) { return 0; }
 void hardware_exception2(uaecptr, uae_u32, bool, bool, int) { throw 2; }
+int device_check_intrevector(int vector) {
+    assert(!worker);
+    return vector == 25 ? 225 : vector;
+}
 unsigned reads, writes;
 uae_u32 stored;
 uae_u32 read(uaecptr addr) {
@@ -1804,6 +2060,7 @@ struct { uae_atomic pending; } cpu_thread_uae_kick;
                 function(text, "static inline void cpu_thread_wait_reply(") +
                 wake_main(text) +
                 function(text, "static inline void cpu_thread_post_request(") +
+                function(text, "static int cpu_thread_iack(") +
                 function(text, "static inline void cpu_thread_post_reply(") +
                 function(text, "static bool cpu_thread_main_has_work(") +
                 function(text, "static bool cpu_thread_limiter_has_work(") +
@@ -1835,7 +2092,10 @@ int main() {
                 assert(exc == (address == 1 ? 2 : 3));
             }
         }
-        // A fault response must not poison the next successful transaction.
+        // Interrupt acknowledge also completes with a pending mode change.
+        assert(cpu_thread_iack(25) == 225);
+        assert(cpu_thread_iack(26) == 26);
+        // Neither the fault nor the interrupt reply poisons the next read.
         assert(process_cpu_indirect_memory_read(0, 2) == 99);
         done = true;
     });
@@ -1860,7 +2120,7 @@ int main() {
         if (service_cpu_indirect_request())
             continue;
         cpu_thread_main_sleep(1);
-        if (__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE) <= 2
+        if (cpu_thread_request_pending(__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE))
             && ++served % 8 == 0)
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }

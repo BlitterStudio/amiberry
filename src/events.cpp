@@ -248,6 +248,15 @@ static bool event_check_vsync(void)
 	return false;
 }
 
+// The CPU can normally use this time with the chipset stopped. Wait out
+// the host deadline instead of ending it early and speeding up emulation.
+void events_wait_extra_cpu_time(void)
+{
+	while (is_syncline <= -10 && is_syncline > -100 && !quit_program) {
+		event_check_vsync();
+	}
+}
+
 void do_cycles_normal(int cycles_to_add)
 {
 	while ((nextevent - currcycle) <= cycles_to_add) {

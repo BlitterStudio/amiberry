@@ -129,6 +129,7 @@ bool cpu_threaded_run;
 static volatile uae_atomic cpu_thread_kbreset;
 static thread_local bool cpu_worker;
 static bool is_cpu_thread();
+static int cpu_thread_iack(int vector);
 static bool cpu_thread_start_failed;
 static void cpu_thread_select(bool on);
 static void cpu_thread_flood_forget(const TCHAR *why);
@@ -2807,7 +2808,9 @@ static int iack_cycle(int nr)
 	if (true) {
 		// non-autovectored
 		if (currprefs.cpu_model >= 68020) {
-			return vector;
+			if (!device_has_intrevector(nr))
+				return vector;
+			return is_cpu_thread() ? cpu_thread_iack(nr) : device_check_intrevector(nr);
 		}
 		// this is basically normal memory access and takes 4 cycles (without wait states).
 		vector = x_get_byte(0x00fffff1 | ((nr - 24) << 1));
@@ -5517,6 +5520,13 @@ static bool cpu_thread_nap_woken;   // under cpu_thread_nap_lock
 static void cpu_thread_wake_main();
 static uae_sem_t cpu_park_sema, cpu_resume_sema;
 
+static constexpr uae_u32 CPU_THREAD_REQUEST_IACK = 3;
+
+static inline bool cpu_thread_request_pending(uae_u32 mode)
+{
+	return mode >= 1 && mode <= CPU_THREAD_REQUEST_IACK;
+}
+
 // Request/reply mailbox: written by both threads, kept off other data's lines.
 static struct alignas(64) {
 	volatile uae_atomic mode;
@@ -5979,6 +5989,15 @@ static inline void cpu_thread_post_request(uae_u32 mode)
 		else
 			uae_sem_post(&cpu_request_sema);
 	}
+}
+
+// Device callbacks sample chipset-owned state at the interrupt acknowledge.
+static int cpu_thread_iack(int vector)
+{
+	cpu_thread_indirect_addr = vector;
+	cpu_thread_post_request(CPU_THREAD_REQUEST_IACK);
+	cpu_thread_wait_reply(0xfe);
+	return cpu_thread_indirect_val;
 }
 
 // INTENA's master bit (INTEN) on the CPU thread. AmigaOS clears and sets it
@@ -6635,7 +6654,12 @@ static inline bool service_cpu_indirect_request(bool chipset = false)
 		}
 	}
 	uae_u32 mode = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE);
-	if (mode != 1 && mode != 2)
+	if (mode == CPU_THREAD_REQUEST_IACK) {
+		cpu_thread_indirect_val = device_check_intrevector(cpu_thread_indirect_addr);
+		cpu_thread_post_reply(0xfe);
+		return true;
+	}
+	if (!cpu_thread_request_pending(mode))
 		return false;
 	if (CPU_THREAD_RARE(chipset && cpu_thread_blit_nasty())) {
 		cpu_thread_blit_held = 1;
@@ -6709,7 +6733,7 @@ static bool cpu_thread_unpaced()
 static bool cpu_thread_main_has_work()
 {
 	const uae_u32 mode = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_SEQ_CST);
-	return mode == 1 || mode == 2
+	return cpu_thread_request_pending(mode)
 		|| (__atomic_load_n(&cpu_thread_reset, __ATOMIC_SEQ_CST) & 1)
 		|| (regs.spcflags & (SPCFLAG_CALLBACK | SPCFLAG_MODE_CHANGE));
 }
@@ -7035,7 +7059,7 @@ static void run_cpu_thread(int (*f)(void *))
 		// When idle (no pending request), run more cycles per iteration.
 		// When a request just completed, re-check immediately after 1 cycle.
 		int cycles_to_do;
-		if (__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_RELAXED) > 2) {
+		if (!cpu_thread_request_pending(__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_RELAXED))) {
 			cycles_to_do = 256;
 		} else {
 			cycles_to_do = 1;
@@ -7076,7 +7100,7 @@ static void run_cpu_thread(int (*f)(void *))
 						// with a request: poll it, a request is served at once.
 						for (int k = 0; k < 32; k++) {
 							const uae_u32 m = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_RELAXED);
-							if (m == 1 || m == 2)
+							if (cpu_thread_request_pending(m))
 								break;
 							cpu_thread_spin_pause();
 						}

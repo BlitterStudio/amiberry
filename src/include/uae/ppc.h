@@ -16,6 +16,7 @@
 #ifndef UAE_PPC_H
 #define UAE_PPC_H
 
+#include <atomic>
 #include <cstddef>
 #include "uae/api.h"
 #include "uae/types.h"
@@ -98,7 +99,7 @@ void uae_ppc_get_model(const TCHAR **model, uint32_t *hid1);
 void uae_ppc_set_loaded_model(const TCHAR *model);
 void uae_ppc_cpu_reboot(void);
 void uae_ppc_cpu_stop(void);
-void uae_ppc_interrupt(bool active);
+void uae_ppc_interrupt(const std::atomic<bool>& active);
 void uae_ppc_cpu_lock(void);
 bool uae_ppc_cpu_unlock(void);
 void uae_ppc_reset(bool hardreset);

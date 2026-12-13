@@ -314,6 +314,7 @@ endif
 # Source files - Core Amiga Emulation
 SOURCES_CORE := $(AMIBERRY_DIR)/src/a2065.cpp \
                $(AMIBERRY_DIR)/src/a2091.cpp \
+               $(AMIBERRY_DIR)/src/a4092.cpp \
                $(AMIBERRY_DIR)/src/akiko.cpp \
                $(AMIBERRY_DIR)/src/amax.cpp \
                $(AMIBERRY_DIR)/src/ar.cpp \
@@ -421,6 +422,7 @@ SOURCES_CORE := $(AMIBERRY_DIR)/src/a2065.cpp \
                $(AMIBERRY_DIR)/src/scp.cpp \
                $(AMIBERRY_DIR)/src/scsi.cpp \
                $(AMIBERRY_DIR)/src/scsiemul.cpp \
+               $(AMIBERRY_DIR)/src/scsinet.cpp \
                $(AMIBERRY_DIR)/src/scsitape.cpp \
                $(AMIBERRY_DIR)/src/slirp_uae.cpp \
                $(AMIBERRY_DIR)/src/sndboard.cpp \

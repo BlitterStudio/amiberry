@@ -249,6 +249,7 @@ static int current_linear_vblank_lines;
 static int current_linear_vpos_vb_start, current_linear_vpos_vb_end, current_linear_vpos_vb_vsync;
 static int current_linear_vpos_temp, current_linear_hpos_temp;
 static int current_linear_temp_change;
+static int hb_change_detect;
 static int linear_vpos_values_changed;
 static bool display_redraw;
 static int display_hstart_cyclewait_start, display_hstart_cyclewait_cnt, display_hstart_cyclewait_end;
@@ -2016,33 +2017,34 @@ static void init_beamcon0(void)
 	maxvpos_display = vsync_lines;
 	int hsync_ccks2 = custom_fastmode ? maxhpos_short : hsync_ccks;
 
-	int hbs = -1, hbe = -1, hblen = 0, total = 0;
+	hb_change_detect = hb_change_detect >= 0 ? 5 : 0;
+
+	const int ht = hsync_ccks2 * 2;
+	int hbs, hbe;
 	if (currprefs.cs_hvcsync < HVSYNC_SYNCPOS && currprefs.gfx_overscanmode < OVERSCANMODE_EXTREME) {
+		int hblen, total;
 		// get hblank start and end (relative to HSYNC start)
 		denise_get_hboffsets(&hbs, &hbe, &hblen, &total);
+		denise_get_hbstate(true);
 		// convert to lores pixels
-		hblen /= 4;
 		hbs /= 4;
 		hbe /= 4;
-		total /= 4;
-		// Keep one CCK before the measured hblank end on double-scan timings.
-		// Use beam totals, not the host-resolution-dependent doublescan flag.
-		if ((beamcon0 & BEAMCON0_VARBEAMEN) && htotal <= 164 && vtotal >= 350 && hbe > 0) {
-			hbe -= 2;
+		if (current_agnus_hslen_cck > 0) {
+			// Limit horizontal blanking positioning to a sane range.
+			const int hbemin = std::max(current_agnus_hslen_cck * 2, ht * 3 / 100);
+			hbe = std::max(hbemin, std::min(hbe, ht * 25 / 100));
+			hbs = std::clamp(hbs, -(ht * 6 / 100), 0);
 		}
+	} else {
+		hbs = -(ht * 1 / 100);
+		hbe = current_agnus_hslen_cck * 2 + ht * 3 / 100;
 	}
-	int hsylen = current_agnus_hslen_cck;
-	hsylen *= 2;
-	hsylen += currprefs.cs_hsyncadjust / 4;
-	if (hbe < hsylen) {
-		hbe = hsylen;
-	}
-	if (hblen < 0) {
-		hblen = 0;
-	}
+
+	const int hsylen = current_agnus_hslen_cck * 2 + currprefs.cs_hsyncadjust / 4;
+	hbe = std::max(hbe, hsylen);
+	maxhpos_display = ht - (hbe - hbs);
 	display_hstart_cyclewait_start = hbe / 2;
 	display_hstart_cyclewait_end = -hbs / 2;
-	maxhpos_display = hsync_ccks2 * 2 - hblen;
 
 	if (currprefs.gfx_overscanmode < OVERSCANMODE_BROADCAST) {
 		// one pixel row missing from right border if OCS
@@ -2056,7 +2058,7 @@ static void init_beamcon0(void)
 			maxvpos_display--;
 		}
 	} else if (currprefs.gfx_overscanmode >= OVERSCANMODE_ULTRA) {
-		maxhpos_display = hsync_ccks2 * 2;
+		maxhpos_display = ht;
 		display_hstart_cyclewait_start = 0;
 		display_hstart_cyclewait_end = 0;
 	}
@@ -5175,8 +5177,13 @@ static void vsync_check_vsyncmode(void)
 		}
 	}
 
-	if (!current_linear_temp_change && denise_get_hbstate(false) && currprefs.cs_hvcsync < HVSYNC_SYNCPOS) {
-		current_linear_temp_change = 3;
+	// Detect horizontal blanking changes for a few frames after a mode change.
+	if (hb_change_detect > 0) {
+		hb_change_detect--;
+		if (!current_linear_temp_change && denise_get_hbstate(false) && currprefs.cs_hvcsync < HVSYNC_SYNCPOS) {
+			current_linear_temp_change = 3;
+			hb_change_detect = -1;
+		}
 	}
 
 	bool framesync = false;

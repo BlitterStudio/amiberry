@@ -223,6 +223,9 @@ static void harddisktype(char* s, const struct uaedev_config_info* ci)
 	case UAEDEV_TAPE:
 		strcpy(s, "TAPE");
 		break;
+	case UAEDEV_NET:
+		strcpy(s, "NET");
+		break;
 	case UAEDEV_HDF:
 		strcpy(s, "HDF");
 		break;
@@ -290,8 +293,8 @@ static void RenderMountedDrives(float reserved_below)
                 xfree(tmp_root);
             }
             
-            if (rootdir_str.find("HD_") == 0) rootdir_str = rootdir_str.substr(3);
-            if (rootdir_str.size() > 1 && rootdir_str[0] == ':') {
+            if (ci->type != UAEDEV_NET && rootdir_str.find("HD_") == 0) rootdir_str = rootdir_str.substr(3);
+            if (ci->type != UAEDEV_NET && rootdir_str.size() > 1 && rootdir_str[0] == ':') {
                  size_t colon = rootdir_str.find(':', 1);
                  if (colon != std::string::npos) rootdir_str = rootdir_str.substr(1, colon - 1); 
                  else rootdir_str = rootdir_str.substr(1);

@@ -26,6 +26,8 @@ struct scsi_data_tape
 	bool last_filemark;
 };
 
+struct scsi_data_net;
+
 struct scsi_data
 {
 	int id;
@@ -50,6 +52,7 @@ struct scsi_data
 	struct hd_hardfiledata *hdhfd;
 	struct hardfiledata *hfd;
 	struct scsi_data_tape *tape;
+	struct scsi_data_net *net;
 	int device_type;
 	int nativescsiunit;
 	int cd_emu_unit;
@@ -79,6 +82,12 @@ extern int scsi_hd_emulate(struct hardfiledata *hfd, struct hd_hardfiledata *hdh
 extern int scsi_tape_emulate(struct scsi_data_tape *sd, uae_u8 *cmdbuf, int scsi_cmd_len,
 		uae_u8 *scsi_data, int *data_len, uae_u8 *r, int *reply_len, uae_u8 *s, int *sense_len);
 extern bool scsi_emulate_analyze (struct scsi_data*);
+
+bool scsi_net_analyze(const uae_u8 *cmd, int *data_len, int *direction);
+int scsi_net_emulate(struct scsi_data_net *sn, const uae_u8 *cmd,
+	uae_u8 *data, int *data_len, uae_u8 *reply, int *reply_len, uae_u8 *sense, int *sense_len);
+struct scsi_data_net *net_alloc(int unitnum, const TCHAR *name);
+void net_free(struct scsi_data_net *sn);
 
 extern bool tape_get_info (int, struct device_info*);
 extern struct scsi_data_tape *tape_alloc (int unitnum, const TCHAR *tape_directory, bool readonly);

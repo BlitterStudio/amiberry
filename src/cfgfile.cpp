@@ -1501,7 +1501,9 @@ static void mount_entry_values (const struct uaedev_config_info *ci, TCHAR *fs2,
 		const auto bp = ci->bootpri;
 
 		const auto* str2 = "";
-		if (ci->rootdir[0] == ':') {
+		if (ci->type == UAEDEV_NET) {
+			_tcscpy(str1, ci->rootdir); // Backend name, not a filesystem path.
+		} else if (ci->rootdir[0] == ':') {
 			// separate harddrive names
 			_tcscpy(str1, ci->rootdir);
 			auto* ptr = _tcschr (str1 + 1, ':');
@@ -1534,7 +1536,7 @@ static void mount_entry_values (const struct uaedev_config_info *ci, TCHAR *fs2,
 				uci->volname, str);
 			zfile_fputs (f, tmp2);
 #endif
-		} else if (ci->type == UAEDEV_HDF || ci->type == UAEDEV_CD || ci->type == UAEDEV_TAPE) {
+		} else if (ci->type == UAEDEV_HDF || ci->type == UAEDEV_CD || ci->type == UAEDEV_TAPE || ci->type == UAEDEV_NET) {
 			TCHAR filesyspath[MAX_DPATH];
 			cfgfile_to_path_save(ci->filesys, filesyspath, PATH_HDF);
 			TCHAR *sfilesys = cfgfile_escape_min(filesyspath);
@@ -1623,6 +1625,8 @@ static void mount_entry_values (const struct uaedev_config_info *ci, TCHAR *fs2,
 			_sntprintf (uaehf, uaehf_size, _T("cd%d,%s"), ci->device_emu_unit, tmp);
 		} else if (ci->type == UAEDEV_TAPE) {
 			_sntprintf (uaehf, uaehf_size, _T("tape%d,%s"), ci->device_emu_unit, tmp);
+		} else if (ci->type == UAEDEV_NET) {
+			_sntprintf (uaehf, uaehf_size, _T("net%d,%s"), ci->device_emu_unit, tmp);
 		} else {
 			_sntprintf (uaehf, uaehf_size, _T("%s,%s"), ci->type == UAEDEV_HDF ? _T("hdf") : _T("dir"), tmp3);
 		}
@@ -5435,6 +5439,9 @@ struct uaedev_config_data *add_filesys_config (struct uae_prefs *p, int index, s
 				break;
 			if (ci->controller_type >= HD_CONTROLLER_TYPE_SCSI_FIRST && ci->controller_type <= HD_CONTROLLER_TYPE_SCSI_LAST)
 				break;
+		} else if (ci->type == UAEDEV_NET) {
+			if (ci->controller_type >= HD_CONTROLLER_TYPE_SCSI_FIRST && ci->controller_type <= HD_CONTROLLER_TYPE_SCSI_LAST)
+				break;
 		} else if (ci->type == UAEDEV_TAPE) {
 			if (ci->controller_type == HD_CONTROLLER_TYPE_UAE)
 				break;
@@ -5512,7 +5519,7 @@ struct uaedev_config_data *add_filesys_config (struct uae_prefs *p, int index, s
 	memcpy (&uci->ci, ci, sizeof (struct uaedev_config_info));
 	validatedevicename (uci->ci.devname, nullptr);
 	validatevolumename (uci->ci.volname, nullptr);
-	if (!uci->ci.devname[0] && ci->type != UAEDEV_CD && ci->type != UAEDEV_TAPE) {
+	if (!uci->ci.devname[0] && (ci->type == UAEDEV_DIR || ci->type == UAEDEV_HDF)) {
 		TCHAR base[32];
 		TCHAR base2[32];
 		int num = 0;
@@ -5985,7 +5992,7 @@ static bool parse_newfilesys_entry (struct uae_prefs *p, int type, TCHAR *value,
 		_tcscpy (uci.devname, devname);
 		if (! getintval (&tmpp, &uci.bootpri, 0))
 			{ incomplete = true; goto empty_fs; }
-	} else if (type == 1 || ((type == 2 || type == 3 || type == 4) && uaehfentry)) {
+	} else if (type == 1 || ((type == 2 || type == 3 || type == 4 || type == 5) && uaehfentry)) {
 		bool midmarker = false;
 		tmpp = _tcschr (value, ':');
 		if (tmpp == nullptr)
@@ -6040,7 +6047,7 @@ static bool parse_newfilesys_entry (struct uae_prefs *p, int type, TCHAR *value,
 		}
 		if (type == 1 || type == 4)
 			cfgfile_resolve_filesys_rootdir (p, &uci, false);
-		if (uci.rootdir[0] != ':')
+		if (uci.rootdir[0] != ':' && type != 5)
 			get_hd_geometry (&uci);
 		_tcscpy (uci.devname, devname);
 		if (! getintval (&tmpp, &uci.sectors, ',')
@@ -6151,10 +6158,10 @@ static bool parse_newfilesys_entry (struct uae_prefs *p, int type, TCHAR *value,
 			uci.blocksize = 2048;
 			uci.readonly = true;
 			uci.type = UAEDEV_CD;
-		} else if (type == 3) {
+		} else if (type == 3 || type == 5) {
 			uci.device_emu_unit = unit;
 			uci.blocksize = 512;
-			uci.type = UAEDEV_TAPE;
+			uci.type = type == 3 ? UAEDEV_TAPE : UAEDEV_NET;
 		} else {
 			uci.type = UAEDEV_HDF;
 		}
@@ -6162,7 +6169,7 @@ static bool parse_newfilesys_entry (struct uae_prefs *p, int type, TCHAR *value,
 		goto invalid_fs;
 	}
 empty_fs:
-	if (uci.rootdir[0]) {
+	if (uci.type != UAEDEV_NET && uci.rootdir[0]) {
 		if (_tcslen (uci.rootdir) > 3 && uci.rootdir[0] == 'H' && uci.rootdir[1] == 'D' && uci.rootdir[2] == '_') {
 			memmove (uci.rootdir, uci.rootdir + 2, (_tcslen (uci.rootdir + 2) + 1) * sizeof (TCHAR));
 			uci.rootdir[0] = ':';
@@ -6195,7 +6202,7 @@ static int cfgfile_parse_newfilesys (struct uae_prefs *p, int nr, int type, TCHA
 }
 
 // The entry type a uaehfN value's first field names, as
-// parse_newfilesys_entry() takes it: 0 "dir", 4 "hdf", 2 "cdN", 3 "tapeN"
+// parse_newfilesys_entry() takes it: 0 "dir", 4 "hdf", 2 "cdN", 3 "tapeN", 5 "netN"
 // (unit N, 0 when omitted); -1 for anything else.
 static int uaehf_entry_type (const TCHAR *kind, int *unit)
 {
@@ -6216,6 +6223,12 @@ static int uaehf_entry_type (const TCHAR *kind, int *unit)
 		if (n >= 0 && n < MAX_TOTAL_SCSI_DEVICES) {
 			*unit = n;
 			return 3;
+		}
+	} else if (_tcsnicmp (kind, _T("net"), 3) == 0 && (kind[3] == 0 || kind[4] == 0)) {
+		const int n = kind[3] ? kind[3] - '0' : 0;
+		if (n >= 0 && n < MAX_TOTAL_SCSI_DEVICES) {
+			*unit = n;
+			return 5;
 		}
 	}
 	return -1;
@@ -8997,13 +9010,13 @@ int cfgfile_searchconfig(const TCHAR *in, int index, TCHAR *out, int outsize)
 {
 	TCHAR tmp[CONFIG_BLEN];
 	int j = 0;
-	int inlen = uaetcslen(in);
+	size_t inlen = _tcslen(in);
 	int joker = 0;
 	uae_u32 err = 0;
 	bool configsearchfound = false;
 	int index2 = index;
 
-	if (in[inlen - 1] == '*') {
+	if (inlen > 0 && in[inlen - 1] == '*') {
 		joker = 1;
 		inlen--;
 	}

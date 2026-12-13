@@ -22,6 +22,7 @@ void devices_unsafeperiod(void);
 
 typedef void (*DEVICE_INT)(int hardreset);
 typedef void (*DEVICE_VOID)(void);
+typedef int (*DEVICE_INTV)(int vector);
 
 void device_add_vsync_pre(DEVICE_VOID p);
 void device_add_vsync_post(DEVICE_VOID p);
@@ -30,6 +31,10 @@ void device_add_rethink(DEVICE_VOID p);
 void device_add_check_config(DEVICE_VOID p);
 void device_add_reset(DEVICE_INT p);
 void device_add_reset_imm(DEVICE_INT p);
+// Register an IACK callback for an autovector (24-31). A negative result declines it.
+void device_add_intrevector(DEVICE_INTV p, int vector);
+bool device_has_intrevector(int vector);
+int device_check_intrevector(int vector);
 void device_add_exit(DEVICE_VOID p, DEVICE_VOID p2);
 void device_add_main_thread_callback(DEVICE_VOID p);
 void device_call_main_thread_callbacks(void);

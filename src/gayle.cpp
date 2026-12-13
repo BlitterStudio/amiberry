@@ -15,8 +15,11 @@
 
 #include "options.h"
 
+#include <atomic>
+
 #include "memory.h"
 #include "custom.h"
+#include "events.h"
 #include "newcpu.h"
 #include "filesys.h"
 #include "gayle.h"
@@ -152,12 +155,20 @@ static struct ide_hdf *idedrive[TOTAL_IDE * 2];
 static struct ide_hdf *archoshd[2];
 struct hd_hardfiledata *pcmcia_disk;
 
-static int pcmcia_card;
+static std::atomic<int> pcmcia_card;
 static int pcmcia_readonly;
 static int pcmcia_type;
 static uae_u8 pcmcia_configuration[20];
 static int pcmcia_configured;
 static int pcmcia_delayed_insert, pcmcia_delayed_insert_count;
+// Guest traps can submit commands off the chipset thread.
+static std::atomic<unsigned> pcmcia_hotplug_requests;
+static std::atomic<bool> pcmcia_hotplug_available;
+static struct {
+	bool insert;
+	int removed_type;
+	evt_t insert_after;
+} pcmcia_hotplug;
 static int external_card_int;
 
 static int gayle_id_cnt;
@@ -1929,8 +1940,16 @@ static void gayle_map_pcmcia (void)
 	}
 }
 
+static void pcmcia_clear_pending_changes()
+{
+	pcmcia_hotplug_requests.store(0, std::memory_order_relaxed);
+	pcmcia_hotplug = {};
+	pcmcia_delayed_insert = pcmcia_delayed_insert_count = 0;
+}
+
 void gayle_free_units (void)
 {
+	pcmcia_clear_pending_changes();
 	for (int i = 0; i < TOTAL_IDE * 2; i++) {
 		remove_ide_unit(idedrive, i);
 	}
@@ -2157,6 +2176,68 @@ static void pcmcia_card_check(int changecheck, int insertdev)
 	}
 }
 
+static int pcmcia_configured_slot(const struct uae_prefs& prefs, int preferred_type)
+{
+	int first = -1;
+	for (int i = 0; i < MAX_EXPANSION_BOARDS; ++i) {
+		const int type = prefs.expansionboard[i].device_type;
+		const auto* ert = type ? get_device_expansion_rom(type) : nullptr;
+		if (!ert || !(ert->deviceflags & EXPANSIONTYPE_PCMCIA))
+			continue;
+		if (type == preferred_type)
+			return i;
+		if (first < 0)
+			first = i;
+	}
+	return first;
+}
+
+static void pcmcia_update_hotplug_availability()
+{
+	pcmcia_hotplug_available = currprefs.cs_pcmcia && pcmcia_configured_slot(currprefs, 0) >= 0;
+}
+
+uae_u32 gayle_pcmcia_hotplug(uae_u32 op)
+{
+	if (!pcmcia_hotplug_available)
+		return 0;
+
+	if (op == GAYLE_PCMCIA_REMOVE)
+		pcmcia_hotplug_requests.store(GAYLE_PCMCIA_REMOVE, std::memory_order_relaxed);
+	else if (op == GAYLE_PCMCIA_INSERT)
+		pcmcia_hotplug_requests.fetch_or(GAYLE_PCMCIA_INSERT, std::memory_order_relaxed);
+	return 0x50434d00 | (pcmcia_card.load(std::memory_order_relaxed) != 0);
+}
+
+static void pcmcia_apply_hotplug()
+{
+	const unsigned requests = pcmcia_hotplug_requests.load(std::memory_order_relaxed)
+		? pcmcia_hotplug_requests.exchange(0, std::memory_order_relaxed) : 0;
+	if (requests & GAYLE_PCMCIA_REMOVE) {
+		pcmcia_hotplug.insert = false;
+		pcmcia_delayed_insert = pcmcia_delayed_insert_count = 0;
+		const int removed = pcmcia_card ? pcmcia_eject2(&currprefs) : -1;
+		if (removed >= 0) {
+			pcmcia_hotplug.removed_type = currprefs.expansionboard[removed].device_type;
+			// Count emulated chip cycles, not host time or a fixed number of lines.
+			const evt_t clock = currprefs.ntscmode ? CHIPSET_CLOCK_NTSC : CHIPSET_CLOCK_PAL;
+			pcmcia_hotplug.insert_after = get_cycles() + (clock * CYCLE_UNIT + 1) / 2;
+			gayle_map_pcmcia();
+		}
+	}
+	if (requests & GAYLE_PCMCIA_INSERT)
+		pcmcia_hotplug.insert = true;
+	if (!pcmcia_hotplug.insert || get_cycles() < pcmcia_hotplug.insert_after)
+		return;
+
+	pcmcia_hotplug.insert = false;
+	if (pcmcia_card || pcmcia_delayed_insert_count > 0)
+		return;
+	const int slot = pcmcia_configured_slot(changed_prefs, pcmcia_hotplug.removed_type);
+	if (slot >= 0)
+		pcmcia_card_check(1, slot + 1);
+}
+
 static void gayle_hsync(void)
 {
 #ifdef WITH_PCI
@@ -2167,6 +2248,8 @@ static void gayle_hsync(void)
 		devices_rethink_all(rethink_gayle);
 	if (archoshd[0])
 		ide_interrupt_hsync(archoshd[0]);
+	if (currprefs.cs_pcmcia && (pcmcia_hotplug.insert || pcmcia_hotplug_requests.load(std::memory_order_relaxed)))
+		pcmcia_apply_hotplug();
 	if (pcmcia_delayed_insert_count > 0) {
 		pcmcia_delayed_insert_count--;
 		if (pcmcia_delayed_insert_count == 0) {
@@ -2197,12 +2280,15 @@ static void initide (void)
 
 static void gayle_free (void)
 {
+	pcmcia_hotplug_available = false;
+	pcmcia_clear_pending_changes();
 	stop_ide_thread(&gayle_its);
 	stop_ide_thread(&pcmcia_its);
 }
 
 static void check_prefs_changed_gayle(void)
 {
+	pcmcia_update_hotplug_availability();
 	if (!currprefs.cs_pcmcia)
 		return;
 	pcmcia_card_check(1, -1);
@@ -2212,6 +2298,7 @@ static void gayle_reset (int hardreset)
 {
 	static TCHAR bankname[100];
 
+	pcmcia_clear_pending_changes();
 	initide ();
 	if (hardreset) {
 		ramsey_config = 0;
@@ -2232,6 +2319,7 @@ static void gayle_reset (int hardreset)
 	gayle_dataflyer_enable(false);
 
 	pcmcia_card_check(0, -1);
+	pcmcia_update_hotplug_availability();
 	gayle_map_pcmcia();
 }
 

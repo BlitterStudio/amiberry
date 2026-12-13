@@ -13,6 +13,14 @@ void pcmcia_eject(struct uae_prefs *p);
 void pcmcia_reinsert(struct uae_prefs*);
 bool pcmcia_disk_reinsert(struct uae_prefs *p, struct uaedev_config_info *uci, bool ejectonly);
 
+// WinUAE uses 120, which is already the Amiberry service transport trap.
+constexpr uae_u32 GAYLE_PCMCIA_HOTPLUG_FN = 121;
+constexpr uae_u32 GAYLE_PCMCIA_REMOVE = 1;
+constexpr uae_u32 GAYLE_PCMCIA_INSERT = 2;
+// Op 0 queries; removal and insertion are queued for hsync. Return 0 if
+// no card is configured, or 0x50434d00 with bit 0 set if the card is present.
+uae_u32 gayle_pcmcia_hotplug(uae_u32 op);
+
 extern int gary_toenb; // non-existing memory access = bus error.
 extern int gary_timeout; // non-existing memory access = delay
 
