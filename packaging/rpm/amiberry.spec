@@ -20,6 +20,7 @@ BuildRequires:  libmpeg2-devel
 BuildRequires:  ffmpeg-free-devel
 BuildRequires:  libwebp-devel
 BuildRequires:  libpng-devel
+BuildRequires:  SDL3-devel
 BuildRequires:  SDL3_image-devel
 BuildRequires:  alsa-lib-devel
 BuildRequires:  dbus-devel
