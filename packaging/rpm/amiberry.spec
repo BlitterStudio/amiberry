@@ -125,7 +125,7 @@ fi
 %{_datadir}/icons/hicolor/*/apps/amiberry.png
 %{_datadir}/metainfo/Amiberry.metainfo.xml
 %{_datadir}/mime/packages/amiberry.xml
-%{_mandir}/man1/amiberry.1.gz
+%{_mandir}/man1/amiberry.1*
 
 %changelog
 * Mon Nov 16 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.0-1
