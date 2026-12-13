@@ -6400,33 +6400,83 @@ static inline void denise_sprite_burst_events_aga(uae_u64& events, int position)
 }
 
 #ifdef AMIBERRY
-static inline bool denise_sprite_uniform_half_aga(uae_u32& sv, int start, bool visible)
+static NOINLINE bool aga_sprite_half_replay_no_match(int cnt, bool expires)
 {
-	if (!aga_sprite_half_without_match()) {
+	const int count = denise_spr_nr_armed;
+	if (!count && expires) {
+		// Expiring the last shifter can reselect the renderer or change
+		// subpixel collision mode before a later slot resets the countdown.
 		return false;
 	}
-	auto* sp = dprspts[0];
-	if (!sp) {
-		sv = 0;
-		denise_spr_nearestcnt -= 4;
-		return true;
-	}
-	if (dprspts[1] || !aga_sprite_half_lores_clock()) {
-		return false;
+	if (count) {
+		// All four slots share the high bits. Use the actual comparator mask
+		// (including FMODE aliasing) and ignore the subpixel bits.
+		const uae_u16 mask = (denise_xposmask & (SPRITE_XPOS_ARMED - 1) & ~3) | SPRITE_XPOS_ARMED;
+		const uae_u16 target = (cnt & mask) | SPRITE_XPOS_ARMED;
+#ifdef HAVE_NEON
+		if (count > 1) {
+			const auto positions = vld1q_u16(dprspt_xpos);
+			const auto equal = vceqq_u16(vandq_u16(positions, vdupq_n_u16(mask)), vdupq_n_u16(target));
+			if (vmaxvq_u16(equal)) {
+				return false;
+			}
+		} else
+#endif
+		{
+			for (int i = 0; i < count; ++i) {
+				if ((dprspt_xpos[i] & mask) == target) {
+					return false;
+				}
+			}
+		}
 	}
 
-	const int phase = sp->shift;
-	assert(phase >= 1 && phase <= 4);
-	const auto a = sp->dataas64;
-	const auto b = sp->databs64;
-	const int pix = aga_sprite_burst_next_pixel(a, b);
-	// The old pixel is sampled before the shift. Expiry has next pixel zero,
-	// so an early expiry is uniform only when the old pixel was already zero.
-	if (phase != 4 && pix != sp->pix) {
+	// The first test is at max(0, countdown). No comparator can start a
+	// shifter, and neither the beam counters nor the reset inputs can change.
+	int slots_left = 3 - std::max(0, denise_spr_nearestcnt);
+	spr_nearest();
+	const int reset = denise_spr_nearestcnt;
+	int nearest = reset;
+	while (slots_left-- > 0) {
+		if (--nearest < 0 && nearest >= SPRITE_NEAREST_MIN) {
+			nearest = reset;
+		}
+	}
+	denise_spr_nearestcnt = nearest;
+	return true;
+}
+
+static inline bool denise_sprite_uniform_half_aga(uae_u32& sv, int cnt, int start, bool visible)
+{
+	auto* sp = dprspts[0];
+	int phase = 4;
+	uae_u64 a = 0, b = 0;
+	int pix = 0;
+	if (sp) {
+		if (dprspts[1] || !aga_sprite_half_lores_clock()) {
+			return false;
+		}
+		phase = sp->shift;
+		assert(phase >= 1 && phase <= 4);
+		a = sp->dataas64;
+		b = sp->databs64;
+		pix = aga_sprite_burst_next_pixel(a, b);
+		// The old pixel is sampled before the shift. Expiry has next pixel zero,
+		// so an early expiry is uniform only when the old pixel was already zero.
+		if (phase != 4 && pix != sp->pix) {
+			return false;
+		}
+	}
+	if (aga_sprite_half_without_match()) {
+		denise_spr_nearestcnt -= 4;
+	} else if (!aga_sprite_half_replay_no_match(cnt, sp && !(a | b))) {
 		return false;
 	}
+	if (!sp) {
+		sv = 0;
+		return true;
+	}
 	sv = aga_sprite_burst_sample(sp->num, sp->pix);
-	denise_spr_nearestcnt -= 4;
 	const auto event = aga_sprite_burst_shift(*sp, phase, pix, a, b, aga_sprite_burst_shift_mask(), visible);
 	if (event) {
 		internal_pixel_cnt = start + phase - 1;
@@ -8056,7 +8106,7 @@ static void lts_aga_stable_hires(int cnt, int h)
 	advance_aga_bitplane_burst(cnt);
 
 	uae_u32 sv;
-	if (uniform_bpl && denise_sprite_uniform_half_aga(sv, start, visible_sprites)) {
+	if (uniform_bpl && denise_sprite_uniform_half_aga(sv, cnt, start, visible_sprites)) {
 		sv = visible_sprites ? sv : 0;
 		const bool ham = bitplanes && bplmode == CMODE_HAM;
 		const auto sample = compose_aga_stable_sample(pix, sv, blank, bitplanes, ham);

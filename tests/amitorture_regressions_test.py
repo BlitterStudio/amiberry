@@ -65,7 +65,6 @@ def aga_sprite_burst(text):
             "static inline bool denise_sprite_burst_aga(",
             "static inline void denise_sprite_burst_event_aga(",
             "static inline void denise_sprite_burst_events_aga(",
-            "static inline bool denise_sprite_uniform_half_aga(",
         )
     ) + "\n"
 
@@ -546,7 +545,7 @@ void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
 void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
 void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
 bool denise_sprite_burst_aga(uae_u32 (&)[4], uae_u64&) { return false; }
-bool denise_sprite_uniform_half_aga(uae_u32&, int, bool) { return false; }
+bool denise_sprite_uniform_half_aga(uae_u32&, int, int, bool) { return false; }
 void denise_sprite_burst_events_aga(uae_u64&, int) { assert(false); }
 uae_u8 getbpl_aga() { return 1; }
 void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
@@ -999,6 +998,10 @@ int main() {
 #define AUTOSCALE_SPRITES 1
 #define STATIC_INLINE static inline
 #define NOINLINE
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define HAVE_NEON
+#endif
 constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2, RES_MAX = 2, BLANK_COLOR = 0;
 constexpr uae_u16 SPRITE_XPOS_ARMED = 0x8000;
 enum { CMODE_NORMAL, CMODE_HAM, CMODE_DUALPF, CMODE_EXTRAHB, CMODE_EXTRAHB_ECS_KILLEHB };
@@ -1010,7 +1013,7 @@ struct denise_spr {
 denise_spr *dprspt[MAX_SPRITES + 1], *dprspts[MAX_SPRITES + 1];
 uae_u16 dprspt_xpos[MAX_SPRITES];
 int denise_spr_nr_armed, denise_spr_nr_armeds, sprite_lts_selected;
-int denise_spr_shiftsize, denise_spr_nearestcnt, denise_xposmask = 0x7fc, denise_xposmask_mask_lores;
+int denise_spr_shiftsize, denise_spr_nearestcnt, denise_xposmask, denise_xposmask_mask_lores;
 bool denise_ecsshres, denise_sprfmode64, denise_spr_may_have_zero_phase;
 bool aga_mode = true, denise_blank_active, sprites_hidden, sprites_hidden2;
 struct { int collision_level = 3, gfx_lores_mode; bool cpu_memory_cycle_exact = true; int m68k_speed; } currprefs;
@@ -1020,7 +1023,7 @@ int autoscale_picture_firstpixel, autoscale_picture_lastpixel;
 bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
 struct { int linear_vpos = 42; } line, *this_line = &line;
 uae_u64 bplxdat3_64[8], bplxdat2_64[8];
-int denise_res_size = 1, denise_res, bplshiftcnt[2], bplcon1_denise = 0x100;
+int denise_res_size = 1, denise_res, bplshiftcnt[2], bplcon1_denise;
 int bplcon1_shift_mask_full = 63, bplcon1_shift_full[2];
 bool denise_odd_even, denise_bplfmode64, bpldat_copy[2];
 int hresolution = 1, hresolution_add = 2, hresolution_inv = 1;
@@ -1063,27 +1066,36 @@ void draw_denise_line_queue_flush() {}
 """ + nearest + "\n" + shifters + reloads +
                 function(common, "STATIC_INLINE uae_u8 getbpl8_64(") +
                 "\n".join(function(drawing, sig) for sig in signatures) +
-                aga_sprite_burst(drawing) + aga_stable_hires(drawing) +
+                aga_sprite_burst(drawing) +
+                function(drawing, "static NOINLINE bool aga_sprite_half_replay_no_match(") + "\n" +
+                function(drawing, "static inline bool denise_sprite_uniform_half_aga(") + "\n" +
+                aga_stable_hires(drawing) +
                 function(custom, "static uae_u16 CLXDAT(void)") + r"""
 
 struct Case {
     int channel = 5, phase = 4, old = 1, next = 1, nearest = 4, clock = 4;
-    int second = -1, match_slot = -1, halves = 1, clip = 2;
+    int second = -1, halves = 1, clip = 2;
+    int beam = 20, next_beam = 21, new_beam = 21, position = -1, extra_armed = 0;
+    int admission = -1;
     bool expired = false, wide = false, hidden = false, priority = false, host_only = false;
     bool blank = false, fetch = true, distinct = false, ham = false, filter = false, strlong = false;
-    bool clip_reselect = false;
+    bool clip_reselect = false, alias = false, copydone = false, disarm = false, subpixel_scroll = true;
     uae_u16 expect_clx = 0;
 };
 
-std::vector<uae_u64> run(const Case& c, bool stable) {
+std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
     std::fill_n(dspr, MAX_SPRITES, denise_spr{});
     std::fill_n(dprspt, MAX_SPRITES + 1, nullptr);
     std::fill_n(dprspts, MAX_SPRITES + 1, nullptr);
     std::fill_n(dprspt_xpos, MAX_SPRITES, 0);
     denise_spr_nr_armed = denise_spr_nr_armeds = 0;
     sprite_lts_selected = 1;
-    denise_hcounter = denise_hcounter_cmp = 20;
-    denise_hcounter_new = denise_hcounter_next = 21;
+    denise_hcounter = denise_hcounter_cmp = c.beam;
+    denise_hcounter_next = c.next_beam;
+    denise_hcounter_new = c.new_beam;
+    denise_xposmask = c.alias ? 0x3fe : 0x7fe;
+    denise_xposmask_mask_lores = c.alias ? 0x100 : 0;
+    bplcon1_denise = c.subpixel_scroll ? 0x100 : 0;
     internal_pixel_cnt = 320;
     denise_pixtotal = 0;
     reselect_at = -1;
@@ -1104,12 +1116,22 @@ std::vector<uae_u64> run(const Case& c, bool stable) {
         activate(c.channel, c.old, c.next, c.phase);
     if (c.second >= 0)
         activate(c.second, 2, 1, 2);
-    if (c.match_slot >= 0) {
+    for (int num = 0; num < c.extra_armed; ++num) {
+        auto& s = dspr[num];
+        s.num = num;
+        s.xpos = (((c.beam + 16 + num) & 511) << 2) | (num & 3);
+        s.shiftercopydone = true;
+        spr_arm(&s, 1);
+    }
+    if (c.position >= 0) {
         auto& s = dspr[7];
         s.num = 7;
-        s.xpos = 80 + c.match_slot;
+        s.xpos = c.position;
         s.dataa64 = 0xf000000000000000ULL;
-        spr_arm(&s, 1); // Armed position is not yet an active shifter.
+        s.shiftercopydone = c.copydone;
+        spr_arm(&s, 1);
+        if (c.disarm)
+            spr_arm(&s, 0);
     }
     denise_spr_nearestcnt = c.nearest;
 
@@ -1126,6 +1148,12 @@ std::vector<uae_u64> run(const Case& c, bool stable) {
     debug_sprite_mask = 0xffff;
     currprefs.gfx_lores_mode = c.filter;
     lol = c.strlong;
+    if (probe) {
+        uae_u32 raw;
+        assert(denise_sprite_uniform_half_aga(raw, c.beam << 2, internal_pixel_cnt,
+            !c.blank && !c.hidden) == (c.admission != 0));
+        return {};
+    }
 
     const uae_u8 pix = 0x13;
     std::fill_n(loaded_pixs, 4, pix);
@@ -1158,7 +1186,7 @@ std::vector<uae_u64> run(const Case& c, bool stable) {
         buf2 = output2;
         gbuf = keys;
         denise_pixtotal_max_buf_1x = output1 + c.clip;
-        (stable ? lts_aga_collision_hires : lts_unaligned_aga)(20 + h, 21 + h, h);
+        (stable ? lts_aga_collision_hires : lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
         const auto guest = CLXDAT();
         assert(CLXDAT() == 0x8000);
         if (c.expect_clx)
@@ -1171,7 +1199,7 @@ std::vector<uae_u64> run(const Case& c, bool stable) {
             observed.insert(observed.end(), {dtbuf[0][i], dtbuf[1][i], dtgbuf[0][i], dtgbuf[1][i], loaded_pixs[i]});
         for (const auto& s : dspr)
             observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix), uae_u64(s.armeds),
-                s.dataas64, s.databs64, s.shiftercopydone});
+                uae_u64(s.armed), s.dataas64, s.databs64, s.shiftercopydone});
         for (const auto* s : dprspts)
             observed.push_back(s ? s->num + 1 : 0);
         for (auto v : bplxdat3_64)
@@ -1195,7 +1223,11 @@ int main() {
         bplcoltable[i] = i ? 1 : 0;
         sprbplcoltable[i] = i ? 2 : 0;
     }
-    auto compare = [](const Case& c) { assert(run(c, true) == run(c, false)); };
+    auto compare = [](const Case& c) {
+        if (c.admission >= 0)
+            run(c, true, true);
+        assert(run(c, true) == run(c, false));
+    };
     for (bool wide : {false, true})
     for (int channel : {-1, 0, 5})
     for (int phase = 1; phase <= 4; ++phase)
@@ -1208,17 +1240,74 @@ int main() {
         compare(c);
     }
 
-    // Exercise both countdown boundaries with armed positions, which may
-    // start a shifter inside the half even when the active list was empty.
-    for (int nearest = -4; nearest <= 5; ++nearest)
-    for (int channel : {-1, 5}) {
+    // No X hit: zero/one/eight armed positions and reset distances of
+    // zero, one, two, three, or no future comparator match.
+    for (int nearest = -4; nearest <= 6; ++nearest)
+    for (int channel : {-1, 0, 5})
+    for (int phase : {1, 2, 3, 4})
+    for (int position : {-1, 64, 84, 88, 92, 96})
+    for (int extra : {0, 7}) {
         Case c;
-        c.nearest = nearest; c.channel = channel;
-        c.match_slot = std::clamp(nearest, 0, 3);
+        c.nearest = nearest; c.channel = channel; c.phase = phase;
+        c.position = position; c.extra_armed = extra; c.copydone = true;
+        c.admission = 1;
         compare(c);
     }
 
+    // Make each quarter slot the first live comparison. A true hit can
+    // either load a shifter or clear a preceding delayed shifter copy.
+    for (int slot = 0; slot < 4; ++slot)
+    for (int extra : {0, 7})
+    for (bool alias : {false, true})
+    for (bool copydone : {false, true}) {
+        Case c;
+        c.channel = -1;
+        c.nearest = slot; c.position = 80 + slot + (alias ? 1024 : 0);
+        c.extra_armed = extra; c.copydone = copydone; c.alias = alias;
+        c.admission = 0;
+        compare(c);
+        c.disarm = true;
+        c.admission = 1;
+        compare(c); // The cleared packed lane must not prevent admission.
+    }
+
     Case c;
+    c.beam = 511; c.next_beam = c.new_beam = 0; c.position = 0;
+    c.halves = 2; c.nearest = 3; c.admission = 1;
+    compare(c); // Countdown reset from the next beam position, then a hit after wrap.
+    c = {};
+    c.beam = 0; c.next_beam = c.new_beam = 1; c.position = 4;
+    c.extra_armed = 2; c.nearest = 0; c.admission = 1;
+    compare(c); // Zero-filled unused packed lanes are not armed at X zero.
+    c = {};
+    c.new_beam = -2; c.position = 4;
+    c.nearest = 0; c.admission = 1;
+    compare(c); // After a quick strobe only the negative new comparator sees this X ahead.
+    c = {};
+    c.beam += 256; c.next_beam += 256; c.new_beam += 256;
+    c.position = 85; c.nearest = 1; c.alias = true; c.admission = 1;
+    compare(c); // A future aliased comparator resets the countdown without a current hit.
+    c.position = 81; c.admission = 0;
+    compare(c); // Low X alias of an upper-half beam position.
+
+    for (int phase : {1, 2, 3, 4}) {
+        c = {};
+        c.phase = phase; c.old = 0; c.expired = true;
+        c.position = 84; c.copydone = true;
+        c.nearest = 1; c.admission = 1;
+        compare(c); // An armed X position keeps reset inputs fixed through expiry.
+        c.position = -1; c.subpixel_scroll = false; c.admission = 0;
+        compare(c); // Last shifter expiry can change a later reset and reselect at this slot.
+    }
+
+    c = {};
+    c.phase = 1; c.next = 2; c.nearest = 1; c.position = 84; c.admission = 0;
+    compare(c); // A changing raw sprite still takes the sample path.
+    c = {};
+    c.nearest = 1; c.position = 84; c.distinct = true;
+    compare(c); // A changing raw playfield still takes the sample path.
+
+    c = {};
     c.second = 2;
     compare(c);
     c.second = -1;
