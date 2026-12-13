@@ -1,6 +1,8 @@
 %global _hardened_build 1
 %global debug_package %{nil}
 
+%bcond_without libenet
+
 Name:           amiberry
 Version:        %{?amiberry_version}%{!?amiberry_version:8.6.0}
 Release:        %{?amiberry_release}%{!?amiberry_release:1}%{?dist}
@@ -30,7 +32,9 @@ BuildRequires:  zlib-devel
 BuildRequires:  mpg123-devel
 BuildRequires:  portmidi-devel
 BuildRequires:  libserialport-devel
+%if %{with libenet}
 BuildRequires:  enet-devel
+%endif
 BuildRequires:  libpcap-devel
 BuildRequires:  libzstd-devel
 BuildRequires:  libcurl-devel
@@ -50,6 +54,9 @@ titles, RetroArch integration, custom controller mappings, and more.
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+%if %{without libenet}
+    -DUSE_LIBENET=OFF \
+%endif
 %if 0%{?qemu_uae_plugin:1}
     -DQEMU_UAE_PLUGIN=%{qemu_uae_plugin} \
 %endif
