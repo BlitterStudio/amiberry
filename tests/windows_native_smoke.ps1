@@ -162,6 +162,24 @@ function Invoke-Control([string]$Id) {
 
 }
 
+function Close-ContentDialog([string]$Description) {
+    Wait-For { Find-Control 'PrimaryButton' } "$Description open" | Out-Null
+    $close = Wait-For {
+        if (-not $script:Window) { return $null }
+        try {
+            $condition = [System.Windows.Automation.AndCondition]::new(
+                [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'CloseButton'),
+                [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel'))
+            return $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        } catch [System.Windows.Automation.ElementNotAvailableException] { return $null }
+    } "$Description Cancel button"
+    if (-not $close.Current.IsEnabled) { throw "Cancel button for $Description is disabled." }
+    $close.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For { -not (Find-Control 'PrimaryButton') } "$Description closed" | Out-Null
+}
+
 function Select-Control([string]$Id) {
     $control = Wait-For { Find-Control $Id } "navigation item $Id"
     $control.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -458,8 +476,7 @@ try {
     Select-Control 'Page_machines'
     Invoke-Control 'NewMachineButton'
     Invoke-Control 'Preset_a500'
-    Invoke-Control 'CloseButton'
-    Wait-For { -not (Find-Control 'CloseButton') } 'preset dialog closed' | Out-Null
+    Close-ContentDialog 'preset dialog'
     Invoke-Control 'NewMachineBackButton'
     Wait-For { Find-Control 'NewMachineButton' } 'model chooser cancellation returns to Library' | Out-Null
     Invoke-Control 'NewMachineButton'
@@ -565,8 +582,7 @@ try {
         $error -and -not $error.Current.IsOffscreen -and $path.Current.IsEnabled -and
             $path.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'a"b'
     } 'mount validation retains editable input' | Out-Null
-    Invoke-Control 'CloseButton'
-    Wait-For { -not (Find-Control 'CloseButton') } 'mount dialog closed' | Out-Null
+    Close-ContentDialog 'mount dialog'
     Select-Control 'Page_overview'
     $savedMachine = Join-Path $configurationDirectory 'UX smoke.uae'
     Save-TestMachine $savedMachine
@@ -621,8 +637,7 @@ try {
         $error -and -not $error.Current.IsOffscreen -and $name.Current.IsEnabled -and
             $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'bad/name'
     } 'rename validation retains editable input' | Out-Null
-    Invoke-Control 'CloseButton'
-    Wait-For { -not (Find-Control 'CloseButton') } 'rename dialog closed' | Out-Null
+    Close-ContentDialog 'rename dialog'
     if ([IO.File]::ReadAllText($savedMachine) -ne $beforeRename) { throw 'Rejected rename changed the saved machine.' }
     Invoke-Control 'MachinePlay_UX smoke'
     Wait-MainWindowHidden
@@ -650,8 +665,7 @@ try {
     if ([IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume) { throw 'Resuming without saving changed the saved machine file.' }
     Invoke-Control 'PART_BackButton'
     Wait-For { Find-Control 'SecondaryButton' } 'Save machine changes prompt on leaving the reopened editor' | Out-Null
-    Invoke-Control 'CloseButton'
-    Wait-For { -not (Find-Control 'CloseButton') } 'save changes dialog closed' | Out-Null
+    Close-ContentDialog 'save changes dialog'
     Wait-EditorStatus 'Unsaved changes' 'cancelled leave keeps the unsaved state' | Out-Null
     Invoke-Control 'MachineSaveButton'
     Wait-For { [IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume } 'edit persisted to the saved machine file' | Out-Null
