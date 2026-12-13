@@ -376,6 +376,8 @@ int main() {
 #define RES_MAX 2
 #define BLANK_COLOR 0
 #define NOINLINE
+constexpr int CMODE_HAM = 1, SPRITE_NEAREST_MIN = -3;
+int denise_spr_nearestcnt, decoded_samples;
 bool aga_mode = true;
 struct { int collision_level = 3, gfx_lores_mode = 0; } currprefs;
 int hresolution, hresolution_inv, hresolution_add;
@@ -422,7 +424,7 @@ void shiftbpl8_64() { shifts++; } void shiftbpl8_32() { shifts++; }
 void shiftbpl8e_64() {} void shiftbpl8e_32() {}
 void shiftbpl8o_64() {} void shiftbpl8o_32() {}
 void copybpl8_64() {} void copybpl8e_64() {} void copybpl8o_64() {}
-uae_u32 decode_pixel_aga(uae_u8 p) { return p; }
+uae_u32 decode_pixel_aga(uae_u8 p) { ++decoded_samples; return p; }
 uae_u32 denise_render_sprites_aga(int add) {
     assert(add == 1); sprite_samples++; return 0x20004;
 }
@@ -457,9 +459,11 @@ uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
                 function(text, "static inline void shift_aga_bitplanes(") +
                 function(text, "static inline void advance_aga_bitplanes(") +
                 function(text, "static NOINLINE void advance_aga_bitplane_burst(") +
-                "template<bool collision_hires>\n" + function(text, "static inline void lts_aga_subpixels(") +
-                function(text, "static void lts_aga_collision_hires(int cnt,") +
+                function(text, "static inline void emit_aga_subpixel(") +
+                function(text, "static inline void finish_aga_subpixel_half(") +
                 function(text, "static void lts_unaligned_aga(int cnt,") +
+                function(text, "static void lts_aga_stable_hires(int cnt,") +
+                function(text, "static void lts_aga_collision_hires(int cnt,") +
                 function(text, "static void lts_unaligned_ecs(int cnt,") + r"""
 int main() {
     bplcoltable[4] = 1; // A collision on the last hardware sample is not lost to decimation.
@@ -524,6 +528,27 @@ int main() {
     lts_aga_collision_hires(20, 21, 0);
     assert(output1[0] == 0x101 && output1[1] == 0x102);
     assert(collision_mask == 0x06 && crop_start == 0 && crop_end == 5);
+    // Opaque sprites hide the colour but must not stop the four HAM updates.
+    bplmode = bplmode_new = CMODE_HAM;
+    currprefs.gfx_lores_mode = 1;
+    lol = 1;
+    decoded_samples = sprite_samples = collision_mask = internal_pixel_cnt = 0;
+    for (int i = 0; i < 4; ++i) {
+        loaded_pixs[i] = i + 1;
+        dtbuf[1][i] = 0x500 + i;
+        dtgbuf[1][i] = 0x20 + i;
+    }
+    uae_u8 genlock[2] = {};
+    gbuf = genlock;
+    buf1 = output1; buf2 = output2;
+    lts_aga_collision_hires(20, 21, 0);
+    assert(decoded_samples == 4 && collision_mask == 0x1e);
+    assert(output1[0] == 0x501 && output1[1] == 0x503);
+    assert(genlock[0] == 0x21 && genlock[1] == 0x23);
+    gbuf = nullptr;
+    lol = 0;
+    bplmode = bplmode_new = 0;
+    currprefs.gfx_lores_mode = 0;
     currprefs.collision_level = 0;
     hresolution = 0;
     assert(!aga_subpixel_collisions());

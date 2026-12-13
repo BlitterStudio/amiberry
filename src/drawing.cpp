@@ -5066,13 +5066,13 @@ static uae_u8 denise_render_sprites_ecs(uae_u8 apixel, uae_u8 apixelc, uae_u32 v
 #endif
 	return denise_sprite_colour(apixel, vs);
 }
-static inline void denise_track_sprites_aga(uae_u32 vs)
+static inline void denise_track_sprites_aga(uae_u32 vs, int position)
 {
 #ifdef AMIBERRY
 	// Visible pixel of sprites 1-7 (sprite 0 is the pointer): picture data
 	// even where no bitplane word was fetched.
 	if (vs & (0xfe << 16)) {
-		track_autoscale_picture_span(internal_pixel_cnt, internal_pixel_cnt + (1 << hresolution_inv));
+		track_autoscale_picture_span(position, position + (1 << hresolution_inv));
 	}
 #endif
 }
@@ -5082,7 +5082,7 @@ static uae_u8 denise_render_sprites_aga(uae_u8 apixel, uae_u32 vs)
 	if (currprefs.collision_level) {
 		denise_collide_sprites(apixel, vs);
 	}
-	denise_track_sprites_aga(vs);
+	denise_track_sprites_aga(vs, internal_pixel_cnt);
 	return denise_sprite_colour(apixel, vs);
 }
 
@@ -7675,72 +7675,70 @@ static NOINLINE void advance_aga_bitplane_burst(int cnt)
 	}
 }
 
-// Generic and unoptimized shres based (outputs 4xshres,2xhires or 1xlores pixels) display emulation,
-// only used when subpixel support is needed
-// (lores pixel has hires or shres color change or hires pixel has shres color change)
-// For example:
-// HDIW or HB is not lores-aligned
-// or BPLCON4 changes or AGA color register is modified.
-template<bool collision_hires>
-static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
+static inline void emit_aga_subpixel(int h, int slot, int cnt, int filter_previous)
+{
+	const int row = h ^ lol;
+	uae_u32 colour = dtbuf[row][slot];
+	if (filter_previous >= 0) {
+		colour = filter_pixel(colour, dtbuf[row][filter_previous]);
+	}
+#ifdef DEBUGGER
+	if (decode_specials_debug) {
+		colour = decode_denise_specials_debug(colour, cnt);
+	}
+#endif
+	*buf1++ = colour;
+	*buf2++ = colour;
+	if (gbuf) {
+		*gbuf++ = dtgbuf[row][slot];
+	}
+}
+
+static inline void finish_aga_subpixel_half(void)
+{
+	sprites_hidden = sprites_hidden2;
+#ifdef DEBUGGER
+	*debug_dma_dhpos_odd = denise_hcounter;
+#endif
+	denise_pixtotal++;
+	denise_hcounter_cmp = (denise_hcounter_cmp + 1) & 511;
+	denise_hcounter = (denise_hcounter + 1) & 511;
+	denise_hcounter_next = (denise_hcounter_next + 1) & 511;
+	if (!denise_odd_even) {
+		bplshiftcnt[1] = bplshiftcnt[0];
+	}
+}
+
+// AGA rendering with register or beam events inside the half-cycle.
+static void lts_unaligned_aga(int cnt, int cnt_next, int h)
 {
 	if (!denise_odd_even) {
 		bplshiftcnt[1] = bplshiftcnt[0];
 	}
 
-	if constexpr (!collision_hires) {
-		// hardwired hblank
-		if (cnt_next == denise_hbstrt_lores) {
-			do_hbstrt(cnt);
-		}
-		if (cnt_next == denise_hbstop_lores) {
-			do_hbstop(cnt);
-		}
+	if (cnt_next == denise_hbstrt_lores) {
+		do_hbstrt(cnt);
 	}
-
+	if (cnt_next == denise_hbstop_lores) {
+		do_hbstop(cnt);
+	}
 	cnt <<= 2;
 	cnt_next <<= 2;
 
 	int dpixcnt = 0;
 	int xshift = 0;
-	int xadd = 1;
-	int denise_res_size2 = denise_res_size;
-	if constexpr (!collision_hires) {
-		// Collisions sample the hardware pixels before host output decimation.
-		if (!aga_subpixel_collisions()) {
-			if (denise_res > hresolution) {
-				xshift = RES_SUPERHIRES - denise_res;
-			} else {
-				xshift = hresolution_inv;
-				denise_res_size2 <<= xshift;
-			}
-			xadd <<= xshift;
+	int advance = denise_res_size;
+	if (!aga_subpixel_collisions()) {
+		if (denise_res > hresolution) {
+			xshift = RES_SUPERHIRES - denise_res;
+		} else {
+			xshift = hresolution_inv;
+			advance <<= xshift;
 		}
 	}
-	uae_u32 bplcollisions = 0;
-	const bool fast_blank = collision_hires && denise_blank_active;
-	const bool fast_bpl = collision_hires && !fast_blank && denise_hdiw && bpl1dat_trigger;
-	const bool fast_filter = collision_hires && currprefs.gfx_lores_mode;
-	uae_u8 bpl_samples[1 << RES_SUPERHIRES];
-	uae_u32 burst_samples[1 << RES_SUPERHIRES];
-	uae_u64 burst_events;
-	bool sprite_burst = false;
-	if constexpr (collision_hires) {
-		// Sprite matching and composition use the old pixel latch. With
-		// no register or beam events, the next latch can be prepared in bulk.
-		if (fast_bpl) {
-			std::memcpy(bpl_samples, loaded_pixs, sizeof bpl_samples);
-		}
-		advance_aga_bitplane_burst(cnt);
-		sprite_burst = denise_sprite_burst_aga(burst_samples, burst_events);
-	}
-	uae_u32 previous_sprite = 0;
-	uae_u8 previous_sprite_bpl = 0;
-	uae_u8 previous_sprite_colour = 0;
-	int ipix = 0;
-	for (int i = 0; i < (1 << RES_MAX); i += xadd, ipix += xadd) {
-
-		if (!collision_hires && (i == 2 || !hresolution)) {
+	const int xadd = 1 << xshift;
+	for (int i = 0; i < (1 << RES_MAX); i += xadd) {
+		if (i == 2 || !hresolution) {
 			if (!h) {
 				do_aga_unaligned0();
 			} else {
@@ -7748,192 +7746,167 @@ static inline void lts_aga_subpixels(int cnt, int cnt_next, int h)
 			}
 		}
 
-		if constexpr (!collision_hires) {
-			if (cnt == denise_hstrt) {
-				do_hstrt_aga(cnt);
-			}
-			if (cnt == denise_hstop) {
-				do_hstop_aga(cnt);
-			}
-			if (cnt_next == denise_phbstrt) {
-				do_phbstrt_aga(cnt);
-			}
-			if (cnt_next == denise_phbstop) {
-				do_phbstop_aga(cnt);
-			}
-			if (!exthblankon_aga && cnt_next == denise_strlong_hd) {
-				copy_strlong();
-			}
+		if (cnt == denise_hstrt) {
+			do_hstrt_aga(cnt);
 		}
-
-		if (!sprite_burst) {
-			matchsprites_aga(cnt);
+		if (cnt == denise_hstop) {
+			do_hstop_aga(cnt);
 		}
+		if (cnt_next == denise_phbstrt) {
+			do_phbstrt_aga(cnt);
+		}
+		if (cnt_next == denise_phbstop) {
+			do_phbstop_aga(cnt);
+		}
+		if (!exthblankon_aga && cnt_next == denise_strlong_hd) {
+			copy_strlong();
+		}
+		matchsprites_aga(cnt);
 
-		// bitplanes
 		uae_u8 pix = 0;
-		uae_u32 dpix_val = BLANK_COLOR;
+		uae_u32 colour = BLANK_COLOR;
 		uae_u8 gpix = 0xff;
-		if (collision_hires ? !fast_blank : !denise_blank_active) {
-			dpix_val = bordercolor;
-			if constexpr (!collision_hires) {
-				// borderblank ends 1 shres pixel early
-				if (cnt == denise_brdstop && !denise_hdiw && bpl1dat_trigger && cnt + 1 == denise_hstrt) {
-					dpix_val = denise_colors.acolors[0];
-				}
-			}
+		if (!denise_blank_active) {
+			// Border blank starts and ends one super-hires sample early.
+			colour = cnt == denise_brdstop && !denise_hdiw && bpl1dat_trigger
+				&& cnt + 1 == denise_hstrt ? denise_colors.acolors[0] : bordercolor;
 			gpix = 0;
-			if (collision_hires ? fast_bpl : denise_hdiw && bpl1dat_trigger) {
-				pix = collision_hires ? bpl_samples[ipix] : loaded_pixs[ipix];
-				// odd to even bitplane collision
-				if constexpr (collision_hires) {
-					bplcollisions |= bplcoltable[pix];
-				} else {
-					clxdat |= bplcoltable[pix];
-				}
-				dpix_val = decode_pixel_aga(pix);
+			if (denise_hdiw && bpl1dat_trigger) {
+				pix = loaded_pixs[i];
+				clxdat |= bplcoltable[pix];
+				colour = decode_pixel_aga(pix);
 				gpix = pix;
-				if constexpr (!collision_hires) {
-					// borderblank starts 1 shres pixel early
-					if (cnt == denise_brdstrt) {
-						dpix_val = fullblack;
-					}
+				if (cnt == denise_brdstrt) {
+					colour = fullblack;
 				}
 			}
 			last_bpl_pix = pix;
 		}
 
-		if constexpr (!collision_hires) {
-			advance_aga_bitplanes(cnt, denise_res_size2);
-			loaded_pixs[ipix] = loaded_pix;
-		}
+		advance_aga_bitplanes(cnt, advance);
+		loaded_pixs[i] = loaded_pix;
 
-		// sprite rendering
-		uae_u32 sv = 0;
-		if (sprite_burst) {
-			sv = burst_samples[ipix];
-			denise_sprite_burst_events_aga(burst_events, internal_pixel_cnt);
-		} else if (denise_spr_nr_armeds) {
-			sv = denise_render_sprites_aga(xadd);
-		}
-
-		if (sv && !(collision_hires ? fast_blank : denise_blank_active) && !sprites_hidden) {
-			uae_u8 spix;
-			if constexpr (collision_hires) {
-				// With no register writes, an identical input cannot add
-				// collision bits or change the sprite colour. Crop tracking
-				// still needs the position of every covered hardware pixel.
-				if (sv == previous_sprite && pix == previous_sprite_bpl) {
-					denise_track_sprites_aga(sv);
-					spix = previous_sprite_colour;
-				} else {
-					previous_sprite = sv;
-					previous_sprite_bpl = pix;
-					spix = previous_sprite_colour = denise_render_sprites_aga(pix, sv);
-				}
-			} else {
-				spix = denise_render_sprites_aga(pix, sv);
-			}
-			if (spix) {
-				dpix_val = denise_colors.acolors[spix];
-				gpix = spix;
-			}
-		}
-
-		dtbuf[h][ipix] = dpix_val;
-		dtgbuf[h][ipix] = gpix;
-
-		// bitplane and sprite merge & output
-		int dpixcnt_add = collision_hires ? (1 << RES_HIRES) : hresolution_add << xshift;
-		if ((!collision_hires || ((ipix & 1) == fast_filter))
-			&& buf1 && denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_1x) {
-
-			uae_u32 t = 0;
-			if (collision_hires ? fast_filter : currprefs.gfx_lores_mode && dpixcnt_add == 2) {
-				if (!collision_hires && hresolution_inv == 2 && ipix == 2) {
-					uae_u32 t0 = dtbuf[h ^ lol][2];
-					uae_u32 t1 = dtbuf[h ^ lol][0];
-					t = filter_pixel(t0, t1);
-#ifdef DEBUGGER
-					if (decode_specials_debug) {
-						t = decode_denise_specials_debug(t, cnt);
-					}
-#endif
-					*buf1++ = t;
-					*buf2++ = t;
-					if (gbuf) {
-						*gbuf++ = dtgbuf[h ^ lol][ipix];
-					}
-				} else if ((collision_hires || hresolution_inv == 1) && (ipix == 1 || ipix == 3)) {
-					uae_u32 t0 = dtbuf[h ^ lol][ipix];
-					uae_u32 t1 = dtbuf[h ^ lol][ipix - 1];
-					t = filter_pixel(t0, t1);
-#ifdef DEBUGGER
-					if (decode_specials_debug) {
-						t = decode_denise_specials_debug(t, cnt);
-					}
-#endif
-					*buf1++ = t;
-					*buf2++ = t;
-					if (gbuf) {
-						*gbuf++ = dtgbuf[h ^ lol][ipix];
-					}
-				}
-			} else {
-				if (collision_hires ? !(ipix & 1) : !dpixcnt) {
-					uae_u32 t = dtbuf[h ^ lol][ipix];
-#ifdef DEBUGGER
-					if (decode_specials_debug) {
-						t = decode_denise_specials_debug(t, cnt);
-					}
-#endif
-					*buf1++ = t;
-					*buf2++ = t;
-					if (gbuf) {
-						*gbuf++ = dtgbuf[h ^ lol][ipix];
-					}
+		if (denise_spr_nr_armeds) {
+			const auto sv = denise_render_sprites_aga(xadd);
+			if (sv && !denise_blank_active && !sprites_hidden) {
+				const auto spix = denise_render_sprites_aga(pix, sv);
+				if (spix) {
+					colour = denise_colors.acolors[spix];
+					gpix = spix;
 				}
 			}
 		}
+		dtbuf[h][i] = colour;
+		dtgbuf[h][i] = gpix;
 
-		dpixcnt += dpixcnt_add;
-		dpixcnt &= (1 << RES_SUPERHIRES) - 1;
+		const int dpixcnt_add = hresolution_add << xshift;
+		if (buf1 && denise_pixtotal >= 0 && buf1 < denise_pixtotal_max_buf_1x) {
+			if (currprefs.gfx_lores_mode && dpixcnt_add == 2) {
+				if (hresolution_inv == 2 && i == 2) {
+					emit_aga_subpixel(h, i, cnt, 0);
+				} else if (hresolution_inv == 1 && (i == 1 || i == 3)) {
+					emit_aga_subpixel(h, i, cnt, i - 1);
+				}
+			} else if (!dpixcnt) {
+				emit_aga_subpixel(h, i, cnt, -1);
+			}
+		}
 
+		dpixcnt = (dpixcnt + dpixcnt_add) & ((1 << RES_SUPERHIRES) - 1);
 		cnt += xadd;
 		cnt_next += xadd;
 		internal_pixel_cnt += xadd;
 	}
 
-	if constexpr (collision_hires) {
-		// There is no CLXDAT read/reset inside this half-cycle.
-		clxdat |= bplcollisions;
-	}
-	sprites_hidden = sprites_hidden2;
-
-#ifdef DEBUGGER
-	*debug_dma_dhpos_odd = denise_hcounter;
-#endif
-
-	denise_pixtotal++;
-	denise_hcounter_cmp++;
-	denise_hcounter_cmp &= 511;
-	denise_hcounter++;
-	denise_hcounter &= 511;
-	denise_hcounter_next++;
-	denise_hcounter_next &= 511;
-
-	if (!denise_odd_even) {
-		bplshiftcnt[1] = bplshiftcnt[0];
-	}
-}
-
-
-static void lts_unaligned_aga(int cnt, int cnt_next, int h)
-{
-	lts_aga_subpixels<false>(cnt, cnt_next, h);
+	finish_aga_subpixel_half();
 }
 
 #ifdef AMIBERRY
+static void lts_aga_stable_hires(int cnt, int h)
+{
+	constexpr int slots = 1 << RES_SUPERHIRES;
+	const bool blank = denise_blank_active;
+	const bool bitplanes = !blank && denise_hdiw && bpl1dat_trigger;
+	const bool visible_sprites = !blank && !sprites_hidden;
+	const int start = internal_pixel_cnt;
+	cnt <<= RES_SUPERHIRES;
+
+	uae_u8 bpl[slots] = {};
+	if (bitplanes) {
+		std::memcpy(bpl, loaded_pixs, sizeof bpl);
+	}
+	advance_aga_bitplane_burst(cnt);
+
+	// There are no beam or register changes in this half. Capture every raw
+	// sprite sample and run its shifter/crop events before composing colours.
+	uae_u32 sprites[slots];
+	uae_u64 events;
+	if (denise_sprite_burst_aga(sprites, events)) {
+		for (int i = 0; events; ++i) {
+			internal_pixel_cnt = start + i;
+			denise_sprite_burst_events_aga(events, internal_pixel_cnt);
+		}
+	} else if (!denise_spr_nr_armeds
+		&& (denise_spr_nearestcnt >= slots || denise_spr_nearestcnt < SPRITE_NEAREST_MIN + 1)) {
+		denise_spr_nearestcnt -= slots;
+		std::memset(sprites, 0, sizeof sprites);
+	} else {
+		for (int i = 0; i < slots; ++i) {
+			internal_pixel_cnt = start + i;
+			matchsprites_aga(cnt + i);
+			sprites[i] = denise_spr_nr_armeds ? denise_render_sprites_aga(1) : 0;
+		}
+	}
+
+	const bool ham = bitplanes && bplmode == CMODE_HAM;
+	const auto background = blank ? BLANK_COLOR : bordercolor;
+	uae_u32 previous_sprite = 0;
+	uae_u8 previous_sprite_bpl = 0, previous_sprite_colour = 0;
+	uae_u32 bplcollisions = 0;
+	for (int i = 0; i < slots; ++i) {
+		const auto pix = bpl[i];
+		const auto sv = visible_sprites ? sprites[i] : 0;
+		uae_u8 spix = 0;
+		if (sv) {
+			denise_track_sprites_aga(sv, start + i);
+			if (sv != previous_sprite || pix != previous_sprite_bpl) {
+				previous_sprite = sv;
+				previous_sprite_bpl = pix;
+				denise_collide_sprites(pix, sv);
+				previous_sprite_colour = denise_sprite_colour(pix, sv);
+			}
+			spix = previous_sprite_colour;
+		}
+
+		uae_u32 colour = background;
+		if (bitplanes) {
+			bplcollisions |= bplcoltable[pix];
+			// An opaque sprite can hide colour, but never a HAM update.
+			if (!spix || ham) {
+				colour = decode_pixel_aga(pix);
+			}
+		}
+		dtbuf[h][i] = spix ? denise_colors.acolors[spix] : colour;
+		dtgbuf[h][i] = spix ? spix : blank ? 0xff : pix;
+	}
+	clxdat |= bplcollisions;
+	if (!blank) {
+		last_bpl_pix = bpl[slots - 1];
+	}
+
+	// STRLONG may read the other row, including its filtered colour data.
+	// Keep all four latches even when the host only emits two pixels.
+	if (buf1 && denise_pixtotal >= 0) {
+		const int filter = currprefs.gfx_lores_mode ? 1 : 0;
+		for (int i = 0; i < slots && buf1 < denise_pixtotal_max_buf_1x; i += 2) {
+			emit_aga_subpixel(h, i + filter, cnt + i + filter, filter ? i : -1);
+		}
+	}
+
+	internal_pixel_cnt = start + slots;
+	finish_aga_subpixel_half();
+}
+
 static void lts_aga_collision_hires(int cnt, int cnt_next, int h)
 {
 	// The horizontal tables cover beam positions. Pending RGA changes are
@@ -7943,10 +7916,14 @@ static void lts_aga_collision_hires(int cnt, int cnt_next, int h)
 		|| delayed_fmode != fmode_denise || bplcon4_denise_xor_val != bplcon4_denise_xor_val2
 		|| sbasecol[0] != sbasecol2[0] || sbasecol[1] != sbasecol2[1]
 		: aga_delayed_color_idx >= 0 || bplmode != bplmode_new;
-	if (delayed) {
-		lts_aga_subpixels<false>(cnt, cnt_next, h);
+	if (delayed
+#ifdef DEBUGGER
+		|| decode_specials_debug
+#endif
+	) {
+		lts_unaligned_aga(cnt, cnt_next, h);
 	} else {
-		lts_aga_subpixels<true>(cnt, cnt_next, h);
+		lts_aga_stable_hires(cnt, h);
 	}
 }
 #endif
