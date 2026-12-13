@@ -12,7 +12,9 @@ Source0:        https://github.com/BlitterStudio/amiberry/archive/refs/tags/v%{v
 
 BuildRequires:  cmake >= 3.20
 BuildRequires:  ninja-build
+BuildRequires:  gcc
 BuildRequires:  gcc-c++
+BuildRequires:  pkgconfig
 BuildRequires:  flac-devel
 BuildRequires:  libmpeg2-devel
 BuildRequires:  ffmpeg-free-devel
@@ -20,6 +22,10 @@ BuildRequires:  libwebp-devel
 BuildRequires:  libpng-devel
 BuildRequires:  SDL3_image-devel
 BuildRequires:  alsa-lib-devel
+BuildRequires:  dbus-devel
+BuildRequires:  mesa-libGL-devel
+BuildRequires:  wayland-devel
+BuildRequires:  zlib-devel
 BuildRequires:  mpg123-devel
 BuildRequires:  portmidi-devel
 BuildRequires:  libserialport-devel
