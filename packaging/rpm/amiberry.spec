@@ -1,7 +1,10 @@
 %global _hardened_build 1
 %global debug_package %{nil}
 
+%bcond_with static_sdl_image
 %bcond_without libenet
+
+%global sdl3_image_version 3.2.0
 
 Name:           amiberry
 Version:        %{?amiberry_version}%{!?amiberry_version:8.6.0}
@@ -11,6 +14,9 @@ Summary:        Optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms
 License:        GPL-3.0-or-later
 URL:            https://amiberry.com
 Source0:        https://github.com/BlitterStudio/amiberry/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+%if %{with static_sdl_image}
+Source1:        https://github.com/libsdl-org/SDL_image/releases/download/release-%{sdl3_image_version}/SDL3_image-%{sdl3_image_version}.tar.gz
+%endif
 
 BuildRequires:  cmake >= 3.20
 BuildRequires:  ninja-build
@@ -23,7 +29,9 @@ BuildRequires:  ffmpeg-free-devel
 BuildRequires:  libwebp-devel
 BuildRequires:  libpng-devel
 BuildRequires:  SDL3-devel
+%if %{without static_sdl_image}
 BuildRequires:  SDL3_image-devel
+%endif
 BuildRequires:  alsa-lib-devel
 BuildRequires:  dbus-devel
 BuildRequires:  mesa-libGL-devel
@@ -49,11 +57,35 @@ titles, RetroArch integration, custom controller mappings, and more.
 
 %prep
 %autosetup -n %{name}-%{version}
+%if %{with static_sdl_image}
+mkdir -p _static_deps
+tar xzf %{SOURCE1} -C _static_deps
+%endif
 
 %build
+%if %{with static_sdl_image}
+_deps_prefix="$PWD/_static_deps/install"
+cmake -S "_static_deps/SDL3_image-%{sdl3_image_version}" -B "_static_deps/build-sdl3-image" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$_deps_prefix" \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DSDLIMAGE_VENDORED=OFF \
+    -DSDLIMAGE_DEPS_SHARED=OFF \
+    -DSDLIMAGE_TESTS=OFF \
+    -DSDLIMAGE_SAMPLES=OFF \
+    -DSDLIMAGE_AVIF=OFF \
+    -DSDLIMAGE_JXL=OFF \
+    -DSDLIMAGE_TIF=OFF
+cmake --build "_static_deps/build-sdl3-image" %{?_smp_mflags}
+cmake --install "_static_deps/build-sdl3-image"
+%endif
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+%if %{with static_sdl_image}
+    -DCMAKE_PREFIX_PATH="$_deps_prefix" \
+%endif
 %if %{without libenet}
     -DUSE_LIBENET=OFF \
 %endif
@@ -82,6 +114,9 @@ fi
 
 %files
 %license LICENSE
+%if %{with static_sdl_image}
+%license packaging/licences/texts/Zlib.txt
+%endif
 %doc %{_docdir}/amiberry/
 %{_bindir}/amiberry
 %{_libdir}/amiberry/
