@@ -420,14 +420,19 @@ function Save-TestMachine([string]$Path) {
     # suggestion), so type the name as a user would: only into this dialog's focused file name field.
     $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
     Wait-For {
-        if ([AmiberrySmokeDesktop]::GetForegroundWindow() -ne $dialogHandle) { [AmiberrySmokeDesktop]::SetForegroundWindow($dialogHandle) | Out-Null }
-        $edit.SetFocus()
-        [AmiberrySmokeDesktop]::GetForegroundWindow() -eq $dialogHandle -and
-            [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId -eq '1001'
-    } 'native Save picker file name field focused' | Out-Null
-    [AmiberrySmokeDesktop]::SelectAll()
-    [AmiberrySmokeDesktop]::TypeText($Path)
-    Wait-For { Start-Sleep -Milliseconds 400; $value.Current.Value -eq $Path } 'picker file name holding the typed path' | Out-Null
+        if ([AmiberrySmokeDesktop]::GetForegroundWindow() -ne $dialogHandle) {
+            [AmiberrySmokeDesktop]::SetForegroundWindow($dialogHandle) | Out-Null
+        }
+        try { $edit.SetFocus() } catch { return $false }
+        if ([AmiberrySmokeDesktop]::GetForegroundWindow() -ne $dialogHandle -or
+            [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId -ne '1001') {
+            return $false
+        }
+        [AmiberrySmokeDesktop]::SelectAll()
+        [AmiberrySmokeDesktop]::TypeText($Path)
+        Start-Sleep -Milliseconds 400
+        $value.Current.Value -eq $Path
+    } 'picker file name holding the typed path' | Out-Null
     $typed = $value.Current.Value
     (Get-PickerControl $dialog '1').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     # Say what the picker saw and where any saved file landed: the UI reports a
