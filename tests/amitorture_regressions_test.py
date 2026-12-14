@@ -4974,7 +4974,7 @@ uae_u32 values[32], carry;
 unsigned long flags;
 uae_u32 m68k_pc_offset, needed_flags = 31;
 int failure;
-constexpr int S1 = 16, FLAG_CZNV = 15, SYNC_PC_OFFSET = 1024;
+constexpr int S1 = 16, FLAG_V = 2, FLAG_CZNV = 15, SYNC_PC_OFFSET = 1024;
 int imm8_table[] = {8, 1, 2, 3, 4, 5, 6, 7};
 void dont_care_flags() {}
 void start_needflags() {}
