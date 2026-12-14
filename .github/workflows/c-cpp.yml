@@ -1168,29 +1168,58 @@ jobs:
           bash -euo pipefail -c '
             QEMU_PLUGIN="$1"
             test -f "$QEMU_PLUGIN"
-            dnf install -y "dnf-command(builddep)" rpm-build binutils
+            dnf install -y "dnf-command(builddep)" rpm-build tar gzip
             dnf builddep -y --spec packaging/rpm/amiberry.spec
-            for needed in libglib-2.0.so.0 libz.so.1; do
-              readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-            done
-            cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN"
-            cmake --build build -j$(nproc)
-            cpack -G RPM --config build/CPackConfig.cmake
-            rpm -qlp /build/amiberry-*.rpm | grep -E "/amiberry/qemu-uae\\.so$"
-            rpm -qpR /build/amiberry-*.rpm | grep -E "^glib2($|[ <>=])"
+            VERSION=$(sed -n "s/.*VERSION \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p" CMakeLists.txt | head -1)
+            PRE_RELEASE=$(sed -n "s/.*VERSION_PRE_RELEASE \"\([0-9]*\)\".*/\1/p" CMakeLists.txt | head -1)
+            if [ -n "$PRE_RELEASE" ]; then
+              RELEASE="0.pre${PRE_RELEASE}"
+            else
+              RELEASE="1"
+            fi
+            mkdir -p ~/rpmbuild/SOURCES
+            tar --exclude=./.git --exclude=./build --exclude="./*.rpm" \
+              --transform="s,^\.,amiberry-${VERSION}," \
+              -czf "$HOME/rpmbuild/SOURCES/amiberry-${VERSION}.tar.gz" .
+            rpmbuild -ba packaging/rpm/amiberry.spec \
+              --define "amiberry_version ${VERSION}" \
+              --define "amiberry_release ${RELEASE}" \
+              --define "dist .${{ matrix.codename }}" \
+              --define "qemu_uae_plugin ${QEMU_PLUGIN}"
+            cp "$HOME/rpmbuild/RPMS/${{ matrix.name }}"/amiberry-[0-9]*.${{ matrix.name }}.rpm /build/
+            cp "$HOME/rpmbuild/SRPMS"/amiberry-*.src.rpm /build/
+            rpm -qlp /build/amiberry-[0-9]*.${{ matrix.name }}.rpm | grep -E "/amiberry/qemu-uae\\.so$"
           ' bash "$QEMU_PLUGIN"
+
+    - name: Verify RPM installation in a clean Fedora container
+      run: |
+        docker run --rm -w /build -v "${{ github.workspace }}:/build:ro" ${{ matrix.image }} \
+          bash -euo pipefail -c '
+            dnf install -y --nogpgcheck /build/amiberry-[0-9]*.${{ matrix.name }}.rpm
+            rpm -q amiberry
+            ! ldd /usr/bin/amiberry | grep -F "not found"
+            ! ldd /usr/lib64/amiberry/qemu-uae.so | grep -F "not found"
+          '
 
     - name: Upload artifact
       if: always() && github.ref_type != 'tag'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.artifact_name }}
-        path: amiberry-*.rpm
+        path: amiberry-[0-9]*.${{ matrix.name }}.rpm
+        retention-days: 7
+
+    - name: Upload SRPM artifact
+      if: always() && github.ref_type != 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-fedora-srpm
+        path: amiberry-*.src.rpm
         retention-days: 7
 
     - name: ZIP package for release
       if: github.ref_type == 'tag'
-      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip amiberry-*.rpm
+      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip amiberry-[0-9]*.${{ matrix.name }}.rpm
 
     - name: Upload artifact for release
       if: always() && github.ref_type == 'tag'
@@ -1198,6 +1227,13 @@ jobs:
       with:
         name: ${{ matrix.artifact_name }}
         path: amiberry-*.zip
+
+    - name: Upload SRPM artifact for release
+      if: always() && github.ref_type == 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-fedora-srpm
+        path: amiberry-*.src.rpm
 
   build-debian-amd64:
     if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian-amd64'
@@ -2231,7 +2267,7 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd artifacts
-          sha256sum amiberry-*.zip amiberry-*.exe amiberry-libretro-*.* amiberry_libretro.info Amiberry-*.dmg Amiberry-*.AppImage Amiberry-*.AppImage.zsync amiberry-*-third-party-sources.tar.xz 2>/dev/null | tee SHA256SUMS
+          sha256sum amiberry-*.zip amiberry-*.exe amiberry-*.src.rpm amiberry-libretro-*.* amiberry_libretro.info Amiberry-*.dmg Amiberry-*.AppImage Amiberry-*.AppImage.zsync amiberry-*-third-party-sources.tar.xz 2>/dev/null | tee SHA256SUMS
           cat SHA256SUMS
 
       - name: Create Release
@@ -2245,6 +2281,7 @@ jobs:
             Windows release binaries are signed with a Certum open source code signing certificate. See the Code signing policy: https://amiberry.com/code-signing-policy
           artifacts: |
             artifacts/amiberry-*.zip
+            artifacts/amiberry-*.src.rpm
             artifacts/amiberry-libretro-*.*
             artifacts/amiberry_libretro.info
             artifacts/amiberry-*.exe
