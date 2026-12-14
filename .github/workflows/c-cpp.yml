@@ -1141,17 +1141,17 @@ jobs:
         include:
           - name: x86_64
             runner: ubuntu-24.04
-            image: midwan/amiberry-fedora-x86_64:latest
+            image: fedora:45
             artifact_name: amiberry-fedora-x86_64
             release_suffix: fedora-x86_64
-            codename: fc44
+            codename: fc45
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
           - name: aarch64
             runner: ubuntu-24.04-arm
-            image: midwan/amiberry-fedora-arm64:latest
+            image: fedora:45
             artifact_name: amiberry-fedora-aarch64
             release_suffix: fedora-aarch64
-            codename: fc44
+            codename: fc45
             qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
     steps:
     - uses: actions/checkout@v6
@@ -1164,11 +1164,12 @@ jobs:
     - name: Run the build process with Docker
       run: |
         QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-        docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
+        docker run --rm -w /build -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
           bash -euo pipefail -c '
             QEMU_PLUGIN="$1"
             test -f "$QEMU_PLUGIN"
-            dnf install -y ffmpeg-free-devel libwebp-devel openssl-devel
+            dnf install -y "dnf-command(builddep)" rpm-build binutils
+            dnf builddep -y --spec packaging/rpm/amiberry.spec
             for needed in libglib-2.0.so.0 libz.so.1; do
               readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
             done

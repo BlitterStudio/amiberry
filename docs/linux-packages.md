@@ -146,7 +146,7 @@ The AppImage uses your system's certificate store for update checks and download
 | Debian | 12 (Bookworm) | bookworm | amd64, arm64 |
 | Debian | 13 (Trixie) | trixie | amd64, arm64 |
 | Raspberry Pi OS | Bookworm, Trixie | bookworm, trixie | arm64 |
-| Fedora | 44 | rpm | x86_64, aarch64 |
+| Fedora | 45 | rpm | x86_64, aarch64 |
 
 The install script also maps compatible derivatives to the matching base suite:
 
