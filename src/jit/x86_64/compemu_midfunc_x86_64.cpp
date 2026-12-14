@@ -227,19 +227,9 @@ MIDFUNC(6, setcc_for_cntzero, (RR4 cnt, RR4 data, RR4 odata, int obit, int size,
  */
 MIDFUNC(0,restore_carry,(void))
 {
-	if (!have_rat_stall) { /* Not a P6 core, i.e. no partial stalls */
-		bt_l_ri_noclobber(FLAGX, FLAGBIT_X);
-	}
-	else {  /* Avoid the stall the above creates.
-		   This is slow on non-P6, though.
-		*/
-#if FLAGBIT_X >= 8
-		COMPCALL(rol_w_ri(FLAGX, 16 - FLAGBIT_X));
-#else
-		COMPCALL(rol_b_ri(FLAGX, 8 - FLAGBIT_X));
-#endif
-		isclean(FLAGX);
-	}
+	/* raw_load_flagx uses zero-extending MOVZBL, so BT r32, FLAGBIT_X is a
+	   single-uop instruction with no partial-register stall on all x86-64 CPUs. */
+	bt_l_ri_noclobber(FLAGX, FLAGBIT_X);
 }
 
 MIDFUNC(0,start_needflags,(void))
@@ -2471,6 +2461,8 @@ MIDFUNC(5,call_r_11,(W4 out1, RR4 r, RR4 in1, IMM osize, IMM isize))
 #endif
 
 
+	if (isinreg(out1))
+		disassociate(out1);
 	live.nat[REG_RESULT].holds[0]=out1;
 	live.nat[REG_RESULT].nholds=1;
 	live.nat[REG_RESULT].touched=touchcnt++;
@@ -2932,43 +2924,13 @@ MIDFUNC(2,fmul_rr,(FRW d, FR s))
 	f_unlock(d);
 }
 
-#ifdef __GNUC__
-
-static inline void mfence(void)
-{
-		__asm__ __volatile__("mfence":::"memory");
-}
-
-static inline void clflush(volatile void *__p)
-{
-	__asm__ __volatile__("clflush %0" : "+m" (*(volatile char *)__p));
-}
-
-static inline void flush_cpu_icache(void *start, void *stop)
-{
-	mfence();
-	if (cpuinfo.x86_clflush_size != 0)
-	{
-		volatile char *vaddr = (volatile char *)(((uintptr)start / cpuinfo.x86_clflush_size) * cpuinfo.x86_clflush_size);
-		volatile char *vend = (volatile char *)((((uintptr)stop + cpuinfo.x86_clflush_size - 1) / cpuinfo.x86_clflush_size) * cpuinfo.x86_clflush_size);
-		while (vaddr < vend)
-		{
-			clflush(vaddr);
-			vaddr += cpuinfo.x86_clflush_size;
-		}
-	}
-	mfence();
-}
-
-#else
-
+/* x86-64 maintains hardware I-cache coherency for self-modifying code;
+   flushing modified lines out to DRAM with clflush is unnecessary and costly. */
 static inline void flush_cpu_icache(void *start, void *stop)
 {
 	UNUSED(start);
 	UNUSED(stop);
 }
-
-#endif
 
 static inline void write_jmp_target(uae_u32 *jmpaddr, cpuop_func* a) {
 	uintptr rel = (uintptr) a - ((uintptr) jmpaddr + 4);

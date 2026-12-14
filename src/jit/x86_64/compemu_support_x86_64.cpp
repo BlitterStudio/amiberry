@@ -3252,11 +3252,13 @@ static void flush_all(void)
 	int i;
 
 	log_flush();
+	/* Write back all dirty registers before any C call (even those held in
+	   callee-saved GPRs) so bus-error longjmp / exception handlers never see
+	   stale regs.regs[], while prepare_for_call_2() keeps CLEAN values live
+	   in callee-saved GPRs across the call. */
 	for (i=0;i<VREGS;i++)
 		if (live.state[i].status==DIRTY) {
-			if (!call_saved[live.state[i].realreg]) {
-				tomem(i);
-			}
+			tomem(i);
 		}
 	for (i=0;i<VFREGS;i++)
 		if (f_isinreg(i))
@@ -3886,7 +3888,6 @@ static void freescratch(void)
 	for (i=0;i<N_REGS;i++)
 		if (live.nat[i].locked && i != ESP_INDEX
 #if defined(UAE) && defined(CPU_x86_64)
-			&& i != R12_INDEX
 			&& i != R_MEMSTART
 #endif
 			)
@@ -4005,6 +4006,11 @@ static inline void writemem(int address, int source, int offset, int size, int t
 	unlock2(hw_addr);
 	unlock2(hw_src);
 	prepare_for_call_2();
+	/* Step 3 overwrites hw_f in place; disassociate tmp (and any alias) if
+	   hw_f was allocated to a callee-saved register kept alive by call_saved[]. */
+	forget_about(tmp);
+	if (live.nat[hw_f].nholds > 0)
+		free_nreg(hw_f);
 
 	/* Step 3: 64-bit pointer chase with raw instructions.
 	   hw_f still holds the bank index, REG_PAR1/PAR2 hold call args.
@@ -4022,8 +4028,6 @@ static inline void writemem(int address, int source, int offset, int size, int t
 	raw_dec_sp(STACK_SHADOW_SPACE);
 	raw_call_r(hw_f);
 	raw_inc_sp(STACK_SHADOW_SPACE);
-
-	forget_about(tmp);
 }
 #endif
 
@@ -4156,6 +4160,11 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	unlock2(hw_addr);
 	unlock2(hw_f);
 	prepare_for_call_2();
+	/* Step 3 overwrites hw_f in place; disassociate tmp (and any alias) if
+	   hw_f was allocated to a callee-saved register kept alive by call_saved[]. */
+	forget_about(tmp);
+	if (live.nat[hw_f].nholds > 0)
+		free_nreg(hw_f);
 
 	/* Step 3: 64-bit pointer chase with raw instructions */
 	{
@@ -4173,6 +4182,8 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	raw_inc_sp(STACK_SHADOW_SPACE);
 
 	/* Step 5: Record result (same as call_r_11 epilogue) */
+	if (isinreg(dest))
+		disassociate(dest);
 	live.nat[REG_RESULT].holds[0] = dest;
 	live.nat[REG_RESULT].nholds = 1;
 	live.nat[REG_RESULT].touched = touchcnt++;
@@ -4183,8 +4194,6 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	live.state[dest].validsize = size;
 	live.state[dest].dirtysize = size;
 	set_status(dest, DIRTY);
-
-	forget_about(tmp);
 }
 #endif
 
@@ -5976,10 +5985,14 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 					{
 						uintptr native_pc = (uintptr)pc_hist[i].location;
 						uae_u32 m68k_pc = get_virtual_compile_pc(native_pc);
-						raw_mov_q_mi((uintptr)&regs.pc_p, native_pc);
-						raw_mov_q_mi((uintptr)&regs.pc_oldp, native_pc);
-						compemu_raw_mov_l_mi(JITPTR &regs.pc, m68k_pc);
-						compemu_raw_mov_l_mi(JITPTR &regs.instruction_pc, m68k_pc);
+						/* Load native_pc once into RAX and store both pc_p and pc_oldp,
+						   then load m68k_pc once into EAX and store both pc and instruction_pc. */
+						MOVQir(native_pc, X86_RAX);
+						raw_mov_q_mr((uintptr)&regs.pc_p, X86_RAX);
+						raw_mov_q_mr((uintptr)&regs.pc_oldp, X86_RAX);
+						raw_mov_l_ri(X86_EAX, m68k_pc);
+						compemu_raw_mov_l_mr(JITPTR &regs.pc, X86_EAX);
+						compemu_raw_mov_l_mr(JITPTR &regs.instruction_pc, X86_EAX);
 					}
 					raw_dec_sp(STACK_SHADOW_SPACE);
 					compemu_raw_call(JITPTR cputbl[opcode]);
@@ -6003,8 +6016,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 						uae_u8* branchadd;
 
 						/* if (SPCFLAGS_TEST(SPCFLAG_ALL)) popall_do_nothing() */
-						compemu_raw_mov_l_rm(0, JITPTR specflags);
-						compemu_raw_test_l_rr(0,0);
+						ADDR32 CMPLim(0, JITPTR specflags, X86_NOREG, X86_NOREG, 1);
 #if defined(USE_DATA_BUFFER)
 						data_check_end(8, 64);  // just a pessimistic guess...
 #endif
