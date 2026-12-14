@@ -79,11 +79,21 @@ try {
     # This process handle and directory were created by this invocation; never stop by executable name.
     try {
         if ($core -and -not $core.HasExited) {
-            $core.Kill()
+            $core.Kill($true)
             if (-not $core.WaitForExit(10000)) { throw "Cannot stop owned native core PID $($core.Id)." }
         }
     } finally {
         if ($core) { $core.Dispose() }
-        if ($scratch) { Remove-Item -LiteralPath $scratch -Recurse -Force }
+        if ($scratch -and (Test-Path -LiteralPath $scratch)) {
+            for ($attempt = 1; $attempt -le 20; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $scratch -Recurse -Force
+                    break
+                } catch {
+                    if ($attempt -eq 20) { throw }
+                    Start-Sleep -Milliseconds 250
+                }
+            }
+        }
     }
 }

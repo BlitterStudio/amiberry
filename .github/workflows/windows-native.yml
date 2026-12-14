@@ -4,6 +4,15 @@ name: Windows native CI
 # c-cpp.yml; these unsigned experimental artifacts are never release assets.
 on:
   workflow_dispatch:
+    inputs:
+      arch:
+        description: 'Architecture to build'
+        type: choice
+        default: both
+        options:
+          - both
+          - x64
+          - arm64
   push:
     branches: [master]
     paths-ignore:
@@ -23,27 +32,50 @@ permissions:
   contents: read
 
 jobs:
+  select-targets:
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.set-matrix.outputs.include }}
+    steps:
+      - name: Select build targets
+        id: set-matrix
+        env:
+          ARCH: ${{ github.event_name == 'workflow_dispatch' && inputs.arch || 'both' }}
+        run: |
+          set -euo pipefail
+          matrix="$(jq -c --arg arch "$ARCH" '[.[] | select($arch == "both" or .arch == $arch)]' <<'EOF'
+          [
+            {
+              "arch": "x64",
+              "runner": "windows-2025",
+              "flavor": "ucrt-x86_64",
+              "triplet": "x64-mingw-dynamic",
+              "toolchain": "cmake/Toolchain-x86_64-w64-mingw32.cmake",
+              "preset": "windows-native-release",
+              "codecs": "avcodec avformat avutil swresample swscale webp webpdemux"
+            },
+            {
+              "arch": "arm64",
+              "runner": "windows-11-arm",
+              "flavor": "ucrt-aarch64",
+              "triplet": "arm64-mingw-dynamic",
+              "toolchain": "cmake/Toolchain-aarch64-w64-mingw32.cmake",
+              "preset": "windows-arm64-native-release",
+              "codecs": "webp webpdemux"
+            }
+          ]
+          EOF
+          )"
+          echo "include=$matrix" >> "$GITHUB_OUTPUT"
+
   build-windows-native:
+    needs: select-targets
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            runner: windows-2025
-            flavor: ucrt-x86_64
-            triplet: x64-mingw-dynamic
-            toolchain: cmake/Toolchain-x86_64-w64-mingw32.cmake
-            preset: windows-native-release
-            codecs: avcodec avformat avutil swresample swscale webp webpdemux
-          - arch: arm64
-            runner: windows-11-arm
-            flavor: ucrt-aarch64
-            triplet: arm64-mingw-dynamic
-            toolchain: cmake/Toolchain-aarch64-w64-mingw32.cmake
-            preset: windows-arm64-native-release
-            codecs: webp webpdemux
+        include: ${{ fromJSON(needs.select-targets.outputs.include) }}
     env:
       LLVM_MINGW_TAG: '20260421'
       LLVM_MINGW_FLAVOR: ${{ matrix.flavor }}
