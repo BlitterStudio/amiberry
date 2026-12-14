@@ -1453,23 +1453,43 @@ int getconvert(int rgbformat, int pixbytes)
 	return v;
 }
 
+// The 24- and 32-bit conversions in copyrow() write B8G8R8A8 (SDL ARGB8888).
+// uaegfx presents RTG on an R8G8B8A8 (SDL ABGR8888) surface unless the guest
+// format is B8G8R8A8, so map each conversion to its red/blue mirror there.
+// R8G8B8A8 is left alone: copyrow() copies it directly onto an R8G8B8A8 host.
+static int host_convert(const int convert_mode, const int host_mode)
+{
+#ifndef WORDS_BIGENDIAN
+	if (host_mode == RGBFB_R8G8B8A8) {
+		switch (convert_mode) {
+		case RGBFB_R8G8B8_32: return RGBFB_B8G8R8_32;
+		case RGBFB_B8G8R8_32: return RGBFB_R8G8B8_32;
+		case RGBFB_A8R8G8B8_32: return RGBFB_A8B8G8R8_32;
+		case RGBFB_A8B8G8R8_32: return RGBFB_A8R8G8B8_32;
+		default: break;
+		}
+	}
+#endif
+	return convert_mode;
+}
+
 static void setconvert(int monid)
 {
 	lockrtg();
 	struct picasso_vidbuf_description *vidinfo = &picasso_vidinfo[monid];
 	struct picasso96_state_struct *state = &picasso96_state[monid];
 
-	if (state->advDragging) {
-		vidinfo->picasso_convert[0] = getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes);
-		vidinfo->picasso_convert[1] = getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes);
-	} else {
-		vidinfo->picasso_convert[0] = vidinfo->picasso_convert[1] = getconvert(state->RGBFormat, picasso_vidinfo[monid].pixbytes);
-	}
 #ifdef AMIBERRY
 	vidinfo->host_mode = p96_get_host_rgb_format_for_monitor(monid, picasso_vidinfo[monid].pixbytes);
 #else
 	vidinfo->host_mode = picasso_vidinfo[monid].pixbytes == 4 ? RGBFB_B8G8R8A8 : RGBFB_B5G6R5PC;
 #endif
+	if (state->advDragging) {
+		vidinfo->picasso_convert[0] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+		vidinfo->picasso_convert[1] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+	} else {
+		vidinfo->picasso_convert[0] = vidinfo->picasso_convert[1] = host_convert(getconvert(state->RGBFormat, picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+	}
 	if (picasso_vidinfo[monid].pixbytes == 4)
 #ifdef AMIBERRY
 		alloc_colors_rgb(8, 8, 8,
@@ -1580,8 +1600,8 @@ static void picasso_handle_vsync2(struct AmigaMonitor *mon)
 	if (state & PICASSO_STATE_SETDAC) {
 		atomic_and(&vidinfo->picasso_state_change, ~PICASSO_STATE_SETDAC);
 		if (p96state->advDragging) {
-			vidinfo->picasso_convert[0] = getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes);
-			vidinfo->picasso_convert[1] = getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes);
+			vidinfo->picasso_convert[0] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+			vidinfo->picasso_convert[1] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
 		}
 		rtg_clear(mon->monitor_id);
 	}
@@ -6612,7 +6632,8 @@ uae_u8 *uaegfx_getrtgbuffer(const int monid, int *widthp, int *heightp, int *pit
 	dst = xmalloc (uae_u8, width * height * pixbytes);
 	if (!dst)
 		return nullptr;
-	convert[0] = getconvert(state->RGBFormat, pixbytes);
+	// The 15/16-bit table below is R8G8B8A8, so make 24/32-bit match it.
+	convert[0] = host_convert(getconvert(state->RGBFormat, pixbytes), RGBFB_R8G8B8A8);
 	convert[1] = convert[0];
 	alloc_colors_picasso(8, 8, 8, 0, 8, 16, state->RGBFormat, p96_rgbx16);
 
@@ -7750,7 +7771,7 @@ static uae_u32 REGPARAM2 picasso_CreateFeature(TrapContext *ctx)
 	overlay_src_height = src_height;
 	overlay_vram = vram;
 	overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-	overlay_convert = getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes);
+	overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
 	if (!p96_rgbx16_ovl)
 		p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 	int of = static_cast<int>(overlay_format);
@@ -8263,7 +8284,7 @@ void restore_p96_finish ()
 
 		if (overlay_vram) {
 			overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-			overlay_convert = getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes);
+			overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
 			if (!p96_rgbx16_ovl)
 				p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 			alloc_colors_picasso(8, 8, 8, 0, 8, 16, overlay_format, p96_rgbx16_ovl);
