@@ -4747,6 +4747,7 @@ void REGPARAM3 fpuop_arithmetic_jit(uae_u32 instruction, uaecptr ea)
 {
 	const uae_u16 opcode = instruction >> 16;
 	const uae_u16 extra = instruction;
+	const int opclass = (extra >> 13) & 7;
 	m68k_setpc_j(regs.pc);
 	regs.fpu_state = 1;
 	regs.fp_exception = false;
@@ -4757,7 +4758,10 @@ void REGPARAM3 fpuop_arithmetic_jit(uae_u32 instruction, uaecptr ea)
 		mmufixup[0].reg = -1;
 	// The emitted predicates need an x87-representable CC surrogate, not
 	// Motorola extended infinity/unnormal encodings from the raw registers.
-	if (!regs.fp_exception)
+	// Only opclasses 0 and 2 update FPSR condition codes; opclass 3 (FMOVE
+	// FPn -> <ea>) and opclasses 6/7 (FMOVEM) must not clobber live
+	// regs.fp_result or clear unmerged x87 accrued exceptions.
+	if (!regs.fp_exception && (opclass == 0 || opclass == 2))
 		fpp_set_fpsr(regs.fpsr);
 }
 

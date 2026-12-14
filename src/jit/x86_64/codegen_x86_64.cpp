@@ -2149,7 +2149,8 @@ LOWFUNC(NONE,WRITE,3,raw_fmovi_mrb,(MEMPTRW m, FR r, double *bounds))
 	emit_byte(0xdb);
 	emit_byte(0xf0+rs); /* fcomi lower,r */
 	emit_byte(0x73);
-	emit_byte(12);      /* jae to writeback */
+	uae_u8 *skip = get_target();
+	skip_byte();        /* jae to writeback */
 
 	/* Upper bound onto stack */
 	emit_byte(0xdd);
@@ -2161,6 +2162,8 @@ LOWFUNC(NONE,WRITE,3,raw_fmovi_mrb,(MEMPTRW m, FR r, double *bounds))
 	emit_byte(0xf0+rs); /* fcomi upper,r */
 	emit_byte(0xdb);
 	emit_byte(0xd0+rs); /* fcmovnbe upper,r */
+
+	*skip = (uae_u8)(get_target() - (skip + 1));
 
 	/* Store to destination */
 	raw_fistpl(m);

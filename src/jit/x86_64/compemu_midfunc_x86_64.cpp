@@ -295,9 +295,9 @@ MIDFUNC(4,fpu_cond_from_fpsr,(W4 d, W4 tmp, IMM mask, IMM flags))
 		const uae_u32 fhi = 0x000fffff, emask = 0x7ff00000;
 		const uintptr eaddr = fpr + 4, saddr = fpr + 7;
 		raw_cmp_b_mi((uintptr)&fpu_fpsr_cc_written, 0);
-		raw_jnz_b_oponly();
+		raw_jnz_l_oponly();
 		uae_u8 *skip = get_target();
-		skip_byte();
+		skip_long();
 		raw_mov_l_rm(tmp, fpr + 4);
 		raw_and_l_ri(tmp, fhi);
 		raw_or_l_rm(tmp, fpr);			/* fraction without the integer bit */
@@ -337,7 +337,7 @@ MIDFUNC(4,fpu_cond_from_fpsr,(W4 d, W4 tmp, IMM mask, IMM flags))
 		raw_or_l(tmp, d);
 		raw_mov_l_mr((uintptr)&regs.fpsr, tmp);
 		raw_mov_b_mi((uintptr)&fpu_fpsr_cc_written, 1);
-		*skip = get_target() - (skip + 1);
+		*(uae_s32 *)skip = (uae_s32)(get_target() - (skip + 4));
 	}
 	raw_mov_l_rm(tmp, (uintptr)&regs.fpsr);
 	raw_shrl_l_ri(tmp, 24);
@@ -2594,6 +2594,8 @@ MIDFUNC(2,fmovi_rm,(FW r, MEMPTRR m))
 
 MIDFUNC(3,fmovi_mrb,(MEMPTRW m, FR r, double *bounds))
 {
+	/* raw_fmovi_mrb uses FCOMI, which overwrites host EFLAGS (ZF/PF/CF). */
+	clobber_flags();
 	r=f_readreg(r);
 	raw_fmovi_mrb(m,r,bounds);
 	f_unlock(r);
