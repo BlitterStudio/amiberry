@@ -795,23 +795,16 @@ LOWFUNC(NONE,READ,3,raw_mov_l_brR,(W4 d, R4 s, IMM offset))
 
 LOWFUNC(NONE,READ,3,raw_mov_w_brR,(W2 d, R4 s, IMM offset))
 {
-	/* See raw_mov_l_brR for the LEA+MOV rationale. */
-	if (offset != 0) {
-		LEALmr(offset, s, X86_NOREG, 1, d);
-		MOVWmr(0, R_MEMSTART, d, 1, d);
-	} else {
-		MOVWmr(0, R_MEMSTART, s, 1, d);
-	}
+	/* Do not use LEAL into d: d is W2 and may hold live upper 16 bits.
+	   Deferred offsets fold into disp32; any 32-bit positive or negative
+	   wrap faults into exception_handler.cpp and wraps cleanly. */
+	MOVWmr(offset, R_MEMSTART, s, 1, d);
 }
 
 LOWFUNC(NONE,READ,3,raw_mov_b_brR,(W1 d, R4 s, IMM offset))
 {
-	if (offset != 0) {
-		LEALmr(offset, s, X86_NOREG, 1, d);
-		MOVBmr(0, R_MEMSTART, d, 1, d);
-	} else {
-		MOVBmr(0, R_MEMSTART, s, 1, d);
-	}
+	/* Do not use LEAL into d: d is W1 and may hold live upper 24 bits. */
+	MOVBmr(offset, R_MEMSTART, s, 1, d);
 }
 
 LOWFUNC(NONE,WRITE,3,raw_mov_l_Ri,(R4 d, IMM i, IMM offset))

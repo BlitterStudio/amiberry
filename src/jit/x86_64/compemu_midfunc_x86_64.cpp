@@ -138,11 +138,17 @@ MIDFUNC(0,clear_overflow,(void))
 // - shift count 0: does not modify any flags | clears C, modifies Z and N. Does not modify X.
 // - shift count larger or same than data size : C undefined | C always equals last bit shifted out.
 // - shift count mask: masked by 31 (except if 64bit data size) | masked by 63.
-MIDFUNC(6, setcc_for_cntzero, (RR4 /* cnt */, RR4 data, RR4 odata, int obit, int size, int ov))
+MIDFUNC(6, setcc_for_cntzero, (RR4 cnt, RR4 data, RR4 odata, int obit, int size, int ov))
 {
 	uae_u8 *branchadd1, *branchadd2, *branchadd3, *branchadd4;
 
 	evict(FLAGX);
+	/* Resolve and pin all operands BEFORE branching so register loads/spills
+	   cannot diverge across the conditional paths and X86_CL is guaranteed
+	   to hold cnt even when cnt was a compile-time constant. */
+	cnt = readreg_specific(cnt, 1, X86_CL);
+	data = readreg(data, 4);
+	odata = readreg(odata, 4);
 	make_flags_live_internal();
 
 	raw_pushfl();
@@ -159,7 +165,7 @@ MIDFUNC(6, setcc_for_cntzero, (RR4 /* cnt */, RR4 data, RR4 odata, int obit, int
 		emit_byte(0xff);
 	}
 
-	// Shift count can only be in CL register; see shrl_b_rr
+	// Shift count is pinned in CL register.
 	// Zero shift count?
 	raw_test_b_rr(X86_CL, X86_CL);
 	raw_jz_b_oponly();
@@ -176,7 +182,6 @@ MIDFUNC(6, setcc_for_cntzero, (RR4 /* cnt */, RR4 data, RR4 odata, int obit, int
 	// Shift count: zero, same or larger than data size
 	// Need to update C, N and Z.
 	raw_popfl();
-	data = readreg(data, 4);
 	/* Update Z and N (Clears also C). */
 	switch (size)
 	{
@@ -184,11 +189,8 @@ MIDFUNC(6, setcc_for_cntzero, (RR4 /* cnt */, RR4 data, RR4 odata, int obit, int
 	case 1: raw_test_w_rr(data, data); break;
 	case 2: raw_test_l_rr(data, data); break;
 	}
-	unlock2(data);
 	// Update C (BT does not modify other flags).
-	odata = readreg(odata, 4);
 	raw_bt_l_ri(odata, obit);
-	unlock2(odata);
 	raw_pushfl();
 
 	// If zero shift count: X must not be modified.
@@ -214,6 +216,9 @@ MIDFUNC(6, setcc_for_cntzero, (RR4 /* cnt */, RR4 data, RR4 odata, int obit, int
 	raw_popfl();
 
 	*branchadd3 = JITPTR get_target() - (JITPTR branchadd3 + 1);
+	unlock2(odata);
+	unlock2(data);
+	unlock2(cnt);
 }
 
 /*
@@ -752,7 +757,7 @@ MIDFUNC(2,shll_l_ri,(RW4 r, IMM i))
 	if (!i && !needflags)
 		return;
 	if (isconst(r) && !needflags) {
-		live.state[r].val<<=i;
+		live.state[r].val = static_cast<uae_u32>(live.state[r].val << (i & 31));
 		return;
 	}
 	CLOBBER_SHLL;
@@ -786,7 +791,7 @@ MIDFUNC(2,shrl_l_ri,(RW4 r, IMM i))
 	if (!i && !needflags)
 		return;
 	if (isconst(r) && !needflags) {
-		live.state[r].val>>=i;
+		live.state[r].val = static_cast<uae_u32>(live.state[r].val) >> (i & 31);
 		return;
 	}
 	CLOBBER_SHRL;
@@ -957,10 +962,12 @@ MIDFUNC(2,bsf_l_rr,(W4 d, RR4 s))
    values, bit 14 must be set)! */
 MIDFUNC(2,simulate_bsf,(W4 tmp, RW4 s))
 {
-	CLOBBER_BSF;
+	/* raw_flags_set_zero_FLAGREG preserves live N/C/V from host EFLAGS while updating Z */
+	make_flags_live_internal();
 	s=rmw_specific(s,4,4,FLAG_NREG3);
 	tmp=writereg(tmp,4);
 	raw_flags_set_zero(s, tmp);
+	live.flags_on_stack = TRASH;
 	unlock2(tmp);
 	unlock2(s);
 }
@@ -1394,7 +1401,12 @@ MIDFUNC(4,mov_l_rm_indexed,(W4 d, MEMR base, RR4 index, IMM factor))
 	int indexreg=index;
 
 	if (isconst(index)) {
-		COMPCALL(mov_l_rm)(d,base+factor*live.state[index].val);
+		/* Match raw_mov_l_rm_indexed: load full 64-bit pointer from pointer table */
+		CLOBBER_MOV;
+		d=writereg(d,4);
+		MOVQir(base + factor * live.state[index].val, d);
+		MOVQmr(0, d, X86_NOREG, 1, d);
+		unlock2(d);
 		return;
 	}
 
@@ -1489,7 +1501,7 @@ MIDFUNC(3,mov_w_brR,(W2 d, RR4 s, IMPTR offset))
 	unlock2(s);
 }
 
-/* read the word at the address contained in s+offset and store in d */
+/* read the byte at the address contained in s+offset and store in d */
 MIDFUNC(3,mov_b_brR,(W1 d, RR4 s, IMPTR offset))
 {
 	int sreg=s;
@@ -1634,7 +1646,7 @@ MIDFUNC(4,lea_l_rr_indexed,(W4 d, RR4 s, RR4 index, IMM factor))
 	unlock2(s);
 }
 
-/* write d to the long at the address contained in s+offset */
+/* write s to the long at the address contained in d+offset */
 MIDFUNC(3,mov_l_bRr,(RR4 d, RR4 s, IMPTR offset))
 {
 	int dreg=d;
@@ -1649,11 +1661,10 @@ MIDFUNC(3,mov_l_bRr,(RR4 d, RR4 s, IMPTR offset))
 	unlock2(s);
 }
 
-/* write the word at the address contained in s+offset and store in d */
+/* write s to the word at the address contained in d+offset */
 MIDFUNC(3,mov_w_bRr,(RR4 d, RR2 s, IMPTR offset))
 {
 	int dreg=d;
-
 
 	CLOBBER_MOV;
 	s=readreg(s,2);
@@ -1944,7 +1955,7 @@ MIDFUNC(2,test_b_mi,(MEMR d, IMM s))
 MIDFUNC(2,and_l_ri,(RW4 d, IMM i))
 {
 	if (isconst(d) && !needflags) {
-		live.state[d].val &= i;
+		live.state[d].val = static_cast<uae_u32>(live.state[d].val & static_cast<uae_u32>(i));
 		return;
 	}
 
@@ -2001,7 +2012,7 @@ MIDFUNC(2,or_l_rm,(RW4 d, MEMR s))
 MIDFUNC(2,or_l_ri,(RW4 d, IMM i))
 {
 	if (isconst(d) && !needflags) {
-		live.state[d].val|=i;
+		live.state[d].val = static_cast<uae_u32>(live.state[d].val | static_cast<uae_u32>(i));
 		return;
 	}
 	CLOBBER_OR;
@@ -2143,7 +2154,9 @@ MIDFUNC(2,sub_l_ri,(RW4 d, IMM i))
 	if (!i && !needflags)
 		return;
 	if (isconst(d) && !needflags) {
-		live.state[d].val-=i;
+		live.state[d].val = (d == PC_P)
+			? (live.state[d].val - static_cast<uintptr>(static_cast<uae_s64>(i)))
+			: static_cast<uae_u32>(live.state[d].val - static_cast<uae_u32>(i));
 		return;
 	}
 #if USE_OFFSET
@@ -2216,7 +2229,7 @@ MIDFUNC(2,add_l_ri,(RW4 d, IMPTR i))
 	}
 #if USE_OFFSET
 	if (!needflags) {
-		add_offset(d,(uintptr)i);
+		add_offset(d, (d == PC_P) ? sign_extend_pc_disp(static_cast<uintptr>(i)) : static_cast<uintptr>(i));
 		return;
 	}
 #endif
