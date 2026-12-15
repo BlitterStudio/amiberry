@@ -15,6 +15,16 @@ public static class AmiberrySmokeDesktop {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr window);
     [DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsZoomed(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsIconic(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(System.IntPtr window, int command);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(System.IntPtr window, System.IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+    public static void ResizeWindow(System.IntPtr window, int width, int height) {
+        if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, 9);
+        if (!SetWindowPos(window, System.IntPtr.Zero, 0, 0, width, height, 0x0016))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
     [DllImport("user32.dll")] public static extern System.IntPtr GetWindow(System.IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [StructLayout(LayoutKind.Sequential)]
@@ -160,6 +170,24 @@ function Invoke-Control([string]$Id) {
     $pattern = $control.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
     $pattern.Invoke()
 
+}
+
+function Close-ContentDialog([string]$Description) {
+    Wait-For { Find-Control 'PrimaryButton' } "$Description open" | Out-Null
+    $close = Wait-For {
+        if (-not $script:Window) { return $null }
+        try {
+            $condition = [System.Windows.Automation.AndCondition]::new(
+                [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'CloseButton'),
+                [System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::NameProperty, 'Cancel'))
+            return $script:Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        } catch [System.Windows.Automation.ElementNotAvailableException] { return $null }
+    } "$Description Cancel button"
+    if (-not $close.Current.IsEnabled) { throw "Cancel button for $Description is disabled." }
+    $close.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For { -not (Find-Control 'PrimaryButton') } "$Description closed" | Out-Null
 }
 
 function Select-Control([string]$Id) {
@@ -458,7 +486,7 @@ try {
     Select-Control 'Page_machines'
     Invoke-Control 'NewMachineButton'
     Invoke-Control 'Preset_a500'
-    Invoke-Control 'CloseButton'
+    Close-ContentDialog 'preset dialog'
     Invoke-Control 'NewMachineBackButton'
     Wait-For { Find-Control 'NewMachineButton' } 'model chooser cancellation returns to Library' | Out-Null
     Invoke-Control 'NewMachineButton'
@@ -494,13 +522,15 @@ try {
     # exercises the real settings session and reply, not just the toggle's
     # immediate local visual state.
     Select-Control 'Page_overview'
+    Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Overview' } 'Overview page before settings roundtrip' | Out-Null
     Select-Control 'Page_hardware'
-    Wait-For {
+    $ntsc = Wait-For {
         $row = Find-Control 'Setting_ntsc'
         if ($row -and $row.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -ne $original) { return $row }
-    } 'settings roundtrip' | Out-Null
-    (Find-Control 'Setting_ntsc').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+    } 'settings roundtrip'
+    $ntsc.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Select-Control 'Page_overview'
+    Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Overview' } 'Overview page before restoring NTSC' | Out-Null
     Select-Control 'Page_hardware'
     Wait-For {
         $row = Find-Control 'Setting_ntsc'
@@ -518,9 +548,8 @@ try {
     Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'Hardware' -and (Find-Control 'Setting_cpu_model') } 'cleared search restores Hardware' | Out-Null
     Save-WindowImage $ScreenshotPath
 
-    $transform = $script:Window.GetCurrentPattern([System.Windows.Automation.TransformPattern]::Pattern)
     $desktopBounds = $script:Window.Current.BoundingRectangle
-    $transform.Resize(700, 880)
+    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, 700, [int][Math]::Min(880, $desktopBounds.Height))
     Wait-For {
         $bounds = $script:Window.Current.BoundingRectangle
         $cpu = (Find-Control 'Setting_cpu_model').Current.BoundingRectangle
@@ -531,7 +560,7 @@ try {
     if ($ScreenshotPath) { Save-WindowImage (Join-Path $imageDirectory "$imageStem-narrow.png") }
     # Return to the size the window had before narrowing. A fixed target is unreachable on a
     # hosted runner whose display is smaller than the app's default window.
-    $transform.Resize($desktopBounds.Width, $desktopBounds.Height)
+    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, [int]$desktopBounds.Width, [int]$desktopBounds.Height)
     Wait-For {
         $cpu = Find-Control 'Setting_cpu_model'
         $script:Window.Current.BoundingRectangle.Width -ge $desktopBounds.Width - 10 -and $cpu -and -not $cpu.Current.IsOffscreen
@@ -562,7 +591,7 @@ try {
         $error -and -not $error.Current.IsOffscreen -and $path.Current.IsEnabled -and
             $path.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'a"b'
     } 'mount validation retains editable input' | Out-Null
-    Invoke-Control 'CloseButton'
+    Close-ContentDialog 'mount dialog'
     Select-Control 'Page_overview'
     $savedMachine = Join-Path $configurationDirectory 'UX smoke.uae'
     Save-TestMachine $savedMachine
@@ -587,10 +616,13 @@ try {
     # A clean saved machine must still offer Save As. Invalid rename must keep
     # the user's input and leave the original file untouched.
     Invoke-Control 'MachineEdit_UX smoke'
-    Wait-For { (Find-Control 'MachineSaveButton').Current.IsEnabled } 'Save As available for a clean saved machine' | Out-Null
+    $saveButton = Wait-For {
+        $button = Find-Control 'MachineSaveButton'
+        if ($button -and $button.Current.IsEnabled) { return $button }
+    } 'Save As available for a clean saved machine'
     $beforeSaveAs = [IO.File]::ReadAllText($savedMachine)
     $filesBeforeSaveAs = @(Get-ChildItem -LiteralPath $configurationDirectory -Filter '*.uae' | ForEach-Object Name | Sort-Object)
-    (Find-Control 'MachineSaveButton').GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    $saveButton.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-NamedMenuItem ('Save As' + [char]0x2026)
     $dialog = Wait-NativePicker 'clean Save As'
     $suggested = (Get-PickerControl $dialog '1001').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
@@ -614,7 +646,7 @@ try {
         $error -and -not $error.Current.IsOffscreen -and $name.Current.IsEnabled -and
             $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'bad/name'
     } 'rename validation retains editable input' | Out-Null
-    Invoke-Control 'CloseButton'
+    Close-ContentDialog 'rename dialog'
     if ([IO.File]::ReadAllText($savedMachine) -ne $beforeRename) { throw 'Rejected rename changed the saved machine.' }
     Invoke-Control 'MachinePlay_UX smoke'
     Wait-MainWindowHidden
@@ -642,7 +674,7 @@ try {
     if ([IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume) { throw 'Resuming without saving changed the saved machine file.' }
     Invoke-Control 'PART_BackButton'
     Wait-For { Find-Control 'SecondaryButton' } 'Save machine changes prompt on leaving the reopened editor' | Out-Null
-    Invoke-Control 'CloseButton'
+    Close-ContentDialog 'save changes dialog'
     Wait-EditorStatus 'Unsaved changes' 'cancelled leave keeps the unsaved state' | Out-Null
     Invoke-Control 'MachineSaveButton'
     Wait-For { [IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume } 'edit persisted to the saved machine file' | Out-Null
@@ -695,8 +727,19 @@ try {
         if (-not $uiProcess.HasExited) { $uiProcess.Kill(); $uiProcess.WaitForExit() }
         $uiProcess.Dispose()
     }
-    if ($core -and -not $core.HasExited) {
-        if (-not $core.WaitForExit(5000)) { $core.Kill(); $core.WaitForExit() }
+    if ($core) {
+        if (-not $core.HasExited -and -not $core.WaitForExit(5000)) { $core.Kill($true); $core.WaitForExit() }
+        $core.Dispose()
     }
-    Remove-Item -LiteralPath $scratch -Recurse -Force
+    if ($scratch -and (Test-Path -LiteralPath $scratch)) {
+        for ($attempt = 1; $attempt -le 20; $attempt++) {
+            try {
+                Remove-Item -LiteralPath $scratch -Recurse -Force
+                break
+            } catch {
+                if ($attempt -eq 20) { throw }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+    }
 }
