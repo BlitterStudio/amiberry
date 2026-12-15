@@ -2222,10 +2222,7 @@ extern bool beamracer_debug;
 
 static bool specialmonitor_not_blanked(void)
 {
-	if (currprefs.monitoremu == MONITOREMU_A2024) {
-		return true;
-	}
-	return false;
+	return specialmonitor_a2024_active();
 }
 
 static void blank_output_row(struct vidbuffer *vb, int y)

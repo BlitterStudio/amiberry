@@ -744,7 +744,7 @@ static bool do_dctv(struct vidbuffer *src, struct vidbuffer *dst, bool detectonl
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = dctv(src, dst, false, lof_store ? 1 : 0, detectonly);
-			if (v && currprefs.gfx_iscanlines >= 2)
+			if (v && !detectonly && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
 			v = dctv(src, dst, false, 0, detectonly);
@@ -1235,7 +1235,7 @@ static bool do_firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool 
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = firecracker24(src, dst, false, lof_store ? 1 : 0, detectonly);
-			if (v && currprefs.gfx_iscanlines >= 2)
+			if (v && !detectonly && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
 			v = firecracker24(src, dst, false, 0, detectonly);
@@ -1575,7 +1575,7 @@ static bool do_avideo(struct vidbuffer *src, struct vidbuffer *dst, bool detecto
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = avideo(src, dst, false, lof, lof, detectonly);
-			if (v && currprefs.gfx_iscanlines >= 2)
+			if (v && !detectonly && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, !lof);
 		} else {
 			v = avideo(src, dst, false, 0, 0, detectonly);
@@ -1915,7 +1915,7 @@ static bool do_hame(struct vidbuffer *src, struct vidbuffer *dst, bool detectonl
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = ham_e(src, dst, false, lof_store ? 1 : 0, detectonly);
-			if (v && currprefs.gfx_iscanlines >= 2)
+			if (v && !detectonly && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
 			v = ham_e(src, dst, false, 0, detectonly);
@@ -3767,7 +3767,7 @@ static bool do_opalvision(struct vidbuffer *src, struct vidbuffer *dst, int line
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = opalvision(src, dst, false, lof_store ? 1 : 0, line, opal, detectonly);
-			if (v && currprefs.gfx_iscanlines >= 2)
+			if (v && !detectonly && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
 			v = opalvision(src, dst, false, 0, line, opal, detectonly);
@@ -3870,6 +3870,13 @@ bool specialmonitor_need_genlock(void)
 	if (currprefs.genlock_image && (currprefs.genlock || currprefs.genlock_effects))
 		return true;
 	return false;
+}
+
+// A2024 assembles its panels at other rows than the source lines, so native
+// row blanking must not touch its output, whether configured or autodetected.
+bool specialmonitor_a2024_active(void)
+{
+	return currprefs.monitoremu == MONITOREMU_A2024 || monitor == MONITOREMU_A2024;
 }
 
 bool specialmonitor_uses_control_lines(void)
