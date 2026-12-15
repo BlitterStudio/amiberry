@@ -95,13 +95,15 @@ static uae_u16 get_sm_data(int y)
 
 static bool specialmonitor_setresolution(struct vidbuffer *src, struct vidbuffer *dst, int width, int height, bool nativeposition)
 {
-	src->outwidth = width;
-	src->outheight = height;
+	if (!dst->monitor_id) {
+		src->outwidth = width;
+		src->outheight = height;
+		src->hardwiredpositioning = !nativeposition;
+	}
 	dst->outwidth = width;
 	dst->outheight = height;
 	dst->inwidth = width;
 	dst->inheight = height;
-	src->hardwiredpositioning = !nativeposition;
 	dst->hardwiredpositioning = !nativeposition;
 
 	if (dst->width_allocated != width || dst->height_allocated != height) {
@@ -538,7 +540,7 @@ STATIC_INLINE int minmax(int v, int min, int max)
 static int signature_test_y = 0x93;
 #endif
 
-static bool dctv(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines)
+static bool dctv(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y, x, vdbl, hdbl;
@@ -605,6 +607,9 @@ static bool dctv(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines,
 				if (signature_cnt == sizeof (dctv_signature) * 8) {
 					dctv_enabled = true;
 					signature_detected = y;
+					if (detectonly) {
+						return true;
+					}
 				}
 			} else {
 				signature_cnt = 0;
@@ -627,7 +632,9 @@ static bool dctv(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines,
 			}
 #endif
 			if (!dctv_enabled || signature_detected == y) {
-				PUT_AMIGARGB(d, s, d2, s2, dst, 0, doublelines, false);
+				if (!detectonly) {
+					PUT_AMIGARGB(d, s, d2, s2, dst, 0, doublelines, false);
+				}
 				continue;
 			}
 
@@ -731,25 +738,25 @@ static bool dctv(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines,
 
 }
 
-static bool do_dctv(struct vidbuffer *src, struct vidbuffer *dst)
+static bool do_dctv(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool v;
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
-			v = dctv(src, dst, false, lof_store ? 1 : 0);
+			v = dctv(src, dst, false, lof_store ? 1 : 0, detectonly);
 			if (v && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
-			v = dctv(src, dst, false, 0);
-			v |= dctv(src, dst, false, 1);
+			v = dctv(src, dst, false, 0, detectonly);
+			v |= dctv(src, dst, false, 1, detectonly);
 		}
 	} else {
 		if (currprefs.gfx_pscanlines) {
-			v = dctv(src, dst, false, lof_store ? 0 : 1);
+			v = dctv(src, dst, false, lof_store ? 0 : 1, detectonly);
 			if (v && currprefs.gfx_pscanlines >= 2)
-				dctv(src, dst, false, lof_store ? 1 : 0);
+				dctv(src, dst, false, lof_store ? 1 : 0, detectonly);
 		} else {
-			v = dctv(src, dst, true, 0);
+			v = dctv(src, dst, true, 0, detectonly);
 		}
 	}
 	return v;
@@ -789,7 +796,7 @@ STATIC_INLINE uae_u8 MAKEFCOVERLAY(uae_u8 v)
 	return v;
 }
 
-static bool firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines)
+static bool firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y, x, vdbl, hdbl;
@@ -801,6 +808,10 @@ static bool firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool dou
 	// FC disabled and Amiga enabled?
 	if (!(fc24_cr1 & 1) && !(fc24_cr0 & 1))
 		return false;
+
+	if (detectonly) {
+		return true;
+	}
 
 	isntsc = (beamcon0 & 0x20) ? 0 : 1;
 	if (!(currprefs.chipset_mask & CSMASK_ECS_AGNUS))
@@ -857,7 +868,7 @@ static bool firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool dou
 		if (yoff >= src->inheight)
 			continue;
 		uae_u8 *line = src->bufmem + yoff * src->rowbytes;
-		uae_u8 *line_genlock = get_row_genlock(0, yoff);
+		uae_u8 *line_genlock = get_row_genlock(src, yoff);
 		uae_u8 *dstline = dst->bufmem + (((y * 2 + oddlines) - dst->yoffset) / vdbl) * dst->rowbytes;
 		uae_u8 *vramline = sm_frame_buffer + (fc24_y + oddlines) * SM_VRAM_WIDTH * SM_VRAM_BYTES + bufferoffset;
 		fc24_x = 0;
@@ -1218,25 +1229,25 @@ bool specialmonitor_autoconfig_init(struct autoconfig_info *aci)
 	return true;
 }
 
-static bool do_firecracker24(struct vidbuffer *src, struct vidbuffer *dst)
+static bool do_firecracker24(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool v;
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
-			v = firecracker24(src, dst, false, lof_store ? 1 : 0);
+			v = firecracker24(src, dst, false, lof_store ? 1 : 0, detectonly);
 			if (v && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
-			v = firecracker24(src, dst, false, 0);
-			v |= firecracker24(src, dst, false, 1);
+			v = firecracker24(src, dst, false, 0, detectonly);
+			v |= firecracker24(src, dst, false, 1, detectonly);
 		}
 	} else {
 		if (currprefs.gfx_pscanlines) {
-			v = firecracker24(src, dst, false, lof_store ? 0 : 1);
+			v = firecracker24(src, dst, false, lof_store ? 0 : 1, detectonly);
 			if (v && currprefs.gfx_pscanlines >= 2)
-				firecracker24(src, dst, false, lof_store ? 1 : 0);
+				firecracker24(src, dst, false, lof_store ? 1 : 0, detectonly);
 		} else {
-			v = firecracker24(src, dst, true, 0);
+			v = firecracker24(src, dst, true, 0, detectonly);
 		}
 	}
 	return v;
@@ -1249,7 +1260,7 @@ static int av24_writetovram[2];
 static int av24_mode[2];
 static int avideo_allowed;
 
-static bool avideo(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, int lof)
+static bool avideo(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, int lof, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y, x, vdbl, hdbl;
@@ -1291,6 +1302,10 @@ static bool avideo(struct vidbuffer *src, struct vidbuffer *dst, bool doubleline
 
 	if (!mode)
 		return false;
+
+	if (detectonly) {
+		return true;
+	}
 
 	sm_alloc_fb();
 
@@ -1553,26 +1568,26 @@ void specialmonitor_store_fmode(int vpos, int hpos, uae_u16 fmode)
 	avideo_previous_fmode[lof] = fmode;
 }
 
-static bool do_avideo(struct vidbuffer *src, struct vidbuffer *dst)
+static bool do_avideo(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool v;
 	int lof = lof_store ? 0 : 1;
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
-			v = avideo(src, dst, false, lof, lof);
+			v = avideo(src, dst, false, lof, lof, detectonly);
 			if (v && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, !lof);
 		} else {
-			v = avideo(src, dst, false, 0, 0);
-			v |= avideo(src, dst, false, 1, 1);
+			v = avideo(src, dst, false, 0, 0, detectonly);
+			v |= avideo(src, dst, false, 1, 1, detectonly);
 		}
 	} else {
 		if (currprefs.gfx_pscanlines) {
-			v = avideo(src, dst, false, lof_store ? 0 : 1, lof);
+			v = avideo(src, dst, false, lof_store ? 0 : 1, lof, detectonly);
 			if (v && currprefs.gfx_pscanlines >= 2)
-				avideo(src, dst, false, lof_store ? 1 : 0, lof);
+				avideo(src, dst, false, lof_store ? 1 : 0, lof, detectonly);
 		} else {
-			v = avideo(src, dst, true, 0, lof);
+			v = avideo(src, dst, true, 0, lof, detectonly);
 		}
 	}
 	return v;
@@ -1654,9 +1669,14 @@ static bool videodac18(struct vidbuffer *src, struct vidbuffer *dst, bool double
 	return true;
 }
 
-static bool do_videodac18(struct vidbuffer *src, struct vidbuffer *dst)
+static bool do_videodac18(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool v;
+	if (detectonly) {
+		if ((beamcon0 & (0x80 | 0x100 | 0x200 | 0x10)) != 0x300)
+			return false;
+		return true;
+	}
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
 			v = videodac18(src, dst, false, lof_store ? 1 : 0);
@@ -1682,7 +1702,7 @@ static const uae_u8 ham_e_magic_cookie[] = { 0xa2, 0xf5, 0x84, 0xdc, 0x6d, 0xb0,
 static const uae_u8 ham_e_magic_cookie_reg = 0x14;
 static const uae_u8 ham_e_magic_cookie_ham = 0x18;
 
-static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines)
+static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y, x, vdbl, hdbl;
@@ -1720,7 +1740,7 @@ static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines
 		if (yoff >= src->inheight)
 			continue;
 		uae_u8 *line = src->bufmem + yoff * src->rowbytes;
-		uae_u8 *line_genlock = get_row_genlock(0, yoff);
+		uae_u8 *line_genlock = get_row_genlock(src, yoff);
 		uae_u8 *dstline = dst->bufmem + (((y * 2 + oddlines) - dst->yoffset) / vdbl) * dst->rowbytes;
 
 		bool getpalette = false;
@@ -1756,6 +1776,9 @@ static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines
 						x += i * 2;
 						oddeven = 0;
 						cookie_line = true;
+						if (detectonly) {
+							return true;
+						}
 					}
 				}
 				if (i == sizeof ham_e_magic_cookie + 1) {
@@ -1849,7 +1872,7 @@ static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines
 			prev = val << 4;
 		}
 
-		if (cookie_line) {
+		if (cookie_line && !detectonly) {
 			// Erase magic cookie. I assume real HAM-E would erase it
 			// because not erasing it would look really ugly.
 			memset(dstline, 0, dst->outwidth * dst->pixbytes);
@@ -1884,25 +1907,25 @@ static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines
 	return was_active != 0;
 }
 
-static bool do_hame(struct vidbuffer *src, struct vidbuffer *dst)
+static bool do_hame(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool v;
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
-			v = ham_e(src, dst, false, lof_store ? 1 : 0);
+			v = ham_e(src, dst, false, lof_store ? 1 : 0, detectonly);
 			if (v && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
-			v = ham_e(src, dst, false, 0);
-			v |= ham_e(src, dst, false, 1);
+			v = ham_e(src, dst, false, 0, detectonly);
+			v |= ham_e(src, dst, false, 1, detectonly);
 		}
 	} else {
 		if (currprefs.gfx_pscanlines) {
-			v = ham_e(src, dst, false, lof_store ? 0 : 1);
+			v = ham_e(src, dst, false, lof_store ? 0 : 1, detectonly);
 			if (v && currprefs.gfx_pscanlines >= 2)
-				ham_e(src, dst, false, lof_store ? 1 : 0);
+				ham_e(src, dst, false, lof_store ? 1 : 0, detectonly);
 		} else {
-			v = ham_e(src, dst, true, 0);
+			v = ham_e(src, dst, true, 0, detectonly);
 		}
 	}
 	return v;
@@ -1917,7 +1940,7 @@ void specialmonitor_data(uae_u16 bplcon0, int vpos)
 	graffiti_gaudio |= (bplcon0 & 0x0100) != 0;
 }
 
-static bool graffiti(struct vidbuffer *src, struct vidbuffer *dst)
+static bool graffiti(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y;
@@ -1933,7 +1956,13 @@ static bool graffiti(struct vidbuffer *src, struct vidbuffer *dst)
 	if (!graffiti_gaudio) {
 		return false;
 	}
+
+	if (detectonly) {
+		return true;
+	}
+
 	graffiti_gaudio = false;
+
 
 	command = true;
 	found = false;
@@ -2027,8 +2056,9 @@ static bool graffiti(struct vidbuffer *src, struct vidbuffer *dst)
 							}
 							if (xpixadd == 0) // shres needed
 								return false;
-							if (monitor != MONITOREMU_GRAFFITI)
+							if (monitor != MONITOREMU_GRAFFITI && !detectonly) {
 								clearmonitor(dst);
+							}
 						} else if (cmd & 4) {
 							if ((cmd & 3) == 1) {
 								read_mask = parm;
@@ -2104,7 +2134,7 @@ static bool graffiti(struct vidbuffer *src, struct vidbuffer *dst)
 
 /* A2024 information comes from US patent 4851826 */
 
-static bool a2024(struct vidbuffer *src, struct vidbuffer *dst)
+static bool a2024(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y;
@@ -2215,10 +2245,6 @@ static bool a2024(struct vidbuffer *src, struct vidbuffer *dst)
 		return false;
 	panel_height = ntsc ? 400 : 512;
 
-	if (monitor != MONITOREMU_A2024) {
-		clearmonitor(dst);
-	}
-
 #if 0
 	write_log (_T("0 = F6-4:%d INTERLACE:%d\n"), f64, interlace);
 	write_log (_T("1 = FN:%d EXPAND:%d\n"), py + px *2, expand);
@@ -2243,6 +2269,14 @@ static bool a2024(struct vidbuffer *src, struct vidbuffer *dst)
 	
 	if (!specialmonitor_setresolution(src, dst, (total_width / 2) << currprefs.gfx_resolution, total_height, false)) {
 		return false;
+	}
+	
+	if (detectonly) {
+		return true;
+	}
+
+	if (monitor != MONITOREMU_A2024) {
+		clearmonitor(dst);
 	}
 
 	int ystart = 82 - src->yoffset;
@@ -2714,7 +2748,7 @@ skip:
 		bool ztoggle = false;
 		uae_u8 *line = src->bufmem + yoff * src->rowbytes;
 		uae_u8 *dstline = dst->bufmem + (((y * 2 + oddlines) - dst->yoffset) >> vdbl) * dst->rowbytes;
-		uae_u8 *line_genlock = get_row_genlock(0, yoff);
+		uae_u8 *line_genlock = get_row_genlock(src, yoff);
 		int gy = (((y * 2 + oddlines) - src->yoffset + offsety - gen_yoffset) >> vdbl) * deltay / 65536;
 		if (genlock_image_upsidedown)
 			gy = (genlock_image_height - 1) - gy;
@@ -3061,7 +3095,7 @@ static void opal_pixel(struct opals *opal, uae_u8 *d, uae_u8 *d2, uae_u8 *s, uae
 
 #define OPAL_SWAP_BANK (opal->dual_play && pf && !opal->copro_hires) || (opal->v2 && opal->opal && opal->dual_play && opal->copro_hires && s_genlock && is_transparent(*s_genlock))
 
-static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, int yline, bool isopal)
+static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines, int oddlines, int yline, bool isopal, bool detectonly)
 {
 	struct vidbuf_description *avidinfo = &adisplays[dst->monitor_id].gfxvidinfo;
 	int y, x, vdbl, hdbl, hdbl_shift;
@@ -3134,7 +3168,7 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 		int yoff = (((y * 2 + oddlines) - src->yoffset) / vdbl);
 		if (yoff >= 0 && yoff < src->inheight) {
 			line = src->bufmem + yoff * src->rowbytes;
-			line_genlock = get_row_genlock(0, yoff);
+			line_genlock = get_row_genlock(src, yoff);
 			dstline = dst->bufmem + (((y * 2 + oddlines) - dst->yoffset) / vdbl) * dst->rowbytes;
 			if (y >= yimgstart) {
 				ydisp = y - yimgstart;
@@ -3578,22 +3612,24 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 			}
 		}
 
-		// blank left and right edge
-		for (x = 1; x < (xoffset + 2); x++) {
-			uae_u8 *d = dstline + ((x << 1) >> hdbl_shift) * dst->pixbytes;
-			uae_u8 *d2 = d + dst->rowbytes;
-			PUT_PRGB(d, d2, dst, 0, 0, 0, 0, doublelines, true);
-		}
-		for (x = src->inwidth - (xoffset + 2); x < src->inwidth; x++) {
-			uae_u8 *d = dstline + ((x << 1) >> hdbl_shift) * dst->pixbytes;
-			uae_u8 *d2 = d + dst->rowbytes;
-			PUT_PRGB(d, d2, dst, 0, 0, 0, 0, doublelines, true);
-		}
-		if (ydisp < 0) {
-			uae_u8 *d = dstline;
-			uae_u8 *d2 = d + dst->rowbytes;
-			memset(d, 0, dst->inwidth * dst->pixbytes);
-			memset(d2, 0, dst->inwidth * dst->pixbytes);
+		if (!detectonly) {
+			// blank left and right edge
+			for (x = 1; x < (xoffset + 2); x++) {
+				uae_u8 *d = dstline + ((x << 1) >> hdbl_shift) * dst->pixbytes;
+				uae_u8 *d2 = d + dst->rowbytes;
+				PUT_PRGB(d, d2, dst, 0, 0, 0, 0, doublelines, true);
+			}
+			for (x = src->inwidth - (xoffset + 2); x < src->inwidth; x++) {
+				uae_u8 *d = dstline + ((x << 1) >> hdbl_shift) * dst->pixbytes;
+				uae_u8 *d2 = d + dst->rowbytes;
+				PUT_PRGB(d, d2, dst, 0, 0, 0, 0, doublelines, true);
+			}
+			if (ydisp < 0) {
+				uae_u8 *d = dstline;
+				uae_u8 *d2 = d + dst->rowbytes;
+				memset(d, 0, dst->inwidth * dst->pixbytes);
+				memset(d2, 0, dst->inwidth * dst->pixbytes);
+			}
 		}
 
 		if (command_update) {
@@ -3649,6 +3685,9 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 						write_log(_T("%02x."), opal->control_line[i]);
 					}
 					write_log(_T("\n"));
+				}
+				if (detectonly) {
+					return true;
 				}
 				opal->dual_play = c[7] != 0;
 				opal->latched = c[10] != 0;
@@ -3714,79 +3753,81 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 	return true;
 }
 
-static bool do_opalvision(struct vidbuffer *src, struct vidbuffer *dst, int line, bool opal)
+static bool do_opalvision(struct vidbuffer *src, struct vidbuffer *dst, int line, bool opal, bool detectonly)
 {
 	bool v;
 	if (interlace_seen) {
 		if (currprefs.gfx_iscanlines) {
-			v = opalvision(src, dst, false, lof_store ? 1 : 0, line, opal);
+			v = opalvision(src, dst, false, lof_store ? 1 : 0, line, opal, detectonly);
 			if (v && currprefs.gfx_iscanlines >= 2)
 				blank_generic(src, dst, lof_store ? 0 : 1);
 		} else {
-			v = opalvision(src, dst, false, 0, line, opal);
-			v |= opalvision(src, dst, false, 1, line, opal);
+			v = opalvision(src, dst, false, 0, line, opal, detectonly);
+			v |= opalvision(src, dst, false, 1, line, opal, detectonly);
 		}
 	} else {
 		if (currprefs.gfx_pscanlines) {
-			v = opalvision(src, dst, false, lof_store ? 0 : 1, line, opal);
+			v = opalvision(src, dst, false, lof_store ? 0 : 1, line, opal, detectonly);
 			if (v && currprefs.gfx_pscanlines >= 2)
-				opalvision(src, dst, false, lof_store ? 1 : 0, line, opal);
+				opalvision(src, dst, false, lof_store ? 1 : 0, line, opal, detectonly);
 		} else {
-			v = opalvision(src, dst, true, 0, line, opal);
+			v = opalvision(src, dst, true, 0, line, opal, detectonly);
 		}
 	}
 	return v;
 }
 
-static bool emulate_specialmonitors2(struct vidbuffer *src, struct vidbuffer *dst, int line)
+static bool emulate_specialmonitors2(struct vidbuffer *src, struct vidbuffer *dst, int line, bool detectonly)
 {
 	automatic = false;
 	if (currprefs.monitoremu == MONITOREMU_AUTO) {
 		automatic = true;
-		bool v = a2024(src, dst);
+		bool v = a2024(src, dst, detectonly);
 		if (!v)
-			v = graffiti(src, dst);
+			v = graffiti(src, dst, detectonly);
 		if (!v)
-			v = do_videodac18(src, dst);
+			v = do_videodac18(src, dst, detectonly);
 		if (!v) {
 			if (avideo_allowed)
-				v = do_avideo(src, dst);
+				v = do_avideo(src, dst, detectonly);
 		}
 		if (!v)
-			v = do_opalvision(src, dst, line, true);
+			v = do_opalvision(src, dst, line, true, detectonly);
 		if (!v)
-			v = do_opalvision(src, dst, line, false);
+			v = do_opalvision(src, dst, line, false, detectonly);
 		return v;
 	} else if (currprefs.monitoremu == MONITOREMU_A2024) {
-		return a2024(src, dst);
+		return a2024(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_GRAFFITI) {
-		return graffiti(src, dst);
+		return graffiti(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_DCTV) {
-		return do_dctv(src, dst);
+		return do_dctv(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_HAM_E || currprefs.monitoremu == MONITOREMU_HAM_E_PLUS) {
-		return do_hame(src, dst);
+		return do_hame(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_VIDEODAC18) {
-		return do_videodac18(src, dst);
+		return do_videodac18(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_AVIDEO12 || currprefs.monitoremu == MONITOREMU_AVIDEO24) {
 		avideo_allowed = -1;
-		return do_avideo(src, dst);
+		return do_avideo(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_FIRECRACKER24) {
-		return do_firecracker24(src, dst);
+		return do_firecracker24(src, dst, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_OPALVISION) {
-		return do_opalvision(src, dst, line, true);
+		return do_opalvision(src, dst, line, true, detectonly);
 	} else if (currprefs.monitoremu == MONITOREMU_COLORBURST) {
-		return do_opalvision(src, dst, line, false);
+		return do_opalvision(src, dst, line, false, detectonly);
 	}
 	return false;
 }
 
 
-bool emulate_specialmonitors(struct vidbuffer *src, struct vidbuffer *dst)
+bool emulate_specialmonitors(struct vidbuffer *src, struct vidbuffer *dst, bool detectonly)
 {
 	bool ret = true;
-	if (!emulate_specialmonitors2(src, dst, -1)) {
+	if (!emulate_specialmonitors2(src, dst, -1, detectonly)) {
 		if (monitor) {
-			clearmonitor(dst);
+			if (!detectonly) {
+				clearmonitor(dst);
+			}
 			monitor = 0;
 			write_log(_T("Native mode\n"));
 		}
