@@ -1790,7 +1790,9 @@ static bool ham_e(struct vidbuffer *src, struct vidbuffer *dst, bool doublelines
 				oddeven = 0;
 			}
 
-			if (oddeven) {
+			// A detection pass may run on an unlocked output: never draw.
+			// Before the cookie is found there is no palette or mode to update.
+			if (oddeven && !detectonly) {
 				if (getpalette) {
 					graffiti_palette[pcnt] = val;
 					pcnt++;
@@ -3259,6 +3261,9 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 				// past the last visible pixel: decode only, do not draw
 				d = d2 = s = s2 = NULL;
 				s_genlock = NULL;
+			} else if (detectonly) {
+				// a detection pass may run on an unlocked output: decode only
+				d = d2 = NULL;
 			}
 
 			if (!oddeven) {
@@ -3718,6 +3723,9 @@ static bool opalvision(struct vidbuffer *src, struct vidbuffer *dst, bool double
 				}
 				if (c[15])
 					write_log(_T("UNIMPLEMENTED BITS!\n"));
+				if (detectonly) {
+					return true;
+				}
 				opal->wren = c[4] != 0;
 				opal->colcopro = c[5] != 0;
 				opal->bank_field = c[11];

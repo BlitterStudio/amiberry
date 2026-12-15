@@ -2228,59 +2228,35 @@ static bool specialmonitor_not_blanked(void)
 	return false;
 }
 
+static void blank_output_row(struct vidbuffer *vb, int y)
+{
+	if (y < 0 || y >= vb->outheight) {
+		return;
+	}
+	uae_u8 *p = get_row(vb, y);
+	if (p == row_tmp8) {
+		return;
+	}
+	memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, vb->outwidth * sizeof(uae_u32));
+}
+
 static void denise_flush_blanks(struct vidbuffer *vb, bool specialmonitor)
 {
 	if (specialmonitor_not_blanked() && specialmonitor) {
 		blankline_state_count = 0;
 		return;
 	}
+	// Blank the rows blankline() would have blanked: get_line() draws every
+	// line type at ypos (calculate_linetype() already placed upper and lower
+	// fields), and only nln_doubled also draws ypos + 1.
 	for (int i = 0; i < blankline_state_count; i++) {
 		struct blankline_state *bs = &blanklines[i];
-		switch (bs->how)
-		{
-			case nln_doubled:
-			{
-				uae_u8 *p = get_row(vb, bs->ypos);
-				if (p) {
-					uae_u8 *pe = p + vb->outwidth * sizeof(uae_u32);
-					memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, pe - p);
-				}
-				if (bs->ypos + 1 < vb->outheight) {
-					p = get_row(vb, bs->ypos + 1);
-					uae_u8 *pe = p + vb->outwidth * sizeof(uae_u32);
-					memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, pe - p);
-				}
-			}
-			break;
-			case nln_normal:
-			{
-				uae_u8 *p = get_row(vb, bs->ypos);
-				if (p) {
-					uae_u8 *pe = p + vb->outwidth * sizeof(uae_u32);
-					memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, pe - p);
-				}
-			}
-			break;
-			case nln_upper:
-			{
-				uae_u8 *p = get_row(vb, bs->ypos);
-				if (p) {
-					uae_u8 *pe = p + vb->outwidth * sizeof(uae_u32);
-					memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, pe - p);
-				}
-			}
-			break;
-			case nln_lower:
-			{
-				if (bs->ypos + 1 < vb->outheight) {
-					uae_u8 *p = get_row(vb, bs->ypos + 1);
-					uae_u8 *pe = p + vb->outwidth * sizeof(uae_u32);
-					memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, pe - p);
-				}
-			}
-			break;
-			default:
-			break;
+		if (bs->how == nln_none) {
+			continue;
+		}
+		blank_output_row(vb, bs->ypos);
+		if (bs->how == nln_doubled) {
+			blank_output_row(vb, bs->ypos + 1);
 		}
 	}
 	blankline_state_count = 0;
