@@ -2237,12 +2237,15 @@ static void blank_output_row(struct vidbuffer *vb, int y)
 	memset(p, DEBUG_TVOVERSCAN_V_GRAYSCALE, vb->outwidth * sizeof(uae_u32));
 }
 
-static void denise_flush_blanks(struct vidbuffer *vb, bool specialmonitor)
+// Hidden lines are queued only when finish_drawing_frame() runs a video port
+// adapter; it blanks them after the adapter has read the frame.
+static bool denise_defer_blanks(void)
 {
-	if (specialmonitor_not_blanked() && specialmonitor) {
-		blankline_state_count = 0;
-		return;
-	}
+	return currprefs.monitoremu && currprefs.gfx_overscanmode < OVERSCANMODE_ULTRA;
+}
+
+static void denise_flush_blanks(struct vidbuffer *vb)
+{
 	// Blank the rows blankline() would have blanked: get_line() draws every
 	// line type at ypos (calculate_linetype() already placed upper and lower
 	// fields), and only nln_doubled also draws ypos + 1.
@@ -2256,7 +2259,6 @@ static void denise_flush_blanks(struct vidbuffer *vb, bool specialmonitor)
 			blank_output_row(vb, bs->ypos + 1);
 		}
 	}
-	blankline_state_count = 0;
 }
 
 static void setnativeposition(struct vidbuffer *vb, int monid)
@@ -2358,9 +2360,22 @@ static void finish_drawing_frame(bool drawlines)
 		} else {
 			m_out = vbout;
 		}
-		setspecialmonitorpos(m_out, currprefs.monitoremu_mon);
+		// Positions follow the source frame; a separate output monitor keeps its own size.
+		int m_out_width = m_out->outwidth;
+		int m_out_height = m_out->outheight;
+		setspecialmonitorpos(m_out, monid);
+		if (multimon) {
+			m_out->outwidth = m_out_width;
+			m_out->outheight = m_out_height;
+		}
 		if (locked && emulate_specialmonitors(m_in, m_out, false)) {
-			denise_flush_blanks(m_out, true);
+			if (!specialmonitor_not_blanked()) {
+				denise_flush_blanks(m_out);
+			}
+			if (multimon) {
+				// the native picture was copied before the adapter read it
+				denise_flush_blanks(vbout);
+			}
 			if (!m_in->hardwiredpositioning) {
 				setnativeposition(m_out, currprefs.monitoremu_mon);
 			}
@@ -2371,15 +2386,17 @@ static void finish_drawing_frame(bool drawlines)
 			}
 		} else {
 			need_genlock_data = false;
+			// Copy before compute_framesync(): it can reallocate the locked output.
+			denise_flush_blanks(vbin);
+			vbcopy(vbout, vbin);
+			vbcopied = true;
 			if (admon->specialmonitoron) {
 				admon->specialmonitoron = false;
 				m_in->hardwiredpositioning = false;
 				compute_framesync();
 			}
-			denise_flush_blanks(vbin, false);
-			vbcopy(vbout, vbin);
-			vbcopied = true;
 		}
+		blankline_state_count = 0;
 		if (multimon && locked) {
 			unlockscr(m_out, -1, -1);
 			render_screen(m_out->monitor_id, 1, true);
@@ -7317,7 +7334,7 @@ static void blankline(void)
 // Returns true when the line was blanked immediately (no adapter active).
 static bool markblankline(int pos, enum nln_how how)
 {
-	if (!currprefs.monitoremu) {
+	if (!denise_defer_blanks()) {
 		blankline();
 		return true;
 	}
