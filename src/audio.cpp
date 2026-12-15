@@ -136,6 +136,7 @@ struct audio_channel_data
 	bool mdat_loaded;
 #endif
 	uaecptr lc, pt;
+	uaecptr ptx_lc_old;
 	int state;
 	int per;
 	int len, wlen;
@@ -151,6 +152,7 @@ struct audio_channel_data
 	uaecptr ptx;
 	bool ptx_written;
 	bool ptx_tofetch;
+	evt_t ptx_cycle;
 	int dmaofftime_active;
 	int dmaofftime_cpu_cnt;
 	uaecptr dmaofftime_pc;
@@ -1442,6 +1444,7 @@ static void zerostate(int nr, bool reset)
 #if TEST_AUDIO > 0
 	cdp->have_dat = false;
 #endif
+	cdp->ptx_cycle = 0;
 
 }
 
@@ -2666,18 +2669,25 @@ uaecptr *audio_getpt(int nr)
 	cdp->pt &= ~1;
 	return &cdp->pt;
 }
-uaecptr audio_getloadpt(int nr)
+
+uaecptr audio_getloadpt(int nr, bool dmacheck)
 {
 	struct audio_channel_data *cdp = audio_channel + nr;
+	if (dmacheck && currprefs.cpu_model < 68020 && currprefs.cpu_compatible) {
+		// if AUDxPT was updated in previous cycle before DMA transfer, it gets ignored.
+		if (cdp->ptx_cycle + 1 == get_cck_cycles()) {
+			cdp->lc = cdp->ptx_lc_old;
+		}
+	}
 	return cdp->lc;
 }
 
-void AUDxLCH(int nr, uae_u16 v)
+static void AUDxLCx(int nr, uae_u16 v, bool lcx)
 {
 	struct audio_channel_data *cdp = audio_channel + nr;
+	cdp->ptx_lc_old = cdp->lc;
 	audio_activate();
 	update_audio();
-
 	// someone wants to update PT but DSR has not yet been processed.
 	// too fast CPU and some tracker players: enable DMA, CPU delay, update AUDxPT with loop position
 	if (usehacks() && ((cdp->ptx_tofetch && cdp->state == 1) || cdp->ptx_written)) {
@@ -2685,46 +2695,37 @@ void AUDxLCH(int nr, uae_u16 v)
 		cdp->ptx = cdp->lc;
 		cdp->ptx_written = true;
 		if (warned > 0) {
-			write_log(_T("AUD%dLCH HACK: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
+			write_log(_T("AUD%dLC%c HACK: %04X %08X (%d) (%d %d %08x)\n"),
+				nr, lcx ? 'H' : 'L', v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
 			warned--;
 		}
 #if DEBUG_AUDIO_HACK > 0
-		if (debugchannel (nr))
-			write_log (_T("AUD%dLCH HACK: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
+		if (debugchannel(nr))
+			write_log(_T("AUD%dLC%c HACK: %04X %08X (%d) (%d %d %08x)\n"),
+				nr, lcx ? 'H' : 'L', v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
 #endif
 	} else {
-		cdp->lc = (cdp->lc & 0xffff) | ((uae_u32)v << 16);
+		if (lcx) {
+			cdp->lc = (cdp->lc & 0xffff) | ((uae_u32)v << 16);
+		} else {
+			cdp->lc = (cdp->lc & ~0xffff) | (v & 0xFFFE);
+		}
 #if DEBUG_AUDIO > 0
-		if (debugchannel (nr))
-			write_log (_T("AUD%dLCH: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
+		if (debugchannel(nr))
+			write_log(_T("AUD%dLC%c: %04X %08X (%d) (%d %d %08x)\n"),
+				nr, lcx ? 'H' : 'L', v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
 #endif
 	}
+	cdp->ptx_cycle = get_cck_cycles();
 }
 
 void AUDxLCL(int nr, uae_u16 v)
 {
-	struct audio_channel_data *cdp = audio_channel + nr;
-	audio_activate();
-	update_audio();
-	if (usehacks() && ((cdp->ptx_tofetch && cdp->state == 1) || cdp->ptx_written)) {
-		static int warned = 100;
-		cdp->ptx = cdp->lc;
-		cdp->ptx_written = true;
-		if (warned > 0) {
-			write_log(_T("AUD%dLCL HACK: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
-			warned--;
-		}
-#if DEBUG_AUDIO_HACK > 0
-		if (debugchannel (nr))
-			write_log (_T("AUD%dLCL HACK: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
-#endif
-	} else {
-		cdp->lc = (cdp->lc & ~0xffff) | (v & 0xFFFE);
-#if DEBUG_AUDIO > 0
-		if (debugchannel (nr))
-			write_log (_T("AUD%dLCL: %04X %08X (%d) (%d %d %08x)\n"), nr, v, M68K_GETPC, cdp->state, cdp->dsr, cdp->ptx_written, cdp->ptx);
-#endif
-	}
+	AUDxLCx(nr, v, false);
+}
+void AUDxLCH(int nr, uae_u16 v)
+{
+	AUDxLCx(nr, v, true);
 }
 
 void AUDxPER (int nr, uae_u16 v)
