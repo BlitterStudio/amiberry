@@ -68,6 +68,15 @@ struct ExternalUploadCache {
 	GLuint texture = 0;
 };
 
+// Bounds of all nonzero pixels in the owned OSD texture. Empty content uses
+// left == width, right == 0; a fresh full upload conservatively covers all x.
+struct OsdUploadCache {
+	int width = 0;
+	int height = 0;
+	int left = 0;
+	int right = 0;
+};
+
 // OpenGL overlay resources: OSD, bezel, software cursor (owned by OpenGLRenderer)
 struct GLOverlayState {
 	GLuint osd_texture = 0;
@@ -187,6 +196,7 @@ private:
 	ShaderState m_shader;
 	ExternalUploadCache m_external_upload;
 	GLOverlayState m_overlay;
+	OsdUploadCache m_osd_upload;
 	bool m_integer_scaling = false; // Integer scaling for native Amiga modes (scaling_method == 2)
 	bool m_stretch_to_fill = false; // Fill the render area, ignoring aspect (scaling_method == 3)
 
@@ -242,6 +252,16 @@ private:
 	void copy_frame_rect(const SDL_Rect& rect, int surface_width, int surface_height);
 	void destroy_frame_image();
 	void destroy_frame_import();
+	GLuint import_frame_crop_view(const struct DmabufSurfaceInfo* info, const SDL_Rect& rect);
+	void destroy_frame_crop_view();
+	struct {
+		void* display = nullptr;
+		void* image = nullptr;
+		GLuint texture = 0;
+		uint64_t generation = 0;
+		SDL_Rect rect{};
+		// A matching key with texture == 0 caches a rejected import/bind.
+	} m_frame_crop_view;
 	void* m_frame_egl_display = nullptr;
 	void* m_frame_egl_image = nullptr;  // EGLImageKHR over the surface's dma-buf
 	GLuint m_frame_import_texture = 0;

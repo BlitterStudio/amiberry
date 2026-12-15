@@ -871,6 +871,18 @@ Uint64 SDL_GetTicksNS(void);
 void SDL_Delay(Uint32 ms);
 void SDL_DelayNS(Uint64 ns);
 
+/* Spin-loop hint only: don't yield the thread to the scheduler. */
+static inline void SDL_CPUPauseInstruction(void)
+{
+#if defined(__x86_64__) || defined(__i386__)
+	__asm__ __volatile__("pause");
+#elif defined(__aarch64__) || (defined(__arm__) && __ARM_ARCH >= 7)
+	__asm__ __volatile__("yield");
+#elif defined(__GNUC__)
+	__asm__ __volatile__("" ::: "memory");
+#endif
+}
+
 int SDL_GetVersion(void);
 const char* SDL_GetPlatform(void);
 const char* SDL_GetBasePath(void);

@@ -203,10 +203,7 @@ static void gen_bplpixmode_aga(int num)
 		}
 		break;
 		case CMODE_DUALPF:
-		outf("uae_u8 val%d = dpf_lookup[pix%d];", num, num);
-		outf("if (dpf_lookup_no[pix%d]) {", num);
-		outf("	val%d += dblpfofs[bpldualpf2of];", num);
-		outf("}");
+		outf("uae_u8 val%d = dpf_lookup_aga[pix%d];", num, num);
 		outf("val%d ^= bplcon4_denise_xor_val;", num);
 		outf("dpix_val%d = denise_colors.acolors[val%d];", num, num);
 		if (genlock) {
@@ -1095,10 +1092,7 @@ static void gen_fastdraw_drawmode_aga(char *colname)
 {
 	if (modes == CMODE_DUALPF) {
 		outf("{");
-		outf("uae_u8 dpval = dpf_lookup[c];");
-		outf("if (dpf_lookup_no[c]) {");
-		outf("	dpval += dblpfofs[bpldualpf2of];");
-		outf("}");
+		outf("uae_u8 dpval = dpf_lookup_aga[c];");
 		outf("dpval ^= bxor;");
 		outf("%s = acolors[dpval];", colname);
 		outf("}");
@@ -1354,10 +1348,24 @@ static void gen_null(void)
 
 static void gen_start(void)
 {
+	const bool collision_span = aga && outres == 1;
 	outf("	while (denise_cck < denise_endcycle) {");
+	if (collision_span) {
+		outf("int first_half = 0;");
+		outf("#ifdef AMIBERRY");
+		outf("if (hresolution == RES_HIRES && aga_subpixel_collisions()) {");
+		outf("first_half = lts_aga_collision_hires_span();");
+		outf("if (first_half == AGA_COLLISION_SPAN_STOP) return;");
+		outf("} else");
+		outf("#endif");
+		outf("{");
+	}
 	outf("		do_denise_cck(denise_linecnt, denise_startpos, denise_cck);");
 	outf("      if (lts_changed) return;");
-	outf("		for (int h = 0; h < 2; h++) {");
+	if (collision_span) {
+		outf("}");
+	}
+	outf("		for (int h = %s; h < 2; h++) {", collision_span ? "first_half" : "0");
 	outf("			if (h) {");
 	outf("				denise_hcounter_next = denise_hcounter_new;");
 	outf("			}");
