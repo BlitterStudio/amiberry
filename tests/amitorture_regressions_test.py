@@ -42,6 +42,17 @@ def function(text, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
+def denise_cck(text):
+    helpers = "\n".join(function(text, sig) for sig in (
+        "static inline bool denise_nontrigger_bpldat(",
+        "static inline bool try_aga_bpldat_write(",
+    ))
+    template = re.search(r"^template<bool fast_bpldata = false>$", text, re.M)[0]
+    cck = function(text, "static inline __attribute__((always_inline)) void do_denise_cck(")
+    return helpers + "\n" + template + "\n" + \
+        cck.split("\n#else", 1)[0] + "\n" + cck[cck.index("{"):]
+
+
 def aga_stable_hires(text):
     return function(text, "struct AgaStableSample") + ";\n" + "\n".join(
         function(text, sig) for sig in (
@@ -69,6 +80,73 @@ def aga_sprite_burst(text):
             "static inline void denise_sprite_burst_events_aga(",
         )
     ) + "\n"
+
+
+def aga_dpf_reference():
+    """Frozen pre-folding arithmetic; independent of production lookup tables."""
+    return r"""
+static uae_u8 reference_aga_dpf_index(uae_u8 pix, bool priority, unsigned offset) {
+    unsigned pf[2] = {};
+    for (unsigned plane = 0; plane < 8; ++plane)
+        pf[plane & 1] |= ((pix >> plane) & 1) << (plane / 2);
+    uae_u8 val = priority ? (pf[1] ? pf[1] : pf[0]) : (pf[0] ? pf[0] : pf[1]);
+    const bool second = priority ? pf[1] != 0 : pf[0] == 0 && pf[1] != 0;
+    static const unsigned offsets[] = {0, 2, 4, 8, 16, 32, 64, 128};
+    if (second)
+        val += offsets[offset];
+    return val;
+}
+
+static uae_u32 reference_decode_pixel_aga(uae_u8 pix) {
+    switch (bplmode) {
+        default:
+            return denise_colors.acolors[pix ^ bplcon4_denise_xor_val];
+        case CMODE_DUALPF: {
+            uae_u8 val = reference_aga_dpf_index(
+                pix, (bplcon2_denise & 0x40) != 0, (bplcon3_denise >> 10) & 7);
+            val ^= bplcon4_denise_xor_val;
+            return denise_colors.acolors[val];
+        }
+        case CMODE_EXTRAHB: {
+            pix ^= bplcon4_denise_xor_val;
+            if (pix & 0x20) {
+                uae_u32 v = (denise_colors.color_regs_aga[pix & 31] >> 1) & 0x7f7f7f;
+                return CONVERT_RGB(v);
+            }
+            return denise_colors.acolors[pix];
+        }
+        case CMODE_HAM:
+            return decode_ham_pixel_aga(pix);
+        case CMODE_EXTRAHB_ECS_KILLEHB:
+            pix ^= bplcon4_denise_xor_val;
+            return denise_colors.acolors[pix & 31];
+    }
+}
+"""
+
+
+def generate_linetoscr(directory):
+    """Run the native generator in its expected two-level output directory."""
+    directory = Path(directory)
+    work = directory / "src" / "tools" / "gen"
+    work.mkdir(parents=True)
+    (directory / "sysconfig.h").write_text("", encoding="utf-8")
+    (directory / "sysdeps.h").write_text(
+        "#include <cstring>\n"
+        "#ifdef _WIN32\n"
+        "#include <fcntl.h>\n#include <stdlib.h>\n"
+        "static const int binary_output = _set_fmode(_O_BINARY);\n"
+        "#endif\n",
+        encoding="utf-8",
+    )
+    binary = directory / "genlinetoscr"
+    command = shlex.split(os.environ.get("CXX", "c++"))
+    subprocess.run(command + [
+        "-std=c++17", "-O2", "-I", str(directory),
+        str(ROOT / "src/genlinetoscr.cpp"), "-o", str(binary),
+    ], check=True)
+    subprocess.run([str(binary)], cwd=work, check=True, timeout=30)
+    return sorted((directory / "src").glob("linetoscr*.cpp"))
 
 
 def cpu_request_modes(text):
@@ -105,10 +183,285 @@ def run_cpp(code):
             command + ["-std=c++17", "-O2", "-pthread", str(cpp), "-o", str(binary)],
             check=True,
         )
-        subprocess.run([str(binary)], check=True, timeout=30)
+        return subprocess.run(
+            [str(binary)], check=True, timeout=30, stdout=subprocess.PIPE, text=True
+        ).stdout
 
 
 class EmulatorRegressions(unittest.TestCase):
+    def test_osd_columns_match_full_upload_across_surface_and_owner_transitions(self):
+        renderer = source("src/osdep/opengl_renderer.cpp")
+        header = source("src/osdep/opengl_renderer.h")
+        cache = function(header, "struct OsdUploadCache") + ";\n"
+        overlay = function(header, "struct GLOverlayState") + ";\n"
+        methods = "\n".join(function(renderer, signature) for signature in (
+            "void OpenGLRenderer::render_osd(",
+            "void OpenGLRenderer::sync_osd_texture(",
+            "void OpenGLRenderer::destroy_shaders(",
+            "void OpenGLRenderer::destroy_context(",
+            "bool OpenGLRenderer::init_context(",
+        ))
+        run_cpp(r"""
+#include <algorithm>
+#include <array>
+#include <map>
+#include <string>
+using GLuint = unsigned;
+using GLint = int;
+using GLenum = unsigned;
+using GLfloat = float;
+using GLubyte = unsigned char;
+using SDL_GLContext = void*;
+struct SDL_Window {};
+struct SDL_Surface { int w, h, pitch; void* pixels; };
+struct AmigaMonitor { SDL_Surface* statusline_surface = nullptr; };
+struct amigadisplay { bool picasso_on = false; };
+AmigaMonitor AMonitors[2];
+amigadisplay adisplays[2];
+constexpr int STATUSLINE_CHIPSET = 1, STATUSLINE_RTG = 2;
+struct { int leds_on_screen = STATUSLINE_CHIPSET | STATUSLINE_RTG; } currprefs;
+enum {
+    GL_TEXTURE0, GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER,
+    GL_NEAREST, GL_UNPACK_ROW_LENGTH, GL_RGBA, GL_UNSIGNED_BYTE, GL_BLEND,
+    GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_SCISSOR_TEST, GL_ARRAY_BUFFER,
+    GL_STATIC_DRAW, GL_FLOAT, GL_FALSE, GL_TRIANGLE_FAN, GL_FRAMEBUFFER,
+    GL_UNPACK_ALIGNMENT, GL_VERSION, GL_RENDERER, GL_VENDOR,
+    GL_SHADING_LANGUAGE_VERSION, GL_EXTENSIONS, INVALID_SWAP_INTERVAL
+};
+struct Texture { int w = 0, h = 0; SDL_GLContext context = nullptr; std::vector<uint8_t> pixels; };
+std::map<GLuint, Texture> textures;
+GLuint next_texture = 1, bound_texture = 0;
+SDL_GLContext current_context = reinterpret_cast<void*>(1);
+uintptr_t next_context = 2;
+int row_length = 0;
+size_t upload_bytes = 0;
+unsigned upload_calls = 0;
+std::vector<float> vertex_data;
+std::array<int, 4> viewport{};
+struct Draw {
+    std::vector<uint8_t> pixels;
+    std::vector<float> vertices;
+    std::array<int, 4> viewport;
+    int w, h;
+} last_draw;
+bool glIsTexture(GLuint name) { return textures.count(name) != 0; }
+void glGenTextures(int n, GLuint* names) {
+    while (n--) { *names = next_texture++; textures[*names++].context = current_context; }
+}
+void glDeleteTextures(int n, const GLuint* names) { while (n--) textures.erase(*names++); }
+void glBindTexture(GLenum, GLuint name) { bound_texture = name; }
+void glActiveTexture(GLenum) {}
+void glTexParameteri(GLenum, GLenum, GLint) {}
+void glPixelStorei(GLenum key, GLint value) { if (key == GL_UNPACK_ROW_LENGTH) row_length = value; }
+void transfer(int x, int y, int w, int h, const void* pixels) {
+    auto& t = textures.at(bound_texture);
+    assert(x >= 0 && y >= 0 && x + w <= t.w && y + h <= t.h);
+    assert(row_length >= x + w); // actual source pitch, not the narrow upload width
+    const auto* src = static_cast<const uint8_t*>(pixels);
+    for (int row = 0; row < h; ++row)
+        std::memcpy(t.pixels.data() + (size_t(y + row) * t.w + x) * 4,
+                    src + size_t(row) * row_length * 4, size_t(w) * 4);
+    upload_bytes += size_t(w) * h * 4;
+    ++upload_calls;
+}
+void glTexImage2D(GLenum, int, int, int w, int h, int, GLenum, GLenum, const void* pixels) {
+    auto& t = textures.at(bound_texture);
+    t.w = w; t.h = h; t.pixels.assign(size_t(w) * h * 4, 0xcd);
+    transfer(0, 0, w, h, pixels);
+}
+void glTexSubImage2D(GLenum, int, int x, int y, int w, int h, GLenum, GLenum, const void* pixels) {
+    transfer(x, y, w, h, pixels);
+}
+void glEnable(GLenum) {}
+void glDisable(GLenum) {}
+void glBlendFunc(GLenum, GLenum) {}
+void glViewport(int x, int y, int w, int h) { viewport = {x, y, w, h}; }
+void glUseProgram(GLuint) {}
+void glUniform1i(GLint, int) {}
+void glBindVertexArray(GLuint) {}
+void glEnableVertexAttribArray(GLuint) {}
+void glDisableVertexAttribArray(GLuint) {}
+void glBindBuffer(GLenum, GLuint) {}
+void glBufferData(GLenum, size_t size, const void* data, GLenum) {
+    const auto* floats = static_cast<const float*>(data);
+    vertex_data.assign(floats, floats + size / sizeof(float));
+}
+void glVertexAttribPointer(GLuint, int, GLenum, int, int, const void*) {}
+void glDrawArrays(GLenum, int, int) {
+    const auto& t = textures.at(bound_texture);
+    last_draw = {t.pixels, vertex_data, viewport, t.w, t.h};
+}
+bool glIsProgram(GLuint n) { return n != 0; }
+bool glIsBuffer(GLuint n) { return n != 0; }
+bool glIsVertexArray(GLuint n) { return n != 0; }
+void glDeleteProgram(GLuint) {}
+void glDeleteBuffers(int, const GLuint*) {}
+void glDeleteVertexArrays(int, const GLuint*) {}
+void glBindFramebuffer(GLenum, GLuint) {}
+const GLubyte* glGetString(GLenum) { return reinterpret_cast<const GLubyte*>("test"); }
+void crtemu_destroy(void*) {}
+void destroy_external_shader(void*) {}
+void destroy_shader_preset(void*) {}
+void on_screen_joystick_gl_context_destroyed(SDL_GLContext) {}
+void minigl_display_release_importer() {}
+void amiberry_hw_vsync_pacing_set_blocking(bool) {}
+void SDL_GL_DestroyContext(SDL_GLContext context) {
+    for (auto i = textures.begin(); i != textures.end(); )
+        if (i->second.context == context) i = textures.erase(i); else ++i;
+}
+SDL_GLContext SDL_GL_CreateContext(SDL_Window*) { return reinterpret_cast<void*>(next_context++); }
+bool SDL_GL_MakeCurrent(SDL_Window*, SDL_GLContext context) { current_context = context; return true; }
+bool gl_platform_init() { return true; }
+const char* SDL_GetError() { return ""; }
+#define _T(x) x
+template<class... T> void write_log(T...) {}
+int pixel_format = 0;
+void resolve_gl_pixel_format(int, GLenum&, GLenum&, int&) {}
+""" + cache + overlay + r"""
+struct OpenGLRenderer {
+    GLOverlayState m_overlay;
+    OsdUploadCache m_osd_upload;
+    SDL_GLContext m_gl_context = current_context;
+    struct {
+        void* crtemu = nullptr; void* external = nullptr; void* preset = nullptr;
+        std::string loaded_name;
+        bool bezel_enabled = false;
+        GLuint resolve_framebuffer = 0, resolve_texture = 0;
+        int resolve_width = 0, resolve_height = 0;
+    } m_shader;
+    struct {} m_external_upload;
+    struct {
+        int current_interval = 0; float cached_refresh_rate = 0; bool gl_initialized = false;
+    } m_vsync;
+    struct { std::string vendor, renderer, version, glsl_version; bool valid = false; } m_gl_info;
+    struct { GLenum fmt = 0, type = 0; int bpp = 4; } m_gl_format;
+    uint64_t m_frame_failed_generation = 0;
+    bool m_minigl_importer_ref = false, m_minigl_probed = false;
+    bool has_context() const { return m_gl_context != 0; }
+    bool init_osd_shader() { return true; }
+    void cache_shader_parameters() {}
+    void destroy_shader_resolve_target() {}
+    void destroy_bezel() {}
+    void destroy_minigl_import() {}
+    void destroy_frame_import() {}
+    void render_osd(int, int, int, int, int);
+    void sync_osd_texture(int, int, int);
+    void destroy_shaders();
+    void destroy_context();
+    bool init_context(SDL_Window*);
+};
+""" + methods + "\n" + source("tests/osd_full_upload_reference.inc") + r"""
+struct Surface {
+    std::vector<uint8_t> storage;
+    SDL_Surface surface;
+    Surface(int w, int h, int padding, int alignment)
+        : storage(size_t(w + padding) * 4 * h + alignment, 0xa5),
+          surface{w, h, (w + padding) * 4, storage.data() + alignment} { clear(); }
+    void clear() {
+        for (int y = 0; y < surface.h; ++y)
+            std::memset(static_cast<uint8_t*>(surface.pixels) + size_t(y) * surface.pitch, 0, surface.w * 4);
+    }
+    void pixel(int x, int y, uint32_t value) {
+        std::memcpy(static_cast<uint8_t*>(surface.pixels) + size_t(y) * surface.pitch + x * 4, &value, 4);
+    }
+};
+size_t compare(OpenGLRenderer& r, Surface& s, int monid = 0, bool dirty = true) {
+    current_context = r.m_gl_context ? r.m_gl_context : current_context;
+    AMonitors[monid].statusline_surface = &s.surface;
+    if (dirty) r.sync_osd_texture(monid, s.surface.w, s.surface.h);
+    const auto source_before = s.storage;
+    const size_t before = upload_bytes;
+    r.render_osd(monid, 3, 5, s.surface.w + 7, s.surface.h + 9);
+    const size_t used = upload_bytes - before;
+    assert(row_length == 0);
+    const Draw candidate = last_draw;
+    GLuint reference;
+    glGenTextures(1, &reference);
+    osd_full_upload_reference(&s.surface, reference, r.m_overlay,
+                              3, 5, s.surface.w + 7, s.surface.h + 9);
+    assert(candidate.pixels == last_draw.pixels);
+    assert(candidate.vertices == last_draw.vertices);
+    assert(candidate.viewport == last_draw.viewport);
+    assert(candidate.w == s.surface.w && candidate.h == s.surface.h);
+    assert(s.storage == source_before);
+    assert(row_length == 0);
+    glDeleteTextures(1, &reference);
+    return used;
+}
+int main() {
+    // All bytes count, including RGB under zero alpha. Padding is deliberately
+    // nonzero; the source pointer is also tested unaligned.
+    for (int w : {1, 3, 7, 17, 67}) for (int h : {1, 3, 11})
+    for (int pad : {0, 1, 5}) for (int alignment : {0, 1}) {
+        OpenGLRenderer r;
+        Surface s(w, h, pad, alignment);
+        if (alignment) s.pixel(w - 1, h - 1, 0xff123456u);
+        compare(r, s);
+        s.clear();
+        compare(r, s); // conservative first dirty frame clears/seeds empty bounds
+        assert(compare(r, s) == 0);
+        for (int bit = 0; bit < 32; ++bit) {
+            s.clear();
+            s.pixel((bit * 7) % w, bit % h, uint32_t(1) << bit);
+            compare(r, s); // moves, shrinks, and changes channels without alpha
+            assert(compare(r, s) == size_t(h) * 4); // stable one-column transfer
+        }
+        s.clear();
+        s.pixel(0, 0, 0xffffffffu);
+        s.pixel(w - 1, h - 1, 0x01000000u);
+        compare(r, s); // bounds from different rows, growing to both extremes
+        s.clear();
+        s.pixel(w / 2, h / 2, 0x00800000u);
+        compare(r, s); // must erase both old extremes
+        assert(compare(r, s) == size_t(h) * 4);
+        s.clear();
+        compare(r, s); // nonempty -> empty must clear prior pixels
+        assert(compare(r, s) == 0);
+        const unsigned calls = upload_calls;
+        r.render_osd(0, 3, 5, w + 7, h + 9); // unchanged, not dirty
+        assert(upload_calls == calls);
+        glDeleteTextures(1, &r.m_overlay.osd_texture); // stale nonzero GL name
+        s.pixel(w - 1, h - 1, 0xff123456u);
+        compare(r, s, 0, false); // recreation must fully upload even without dirty
+        r.destroy_shaders();
+    }
+    OpenGLRenderer a, b;
+    Surface narrow(7, 3, 2, 1), wide(17, 5, 3, 0), same_width_new_height(17, 9, 1, 1);
+    narrow.pixel(6, 2, 0xff123456u); wide.pixel(16, 4, 0x12345678u);
+    same_width_new_height.pixel(0, 8, 0x01000000u);
+    compare(a, narrow, 0);
+    compare(b, wide, 1);
+    compare(a, wide, 0); // other owner's dimensions must not suppress reallocation
+    compare(b, narrow, 1);
+    compare(a, same_width_new_height, 0);
+    compare(b, wide, 1);
+    Surface replacement(17, 5, 7, 1);
+    replacement.pixel(1, 4, 0x00800000u);
+    compare(a, wide);
+    compare(a, replacement); // same texture size, different surface/pitch/content
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        a.destroy_shaders();
+        compare(a, wide, 0, false);
+        compare(a, narrow);
+        a.destroy_context();
+        SDL_Window window;
+        assert(a.init_context(&window));
+        // Recycled GLuints may name unrelated textures in the new context.
+        Texture alien;
+        alien.w = 7; alien.h = 3; alien.context = a.m_gl_context;
+        alien.pixels.assign(7 * 3 * 4, 0xee);
+        textures[a.m_overlay.osd_texture] = alien;
+        compare(a, narrow, 0, false);
+        compare(a, narrow);
+        a.m_gl_context = 0;
+        a.destroy_shaders(); // no-context early return must invalidate metadata too
+        textures[a.m_overlay.osd_texture].pixels.assign(7 * 3 * 4, 0xdd);
+        compare(a, narrow, 0, false);
+        a.m_gl_context = current_context;
+    }
+}
+""")
+
     def test_daynaport_rejects_station_address_changes_before_data_out(self):
         net = source("src/scsinet.cpp")
         definitions = net[net.index("// DaynaPORT commands"):net.index("struct scsi_data_net")]
@@ -596,7 +949,7 @@ uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
                 function(text, "static uae_u8 denise_render_sprites_aga(") +
                 function(text, "static inline void shift_aga_bitplanes(") +
                 function(text, "static inline void advance_aga_bitplanes(") +
-                function(text, "static NOINLINE void advance_aga_bitplane_burst(") +
+                function(text, "static inline void advance_aga_bitplane_burst(") +
                 function(text, "static inline void emit_aga_subpixel(") +
                 function(text, "static inline void finish_aga_subpixel_half(") +
                 function(text, "static void lts_unaligned_aga(int cnt,") +
@@ -750,6 +1103,10 @@ int main() {
 #define RES_SUPERHIRES 2
 #define NOINLINE
 #define STATIC_INLINE static inline
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#define HAVE_NEON
+#endif
 uae_u64 bplxdat3_64[8], bplxdat2_64[8];
 int denise_planes, denise_res_size, bplshiftcnt[2];
 int bplcon1_shift_mask_full = 63, bplcon1_shift_full[2];
@@ -760,8 +1117,49 @@ uae_u8 loaded_pix, loaded_pixs[4];
             "static uae_u8 getbpl_aga() { return getbpl8_64(); }\n" +
             function(drawing, "static inline void shift_aga_bitplanes(") +
             function(drawing, "static inline void advance_aga_bitplanes(") +
-            function(drawing, "static NOINLINE void advance_aga_bitplane_burst(") + r"""
+            function(drawing, "static inline void advance_aga_bitplane_burst(") + r"""
 int main() {
+    // All eight post-shift pixel bits, including dormant planes, retain
+    // their ordering. Bit31 crosses into bit32 only in 64-bit fetch mode.
+    for (const bool wide : {false, true})
+    for (const int planes : {0, 1, 6, 8})
+    for (int phase = 0; phase < 4; ++phase)
+    for (const bool pending : {false, true})
+    for (unsigned pixel = 0; pixel < 256; ++pixel) {
+        denise_res_size = 1;
+        denise_odd_even = false;
+        denise_bplfmode64 = wide;
+        denise_planes = planes;
+        bplshiftcnt[0] = phase;
+        bplshiftcnt[1] = 3 - phase;
+        bpldat_copy[0] = pending;
+        bpldat_copy[1] = true;
+        bplcon1_shift_full[0] = 0; // Pending copy is just beyond samples60..63.
+        bplcon1_shift_full[1] = 1;
+        loaded_pix = 0x5a; // Samples before the edge keep the existing latch.
+        uae_u64 original[8];
+        for (int plane = 0; plane < 8; ++plane) {
+            original[plane] = (uae_u64{1} << 63)
+                | (uae_u64((pixel >> plane) & 1) << 62)
+                | (uae_u64(0x10203040u + plane) << 32)
+                | 0x80000001u | (0x11111111u * plane);
+            bplxdat3_64[plane] = original[plane];
+            bplxdat2_64[plane] = ~original[plane];
+        }
+        advance_aga_bitplane_burst(60);
+        for (int plane = 0; plane < 8; ++plane) {
+            const auto mask = wide ? ~uae_u64{0} : ~(uae_u64{1} << 31);
+            assert(bplxdat3_64[plane] == ((original[plane] & mask) << 1));
+            assert(((bplxdat3_64[plane] >> 32) & 1) == unsigned(wide));
+            assert(bplxdat2_64[plane] == ~original[plane]);
+        }
+        assert(loaded_pix == pixel);
+        for (int slot = 0; slot < 4; ++slot)
+            assert(loaded_pixs[slot] == (slot >= 3 - phase ? pixel : 0x5a));
+        assert(bplshiftcnt[0] == phase && bplshiftcnt[1] == 3 - phase);
+        assert(bpldat_copy[0] == pending && bpldat_copy[1]);
+    }
+
     for (const int start : {4, 60, 124})
     for (const int step : {1, 2, 4})
     for (const bool split : {false, true})
@@ -809,6 +1207,215 @@ int main() {
 }
 """)
 
+    def test_sprite_autoscale_containment_matches_original_bounds(self):
+        text = source("src/drawing.cpp")
+        run_cpp(r"""
+#include <algorithm>
+#include <limits>
+#define AMIBERRY
+#define AUTOSCALE_SPRITES 1
+constexpr int RES_MAX = 2;
+int diwfirstword_total, diwlastword_total, plflastline_total;
+void (*after_firstline_read)() = nullptr;
+// Deterministically suspend a producer between its bound read and store.
+struct SharedFirstLine {
+    int value;
+    operator int() const {
+        const int snapshot = value;
+        if (auto callback = after_firstline_read) {
+            after_firstline_read = nullptr;
+            callback();
+        }
+        return snapshot;
+    }
+    SharedFirstLine& operator=(int next) { value = next; return *this; }
+} plffirstline_total;
+int bplcon0_planes = 1, linear_vpos_start;
+int autoscale_picture_firstpixel, autoscale_picture_lastpixel;
+int autoscale_sprite_cached_firstpixel, autoscale_sprite_cached_lastpixel;
+bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
+struct { int linear_vpos; } line, *this_line = &line;
+""" + "\n".join(function(text, signature) for signature in (
+            "static void track_autoscale_picture_span(",
+            "static void update_diwfirstword_total(",
+            "static void update_diwlastword_total(",
+            "void reset_autoscale_picture_horizontal_limits(",
+            "static void autoscale_sprites(")) +
+                function(source("src/custom.cpp"), "static void bpl_autoscale(") + r"""
+struct Bounds {
+    int first, last, top, bottom, picture_first, picture_last;
+    bool left_edge, right_edge;
+};
+Bounds expected;
+std::vector<int> values(const Bounds& b) {
+    return {b.first, b.last, b.top, b.bottom, b.picture_first, b.picture_last,
+        b.left_edge, b.right_edge};
+}
+Bounds actual() {
+    return {diwfirstword_total, diwlastword_total, plffirstline_total, plflastline_total,
+        autoscale_picture_firstpixel, autoscale_picture_lastpixel,
+        autoscale_sprite_left_edge, autoscale_sprite_right_edge};
+}
+void check() {
+    assert(values(actual()) == values(expected));
+}
+// Independent pre-cache body: it executes every update at every original slot.
+void original(int position, int vpos) {
+    if (expected.first > position && position > (48 << RES_MAX)) {
+        expected.first = position;
+        expected.left_edge = true;
+    }
+    if (expected.last < position && position < (448 << RES_MAX)) {
+        expected.last = position;
+        expected.right_edge = true;
+    }
+    if (vpos < expected.top) expected.top = vpos;
+    if (vpos > expected.bottom) expected.bottom = vpos;
+    const int first = position - (1 << RES_MAX);
+    const int last = position + (1 << RES_MAX);
+    if (first < expected.picture_first) expected.picture_first = first;
+    if (last > expected.picture_last) expected.picture_last = last;
+}
+void step(int position, int vpos) {
+    line.linear_vpos = vpos;
+    original(position, vpos);
+    autoscale_sprites(position);
+    check();
+}
+void seed(const Bounds& b) {
+    reset_autoscale_picture_horizontal_limits();
+    diwfirstword_total = b.first;
+    diwlastword_total = b.last;
+    plffirstline_total = b.top;
+    plflastline_total = b.bottom;
+    autoscale_picture_firstpixel = b.picture_first;
+    autoscale_picture_lastpixel = b.picture_last;
+    autoscale_sprite_left_edge = b.left_edge;
+    autoscale_sprite_right_edge = b.right_edge;
+    expected = b;
+}
+void reset_frame() {
+    reset_autoscale_picture_horizontal_limits();
+    diwfirstword_total = plffirstline_total = 30000;
+    diwlastword_total = plflastline_total = 0;
+    autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
+    expected = {30000, 0, 30000, 0, 30000, 0, false, false};
+    check();
+}
+void fetch(int first, int last) {
+    track_autoscale_picture_span(first, last);
+    expected.picture_first = std::min(expected.picture_first, first);
+    expected.picture_last = std::max(expected.picture_last, last);
+    check();
+}
+void diw(int first, int last) {
+    update_diwfirstword_total(first);
+    update_diwlastword_total(last);
+    if (first <= expected.first) expected.left_edge = false;
+    if (last >= expected.last) expected.right_edge = false;
+    expected.first = std::min(expected.first, first);
+    expected.last = std::max(expected.last, last);
+    check();
+}
+int main() {
+    const Bounds seeds[] = {
+        {30000, 0, 30000, 0, 30000, 0, false, false},
+        {200, 1700, 20, 200, 600, 800, false, true},
+        {600, 800, 20, 200, 100, 1900, true, false},
+        {200, 1700, 20, 200, 196, 1704, true, true},
+        {-100, 0, 30000, 0, -1000, 1000, false, false},
+    };
+    for (const auto& b : seeds) {
+        seed(b);
+        for (int position : {191, 192, 193, 320, 320, 700, 701, 700,
+                1791, 1792, 1793, 0, -32, 500, 30000, 0}) {
+            for (int vpos : {42, 42, 43, 19, 201, 0, -1})
+                step(position, vpos);
+        }
+    }
+
+    // Equality can clear sprite ownership flags without changing the bounds.
+    seed({200, 1700, 20, 200, 196, 1704, true, true});
+    step(700, 42);
+    diw(200, 1700);
+    step(700, 42);
+    step(199, 42);
+    step(1701, 42);
+    diw(100, 1900);
+    step(700, 42);
+
+    // Fetch/plane changes widen picture coverage, independently of DIW.
+    seed({200, 1700, 20, 200, 600, 800, false, false});
+    step(700, 42);
+    fetch(100, 1900);
+    step(300, 42);
+    step(1500, 42);
+    step(300, 42);
+    // Producer-owned vertical bounds must remain live, even on a horizontal hit.
+    plffirstline_total = expected.top = 100;
+    plflastline_total = expected.bottom = 10;
+    step(300, 42);
+
+    // Actual producer compare/store can overwrite an intervening sprite's top.
+    // A cached vertical row would skip the scalar repair on the next sprite.
+    seed({200, 1700, 30000, 200, 196, 1704, false, false});
+    linear_vpos_start = 100;
+    after_firstline_read = [] { step(300, 42); };
+    bpl_autoscale();
+    assert(int(plffirstline_total) == 100);
+    expected.top = 100;
+    check();
+    step(300, 42);
+    linear_vpos_start = 10;
+    bpl_autoscale();
+    expected.top = 10;
+    check();
+    linear_vpos_start = 240;
+    bpl_autoscale();
+    expected.bottom = 240;
+    check();
+    step(300, 42);
+
+    // Standalone picture reset and a full frame reset may reuse the same position.
+    reset_autoscale_picture_horizontal_limits();
+    expected.picture_first = 30000;
+    expected.picture_last = 0;
+    step(300, 42);
+    reset_frame();
+    step(300, 42);
+    step(300, 42);
+    reset_frame();
+    step(300, 42);
+
+    // HB's zero-end initialization may narrow DIW to a negative endpoint.
+    seed({-100, 0, 20, 200, -1000, 1000, false, false});
+    step(-20, 42);
+    diwlastword_total = expected.last = -30;
+    step(-20, 42);
+    step(300, 42);
+    step(299, 42);
+
+    // Position +/-4 stays representable; accumulated picture extremes need
+    // inward offsets, not outward arithmetic on the INT_MIN/INT_MAX endpoints.
+    reset_frame();
+    step(std::numeric_limits<int>::min() + 4, 42);
+    step(std::numeric_limits<int>::max() - 4, 42);
+    step(300, 42);
+    step(300, 42);
+
+    // Repeated rows include backwards positions and wrapped beam trajectories.
+    for (int frame = 0; frame < 3; ++frame) {
+        reset_frame();
+        diw(200, 1700);
+        fetch(196, 1704);
+        for (int vpos = 0; vpos < 16; ++vpos) {
+            for (int beam = 0; beam < 512; ++beam)
+                step(((beam + 400) & 511) * 4 - 64, vpos);
+        }
+    }
+}
+""")
+
     def test_aga_lores_sprite_burst_matches_scalar_slots(self):
         text = source("src/drawing.cpp")
         nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", text, re.M)[0]
@@ -829,19 +1436,18 @@ bool denise_blank_active, sprites_hidden;
 uae_u32 magic_sprite_mask, debug_sprite_mask;
 int diwfirstword_total, diwlastword_total, plffirstline_total, plflastline_total;
 int autoscale_sprite_zero_firstword, autoscale_sprite_zero_lastword, reselect_at;
+int autoscale_picture_firstpixel, autoscale_picture_lastpixel;
+int autoscale_sprite_cached_firstpixel, autoscale_sprite_cached_lastpixel;
 bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
 struct { int linear_vpos = 42; } line, *this_line = &line;
-std::vector<int> spans;
-void track_autoscale_picture_span(int left, int right) {
-    spans.push_back(left);
-    spans.push_back(right);
-}
 void select_lts() { reselect_at = internal_pixel_cnt; }
 void matchsprites2_aga(int) { assert(false); }
 void spr_nearest() { assert(false); }
 """ + nearest + "\n" +
                 function(text, "static void spr_arms(") +
                 function(text, "static void spr_disarms(") +
+                function(text, "static void track_autoscale_picture_span(") +
+                function(text, "void reset_autoscale_picture_horizontal_limits(") +
                 function(text, "static void autoscale_sprites(") +
                 function(text, "static void track_autoscale_sprite_zero(") +
                 function(text, "static inline bool sprite_zero_has_crop_data(") +
@@ -860,7 +1466,7 @@ void reset(int nearest) {
     diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = 0;
     autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
     reselect_at = -1;
-    spans.clear();
+    reset_autoscale_picture_horizontal_limits();
 }
 
 std::vector<uae_u64> run(bool burst, bool expire_all, int start, int nearest) {
@@ -903,14 +1509,13 @@ std::vector<uae_u64> run(bool burst, bool expire_all, int start, int nearest) {
         observed.push_back(diwlastword_total);
         observed.push_back(autoscale_sprite_zero_firstword);
         observed.push_back(autoscale_sprite_zero_lastword);
-        observed.push_back(spans.size());
+        observed.push_back(autoscale_picture_firstpixel);
+        observed.push_back(autoscale_picture_lastpixel);
     }
     for (auto& s : dspr) {
         observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix),
             uae_u64(s.armeds), s.dataas64, s.databs64});
     }
-    for (int x : spans)
-        observed.push_back(x);
     observed.insert(observed.end(), {uae_u64(plffirstline_total), uae_u64(plflastline_total),
         autoscale_sprite_left_edge, autoscale_sprite_right_edge});
     assert(denise_spr_nearestcnt == nearest - 4);
@@ -959,13 +1564,585 @@ int main() {
 }
 """)
 
+    def test_aga_collision_span_preserves_generated_half_continuations(self):
+        drawing = source("src/drawing.cpp")
+        generator = source("src/genlinetoscr.cpp")
+        generator_body = generator[
+            generator.index("static bool FMODE64_HACK"):
+            generator.index("int main (")
+        ]
+        # Keep the reference's colour arithmetic independent of the folded
+        # lookup, as well as retaining its pre-span CCK/half schedule.
+        generator_body = generator_body.replace(
+            "static void gen_bplpixmode_aga(int num)\n{",
+            r"""static bool reference_dpf;
+static void gen_bplpixmode_aga(int num)
+{
+    if (reference_dpf && modes == CMODE_DUALPF) {
+        outf("uae_u8 val%d = reference_aga_dpf_index(pix%d, (bplcon2_denise & 0x40) != 0, (bplcon3_denise >> 10) & 7);", num, num);
+        outf("val%d ^= bplcon4_denise_xor_val;", num);
+        outf("dpix_val%d = denise_colors.acolors[val%d];", num, num);
+        return;
+    }""",
+            1,
+        )
+        renderers = run_cpp(r"""
+#include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
+""" + generator_body + r"""
+int main() {
+    outfile = stdout;
+    aga = 1; outres = 1; res = 0; planes = maxplanes = 8;
+    bplfmode = oddeven = genlock = filtered = 0;
+    sprres = 0; ntsc = -1; modetype = 1;
+    for (bool span : {false, true}) {
+        reference_dpf = !span;
+        for (modes = 0; modes < 2; ++modes) {
+            outf("static void %s_%s(void) {", span ? "candidate" : "reference",
+                modes ? "dual" : "normal");
+            if (span) {
+                gen_start();
+            } else {
+                outf("while (denise_cck < denise_endcycle) {");
+                outf("do_denise_cck(denise_linecnt, denise_startpos, denise_cck);");
+                outf("if (lts_changed) return;");
+                outf("for (int h = 0; h < 2; ++h) {");
+                outf("if (h) denise_hcounter_next = denise_hcounter_new;");
+            }
+            gen_init();
+            gen_pix_aga();
+            gen_end();
+            gen_tail();
+        }
+    }
+}
+""")
+        fixture = self._aga_stable_half_fixture()
+        setup = fixture.split("struct Case {", 1)[0]
+        table_init = fixture.split("int main() {", 1)[1].split("    auto compare =", 1)[0]
+        setup = setup.replace("#define AMIBERRY", r"""
+#define AMIBERRY
+#define RES_HIRES 1
+#define DENISE_RGA_SLOT_MASK 15
+#define DENISE_HEVENT_POSITIONS 512
+bool lts_changed, denise_accurate_mode, diw_disable, denise_sprite_blank_active;
+int denise_cck, denise_endcycle, denise_linecnt = 7, denise_startpos = 3;
+int denise_cycle_half, internal_pixel_start_cnt, denise_spr_add = 2;
+int bplcon1_shift_full_masked[2], aga_unalign0, aga_unalign1;
+bool denise_hevent_valid = true;
+bool denise_hevent_cnt[DENISE_HEVENT_POSITIONS], denise_hevent_next[DENISE_HEVENT_POSITIONS];
+bool borderblank, denise_hstrt_unalign, denise_hstop_unalign;
+bool denise_phbstrt_unalign, denise_phbstop_unalign, denise_strlong_unalign;
+int denise_hstrt_lores = -1, denise_hstop_lores = -1;
+int denise_brdstrt_lores = -1, denise_brdstop_lores = -1;
+int denise_phbstrt_lores = -1, denise_phbstop_lores = -1, denise_strlong_lores = -1;
+void (*lts)(), (*replacement_lts)();
+bool change_on_event;
+int pipeline_calls, pipeline_hash, event_calls;
+std::vector<int> pipeline_trace;
+static void span_event(int kind, int cnt);
+""", 1)
+        setup = setup.replace(
+            "void do_hstrt_aga(int) {} void do_hstop_aga(int) {}",
+            "void do_hstrt_aga(int cnt) { span_event(0, cnt); }\n"
+            "void do_hstop_aga(int cnt) { span_event(1, cnt); }",
+        )
+        old_select = function(setup, "void select_lts()")
+        setup = setup.replace(old_select, r"""
+void select_lts() {
+    reselect_at = internal_pixel_cnt;
+    if (lts != replacement_lts) {
+        lts = replacement_lts;
+        lts_changed = true;
+    }
+    bplmode = bplmode_new = CMODE_DUALPF;
+    bpldualpf = true;
+}
+""")
+        # Strip the alternate preprocessor declaration from these functions.
+        cck = denise_cck(drawing)
+        horizontal = function(drawing, "static inline __attribute__((always_inline)) bool checkhorizontal1_aga(")
+        horizontal = "static bool checkhorizontal1_aga(int cnt, int cnt_next, int h)\n" + horizontal[horizontal.index("{"):]
+        events = function(drawing, "static bool checkhorizontal1_aga_events(")
+        events = "static bool checkhorizontal1_aga_events(int cnt, int cnt_next, int h)\n" + events[events.index("{"):]
+        run_cpp(setup + r"""
+struct denise_rga { uae_u32 line; int rga; uae_u32 flags = 0; uae_u64 v64 = 0; } rga_denise[16];
+uae_u64 bplxdat_64[8];
+int drop_cck, restore_cck, change_cck;
+static void span_event(int kind, int cnt) {
+    ++event_calls;
+    // A subpixel beam event changes the eligibility of the next half.
+    bplcon1_denise = kind ? 0x100 : 0;
+    denise_colors.acolors[0x13] ^= 0x10203u + cnt;
+    if (change_on_event)
+        select_lts();
+}
+static void flush_fast_rga(uae_u32 linecnt) {
+    assert(linecnt == 7);
+    ++pipeline_calls;
+    pipeline_trace.push_back(denise_cck);
+}
+static void expand_drga(denise_rga *rd) {
+    pipeline_hash = (pipeline_hash * 31 + rd->rga) & 0x7fffff;
+    denise_colors.acolors[0x13] += rd->rga + 1;
+    if (denise_cck == drop_cck)
+        bplcon1_denise = 0;
+    if (denise_cck == restore_cck)
+        bplcon1_denise = 0x100;
+    if (denise_cck == change_cck)
+        select_lts();
+}
+static void expand_drga_early(denise_rga *rd) {
+    pipeline_hash = (pipeline_hash * 17 + rd->rga) & 0x7fffff;
+}
+static void expand_drga_early2x(denise_rga *rd) {
+    pipeline_hash = (pipeline_hash * 7 + rd->rga) & 0x7fffff;
+}
+static void expand_drga_blanken(denise_rga *) { assert(false); }
+""" + cck + "\n" +
+            function(drawing, "enum AgaCollisionSpanResult") + ";\n" +
+            function(drawing, "static inline void render_aga_collision_hires_half(") + "\n" +
+            events + "\n" + horizontal + "\n" +
+            function(drawing, "static NOINLINE int lts_aga_collision_hires_span(") + "\n" +
+            renderers + r"""
+struct SpanCase {
+    int beam = 20, first = 0, end = 3, drop = -1, restore = -1, change = -1;
+    int event_half = -1, phase = 1;
+    bool expire = false, change_event = false, restore_event = false;
+    bool accurate = true, split_slice = false, filter = false, strlong = false;
+};
+
+std::vector<uae_u64> run_span(const SpanCase& c, bool candidate) {
+    std::fill_n(dspr, MAX_SPRITES, denise_spr{});
+    std::fill_n(dprspt, MAX_SPRITES + 1, nullptr);
+    std::fill_n(dprspts, MAX_SPRITES + 1, nullptr);
+    std::fill_n(dprspt_xpos, MAX_SPRITES, 0);
+    denise_spr_nr_armed = denise_spr_nr_armeds = 0;
+    lts = candidate ? candidate_normal : reference_normal;
+    replacement_lts = candidate ? candidate_dual : reference_dual;
+    lts_changed = false;
+    sprite_lts_selected = 1;
+    denise_hcounter = denise_hcounter_cmp = c.beam;
+    denise_hcounter_next = (c.beam + 1) & 511;
+    denise_hcounter_new = (c.beam + 2) & 511;
+    denise_cck = c.first;
+    denise_endcycle = c.end;
+    denise_accurate_mode = c.accurate;
+    denise_cycle_half = -1;
+    denise_xposmask = 0x7fe;
+    denise_xposmask_mask_lores = 0;
+    bplcon1_denise = c.expire ? 0 : 0x100;
+    denise_spr_shiftsize = 4;
+    denise_sprfmode64 = denise_spr_may_have_zero_phase = false;
+    denise_spr_nearestcnt = 100;
+    if (c.expire) {
+        dspr[5] = {5, 0, 0, 0, 0, 0, false, false, 0, 0, 0, 0};
+        spr_arms(&dspr[5], 1);
+        dspr[5].shift = c.phase;
+    }
+    denise_blank_active = sprites_hidden = sprites_hidden2 = false;
+    denise_hdiw = bpl1dat_trigger = true;
+    denise_res = 0; denise_res_size = 1;
+    denise_odd_even = denise_bplfmode64 = false;
+    bplshiftcnt[0] = bplshiftcnt[1] = 0;
+    bpldat_copy[0] = bpldat_copy[1] = false;
+    bplmode = bplmode_new = CMODE_NORMAL;
+    bpldualpf = false;
+    denise_planes = 8;
+    expand_bplcon2(0x24);
+    expand_bplcon3(0x0800);
+    sbasecol[0] = sbasecol2[0] = 0x20;
+    sbasecol[1] = sbasecol2[1] = 0x30;
+    magic_sprite_mask = debug_sprite_mask = ~0u;
+    currprefs.collision_level = 3;
+    currprefs.gfx_lores_mode = c.filter;
+    clxcon = 0xf041;
+    clxcon2 = 0;
+    clxcon_bpl_enable_o = clxcon_bpl_match_o = -1;
+    expand_colmask();
+    loaded_pix = 0x13;
+    std::fill_n(loaded_pixs, 4, loaded_pix);
+    for (int i = 0; i < 8; ++i) {
+        bplxdat3_64[i] = (0x13 & (1u << i)) ? 0xf0f0f0f080000000ULL : 0;
+        bplxdat2_64[i] = 0;
+    }
+    for (int i = 0; i < 256; ++i)
+        denise_colors.acolors[i] = denise_colors.color_regs_aga[i] = i * 0x010503u;
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < 4; ++i) {
+            dtbuf[row][i] = 0x102030u + row * 0x10203u + i * 0x20301u;
+            dtgbuf[row][i] = 0x80 + row * 4 + i;
+        }
+    clxdat = 0;
+    ham_lastcolor = 0x112233;
+    last_bpl_pix = 0xff;
+    internal_pixel_cnt = 320;
+    internal_pixel_start_cnt = -1;
+    denise_pixtotal = -2; // The first complete CCK must latch its start.
+    reselect_at = -1;
+    lol = c.strlong;
+    pipeline_calls = pipeline_hash = event_calls = 0;
+    pipeline_trace.clear();
+    drop_cck = c.drop; restore_cck = c.restore; change_cck = c.change;
+    change_on_event = c.change_event;
+    std::fill_n(denise_hevent_cnt, DENISE_HEVENT_POSITIONS, false);
+    std::fill_n(denise_hevent_next, DENISE_HEVENT_POSITIONS, false);
+    denise_hstrt = denise_hstop = denise_hstrt_lores = denise_hstop_lores = -1;
+    if (c.event_half >= 0) {
+        const int beam = (c.beam + c.event_half) & 511;
+        denise_hstrt = (beam << 2) + 1;
+        denise_hstrt_lores = beam;
+        denise_hstrt_unalign = true;
+        denise_hevent_cnt[beam] = true;
+    }
+    if (c.restore_event) {
+        const int beam = (c.beam + 1) & 511;
+        denise_hstop = beam << 2;
+        denise_hstop_lores = beam;
+        denise_hevent_cnt[beam] = true;
+    }
+    for (int i = 0; i < 16; ++i)
+        rga_denise[i] = {7, i};
+    diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = 30000;
+    diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = 0;
+    autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
+    reset_autoscale_picture_horizontal_limits();
+
+    uae_u32 output1[32], output2[32];
+    uae_u8 keys[32];
+    std::fill_n(output1, 32, 0xfeedu);
+    std::fill_n(output2, 32, 0xcafeu);
+    std::fill_n(keys, 32, 0x70);
+    output_base = buf1 = output1;
+    buf2 = output2;
+    gbuf = keys;
+    denise_pixtotal_max_buf_1x = output1 + 31;
+    denise_pixtotal_max_buf_2x = output1 + 30;
+    auto drive = [&] {
+        int calls = 0;
+        while (denise_cck < denise_endcycle) {
+            assert(++calls < 16);
+            lts();
+            lts_changed = false;
+        }
+    };
+    if (c.split_slice && c.first < c.end) {
+        denise_endcycle = c.first + 1;
+        drive();
+        denise_endcycle = c.end;
+    }
+    drive();
+    assert(denise_cck == c.end);
+    if (!c.expire && !c.change_event && c.change < 0)
+        assert(pipeline_calls == c.end - c.first);
+    assert(event_calls == (c.event_half >= 0 ? 1 : 0) + (c.restore_event ? 1 : 0));
+
+    std::vector<uae_u64> observed = {
+        clxdat, ham_lastcolor, last_bpl_pix, uae_u64(buf1 - output1),
+        uae_u64(buf2 - output2), uae_u64(gbuf - keys),
+        uae_u64(lts == replacement_lts), uae_u64(pipeline_hash)};
+    for (int i = 0; i < 32; ++i)
+        observed.insert(observed.end(), {output1[i], output2[i], keys[i]});
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < 4; ++i)
+            observed.insert(observed.end(), {dtbuf[row][i], dtgbuf[row][i]});
+    for (auto v : loaded_pixs) observed.push_back(v);
+    for (auto v : bplxdat3_64) observed.push_back(v);
+    for (const auto& s : dspr)
+        observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix),
+            uae_u64(s.armeds), s.dataas64, s.databs64});
+    for (int v : {pipeline_calls, event_calls, denise_cck, denise_cycle_half,
+        denise_hcounter, denise_hcounter_cmp, denise_hcounter_next, denise_hcounter_new,
+        denise_pixtotal, internal_pixel_cnt, internal_pixel_start_cnt, denise_spr_nearestcnt,
+        bplshiftcnt[0], bplshiftcnt[1], int(loaded_pix), denise_spr_nr_armeds, reselect_at,
+        bplmode, bplcon1_denise, autoscale_picture_firstpixel, autoscale_picture_lastpixel})
+        observed.push_back(static_cast<uae_u64>(v));
+    for (int v : pipeline_trace) observed.push_back(v);
+    return observed;
+}
+
+int main() {
+""" + table_init + r"""
+    auto compare = [](const SpanCase& c) {
+        assert(run_span(c, true) == run_span(c, false));
+    };
+    for (int beam : {20, 510, 511})
+    for (bool accurate : {false, true})
+    for (bool filter : {false, true})
+    for (bool strlong : {false, true}) {
+        SpanCase c;
+        c.beam = beam; c.accurate = accurate; c.filter = filter; c.strlong = strlong;
+        compare(c);
+        c.split_slice = true;
+        compare(c);
+        for (int drop : {0, 1, 2}) {
+            c.drop = drop; c.restore = drop + 1;
+            compare(c); // A pipeline write invalidates admission before half0.
+        }
+        c.drop = c.restore = -1;
+        for (int change : {0, 1, 2}) {
+            c.change = change;
+            compare(c); // Same-CCK renderer restart follows the original boundary.
+        }
+        c.change = -1;
+        for (int half : {0, 1})
+        for (bool change : {false, true}) {
+            c.event_half = half; c.change_event = change;
+            compare(c);
+        }
+        c.event_half = 0; c.change_event = true; c.restore_event = true;
+        compare(c); // half0 hands back to the old renderer; half1 enables collisions.
+    }
+    for (int phase = 1; phase <= 4; ++phase) {
+        SpanCase c;
+        c.expire = true; c.phase = phase;
+        compare(c); // Last-shifter expiry/reselection consumes half0 before handoff.
+    }
+    for (int first : {0, 2})
+    for (int count : {0, 1}) {
+        SpanCase c;
+        c.first = first; c.end = first + count;
+        compare(c); // Empty/nonempty slices, with no CCK or half replay.
+    }
+}
+""")
+
+    def test_aga_dpf_generator_roundtrip(self):
+        with tempfile.TemporaryDirectory(prefix="amiberry-linetoscr-") as directory:
+            generated = generate_linetoscr(directory)
+            self.assertEqual(
+                {path.name for path in generated},
+                {path.name for path in (ROOT / "src").glob("linetoscr*.cpp")},
+            )
+            for path in generated:
+                self.assertTrue(
+                    path.read_text(encoding="utf-8")
+                    == (ROOT / "src" / path.name).read_text(encoding="utf-8"),
+                    f"{path.name} differs from genlinetoscr output",
+                )
+
+    def test_aga_dpf_indices_preserve_decoder_and_generated_colours(self):
+        drawing = source("src/drawing.cpp")
+        generator = source("src/genlinetoscr.cpp")
+        generator_body = generator[
+            generator.index("static bool FMODE64_HACK"):
+            generator.index("int main (")
+        ]
+        renderers = run_cpp(r"""
+#include <cstdlib>
+#include <cstdarg>
+#include <cstdio>
+""" + generator_body + r"""
+int main() {
+    outfile = stdout;
+    aga = genlock = 1;
+    modes = CMODE_DUALPF;
+    outf("struct Pixel { uae_u32 colour; bool opaque; };");
+    outf("static Pixel generated_cycle(uae_u8 pix0) {");
+    outf("uae_u32 dpix_val0; uae_u8 gpix0;");
+    gen_bplpixmode_aga(0);
+    outf("return {dpix_val0, gpix0 != 0};");
+    outf("}");
+    aga = 0;
+    outf("static Pixel generated_ecs(uae_u8 pix0) {");
+    outf("uae_u32 dpix_val0; uae_u8 gpix0;");
+    gen_bplpixmode_ecs(0);
+    outf("return {dpix_val0, gpix0 != 0};");
+    outf("}");
+}
+""")
+        setup = self._aga_stable_half_fixture().split("struct Case {", 1)[0]
+        setup = setup.replace(
+            "uae_u32 acolors[256], color_regs_aga[256];",
+            "uae_u32 acolors[256], color_regs_aga[256]; bool color_regs_genlock[256];",
+        ).replace(
+            "int m68k_speed; } currprefs;",
+            "int m68k_speed; bool genlock_effects; uae_u64 ecs_genlock_features_colorkey_mask[4]; "
+            "uae_u8 ecs_genlock_features_plane_mask; } currprefs;",
+        )
+        # Exercise the actual post-selection callbacks, so a pointer update
+        # placed after them fails at the first observable register boundary.
+        setup = setup.replace(
+            "void setbplmode() {} void update_specials() {} void check_lts_request() {}",
+            "static void observe_dpf();\n"
+            "void setbplmode() {} void update_specials() { observe_dpf(); } "
+            "void check_lts_request() { observe_dpf(); }",
+        ).replace(
+            "void update_ecs_features() {} void update_sprres() {} void update_genlock() {}",
+            "void update_ecs_features() { observe_dpf(); } "
+            "void update_sprres() { observe_dpf(); } void update_genlock() { observe_dpf(); }",
+        ).replace(
+            "void expand_fmode(int) { assert(false); }", "void expand_fmode(int) {}"
+        )
+        reset = function(drawing, "void denise_reset(bool hard)")
+        reset_tail = reset[reset.index("\texpand_bplcon0(bplcon0_denise);"):]
+        reset_bplcon3 = re.search(r"^\s*bplcon3_denise = .*;$", reset, re.M)[0]
+        genlock = "\n".join(function(drawing, signature) for signature in (
+            "static bool get_genlock_very_rare_and_complex_case(",
+            "static bool get_genlock_transparency(",
+        ))
+        run_cpp(setup + r"""
+bool ecs_genlock_features_active, ecs_genlock_features_colorkey;
+uae_u8 ecs_genlock_features_mask;
+struct linestate { const uae_u8 *linecolorstate; uae_u16 bplcon4; };
+bool observe_enabled;
+static void observe_dpf() {
+    if (!observe_enabled || !aga_mode)
+        return;
+    for (int pix = 0; pix < 256; ++pix)
+        assert(decode_pixel_aga(pix) == reference_decode_pixel_aga(pix));
+}
+
+int denise_hcounter_s, denise_hcounter_cmp_s, denise_hcounter_next_s;
+uae_u16 s_bplcon0, s_bplcon1, s_bplcon2, s_bplcon3, s_bplcon4, s_fmode;
+uae_u16 bplcon0_denise, bplcon4_denise;
+void expand_bplcon0(uae_u16) {} void expand_bplcon1(uae_u16) {}
+void expand_bplcon4_spr(uae_u16) {} void expand_bplcon4_bm(uae_u16) {}
+void sethresolution() {}
+""" + genlock + "\n" + renderers + "\n" +
+            function(source("src/linetoscr_aga_fast.cpp"),
+                     "static void lts_aga_dpf_ilores_dlores_b1(") + r"""
+static uae_u32 generated_fast(uae_u8 pix, linestate& ls) {
+    uae_u8 input[] = {pix, 0x7f}, *cp = input, *cp2 = nullptr;
+    uae_u32 output[] = {0xfeed, 0, 0xcafe};
+    int steps[] = {1};
+    buf1 = output + 1;
+    clxdat = 0x4000;
+    lts_aga_dpf_ilores_dlores_b1(0, 1, 1, 0, 0, 1, 0, 8, 0,
+        &cp, &cp2, 1, steps, 1, &ls);
+    assert(cp == input + 1 && cp2 == nullptr && buf1 == output + 2);
+    assert(output[0] == 0xfeed && output[2] == 0xcafe);
+    assert(clxdat == uae_u16(0x4000 | bplcoltable[pix]));
+    return output[1];
+}
+""" + function(drawing, "void denise_restore_registers(void)") +
+            "\nstatic void reset_dpf_registers() {\n" + reset_bplcon3 + "\n" + reset_tail + r"""
+
+int main() {
+    bpldualpfpri = true;
+    bplcon2_denise = 0x40;
+    bplcon3_denise = 0x1c00;
+    gen_pfield_tables();
+    for (unsigned i = 0; i < 256; ++i) {
+        denise_colors.acolors[i] = 0x90000000u | (i * 0x010503u);
+        bplcoltable[i] = uae_u16(i * 257 + 1);
+    }
+    uae_u32 snapshot[256];
+    for (unsigned i = 0; i < 256; ++i)
+        snapshot[i] = 0x20000000u | (i * 0x030107u);
+    linestate ls{reinterpret_cast<const uae_u8*>(snapshot), 0x9300};
+    bplmode = bplmode_new = CMODE_DUALPF;
+    observe_enabled = true;
+    observe_dpf(); // Table initialization must select the existing latched state.
+
+    for (unsigned priority = 0; priority < 2; ++priority) {
+        expand_bplcon2(0x24 | (priority << 6));
+        for (unsigned offset = 0; offset < 8; ++offset) {
+            expand_bplcon3(offset << 10);
+            for (unsigned pix = 0; pix < 256; ++pix) {
+                const auto index = reference_aga_dpf_index(pix, priority, offset);
+                const auto unoffset = reference_aga_dpf_index(pix, priority, 0);
+                assert(dpf_lookup_aga[pix] == index);
+                assert(dpf_lookup[pix] == unoffset);
+                for (unsigned bxor = 0; bxor < 256; ++bxor) {
+                    bplcon4_denise_xor_val = bxor;
+                    assert(decode_pixel_aga(pix) == denise_colors.acolors[uae_u8(index ^ bxor)]);
+                }
+                bplcon4_denise_xor_val = 0x5a;
+                const auto pixel = generated_cycle(pix);
+                assert(pixel.colour == denise_colors.acolors[uae_u8(index ^ 0x5a)]);
+                assert(pixel.opaque == (unoffset != 0));
+                assert(generated_fast(pix, ls) == snapshot[uae_u8(index ^ 0x93)]);
+                // Both paths must observe live palette changes without any
+                // selector or table rebuild; the fast palette stays separate.
+                denise_colors.acolors[index ^ 0x5a] ^= 0x010203u;
+                snapshot[index ^ 0x93] ^= 0x080402u;
+                assert(generated_cycle(pix).colour == decode_pixel_aga(pix));
+                assert(generated_fast(pix, ls) == snapshot[uae_u8(index ^ 0x93)]);
+            }
+        }
+    }
+
+    // Only priority and PF2 offset select a different mapping. Other bits,
+    // including palette bank and LOCT, must leave every decoded pixel exact.
+    for (unsigned offset = 0; offset < 8; ++offset) {
+        expand_bplcon3(offset << 10);
+        for (uae_u16 value : {uae_u16(0), uae_u16(0x7f), uae_u16(0x24), uae_u16(0x64)}) {
+            expand_bplcon2(value);
+            observe_dpf();
+            expand_bplcon3((offset << 10) | 0xe3ff);
+            observe_dpf();
+        }
+    }
+
+    // Real genlock colour-key data distinguishes the un-offset nibble from
+    // both the folded colour index and the late-XOR palette index.
+    ecs_genlock_features_active = ecs_genlock_features_colorkey = true;
+    for (unsigned priority = 0; priority < 2; ++priority)
+    for (unsigned offset = 0; offset < 8; ++offset) {
+        expand_bplcon2(priority << 6);
+        expand_bplcon3(offset << 10);
+        for (unsigned key = 0; key < 16; ++key) {
+            std::fill_n(denise_colors.color_regs_genlock, 256, false);
+            denise_colors.color_regs_genlock[key] = true;
+            for (unsigned pix = 0; pix < 256; ++pix) {
+                const auto unoffset = reference_aga_dpf_index(pix, priority, 0);
+                assert(generated_cycle(pix).opaque == (unoffset != key));
+            }
+        }
+    }
+    ecs_genlock_features_active = false;
+
+    // ECS used offset sentinel8. Keep its invalid-plane semantics, then
+    // decode between BPLCON2 and BPLCON3 during each AGA handover.
+    for (unsigned priority = 0; priority < 2; ++priority) {
+        aga_mode = false;
+        expand_bplcon3(0x0c00);
+        expand_bplcon2(priority << 6);
+        for (unsigned pix = 0; pix < 256; ++pix) {
+            unsigned p1 = 0, p2 = 0;
+            for (unsigned plane = 0; plane < 6; plane += 2) {
+                p1 |= ((pix >> plane) & 1) << (plane / 2);
+                p2 |= ((pix >> (plane + 1)) & 1) << (plane / 2);
+            }
+            // The original ECS selector tests full four-bit playfields,
+            // then applies the bit6/7 invalid-priority masks to the result.
+            const unsigned full1 = p1 | ((pix & 0x40) ? 8 : 0);
+            const unsigned full2 = p2 | ((pix & 0x80) ? 8 : 0);
+            const unsigned masked1 = (pix & 0x40) ? 0 : full1;
+            const unsigned masked2 = (pix & 0x80) ? 0 : (full2 ? full2 + 8 : 0);
+            const unsigned index = priority ? (full2 ? masked2 : masked1) : (full1 ? masked1 : masked2);
+            assert(generated_ecs(pix).colour == denise_colors.acolors[index]);
+        }
+        aga_mode = true;
+        observe_dpf(); // Mapping stayed current while ECS used its own lookup.
+        expand_bplcon2((priority ^ 1) << 6);
+        observe_dpf(); // Old latched BPLCON3, not a future restored value.
+        expand_bplcon3(0x1c00);
+        observe_dpf();
+        s_bplcon2 = priority << 6;
+        s_bplcon3 = 0x0400;
+        denise_restore_registers();
+        observe_dpf();
+        reset_dpf_registers();
+        observe_dpf(); // Hard-reset default offset encoding3.
+    }
+}
+""")
+
     def test_aga_stable_half_matches_scalar_raw_clocks_and_latches(self):
+        run_cpp(self._aga_stable_half_fixture())
+
+    def _aga_stable_half_fixture(self):
         drawing = source("src/drawing.cpp")
         common = source("src/linetoscr_common.cpp")
         custom = source("src/custom.cpp")
         signatures = (
+            "static inline void select_dpf_lookup_aga(",
             "static void gen_pfield_tables(",
             "static void expand_bplcon2(",
+            "static void expand_bplcon3(",
             "static void expand_colmask(",
             "static bool aga_subpixel_collisions(",
             "static inline int spr_nearest_distance(",
@@ -975,6 +2152,7 @@ int main() {
             "static void matchsprites2_aga(",
             "static void matchsprites_aga(",
             "static void track_autoscale_picture_span(",
+            "void reset_autoscale_picture_horizontal_limits(",
             "static void track_autoscale_sprite_zero(",
             "static inline bool sprite_zero_has_crop_data(",
             "static void autoscale_sprites(",
@@ -990,7 +2168,7 @@ int main() {
             "STATIC_INLINE uae_u8 getbpl_aga(",
             "static inline void shift_aga_bitplanes(",
             "static inline void advance_aga_bitplanes(",
-            "static NOINLINE void advance_aga_bitplane_burst(",
+            "static inline void advance_aga_bitplane_burst(",
             "static void do_aga_unaligned1(",
             "static inline void emit_aga_subpixel(",
             "static inline void finish_aga_subpixel_half(",
@@ -1010,7 +2188,7 @@ int main() {
             drawing.rindex("\n\tfor (", 0, sprcol_init):
             drawing.index("\n\tclxcon_bpl_enable_o = -1;", sprcol_init)
         ]
-        run_cpp(r"""
+        return (r"""
 #include <algorithm>
 #define AMIBERRY
 #define AGA
@@ -1039,6 +2217,7 @@ struct { int collision_level = 3, gfx_lores_mode; bool cpu_memory_cycle_exact = 
 int diwfirstword_total, diwlastword_total, plffirstline_total, plflastline_total;
 int autoscale_sprite_zero_firstword, autoscale_sprite_zero_lastword;
 int autoscale_picture_firstpixel, autoscale_picture_lastpixel;
+int autoscale_sprite_cached_firstpixel, autoscale_sprite_cached_lastpixel;
 bool autoscale_sprite_left_edge, autoscale_sprite_right_edge;
 struct { int linear_vpos = 42; } line, *this_line = &line;
 uae_u64 bplxdat3_64[8], bplxdat2_64[8];
@@ -1049,16 +2228,20 @@ int hresolution = 1, hresolution_add = 2, hresolution_inv = 1;
 int denise_planes = 6, bplmode, bplmode_new;
 uae_u32 ham_lastcolor, bordercolor = 0x123456, fullblack, last_bpl_pix;
 struct { uae_u32 acolors[256], color_regs_aga[256]; } denise_colors;
-int *dpf_lookup, *dpf_lookup_no;
-int dblpf_ind1[256], dblpf_ind2[256], dblpf_ind1_aga[256], dblpf_ind2_aga[256], dblpf_2nd1[256], dblpf_2nd2[256];
-int dblpfofs[8], bpldualpf2of, sprite_offs[256], dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256];
+int *dpf_lookup;
+int dblpf_ind1[256], dblpf_ind2[256], dblpf_ind1_aga[256], dblpf_ind2_aga[256];
+uae_u8 dblpf_index_aga[2][8][256];
+const uae_u8 *dpf_lookup_aga;
+""" + re.search(r"^static const int dblpfofs\[\].*$", drawing, re.M)[0] + r"""
+int sprite_offs[256], dblpf_ms[256], dblpf_ms1[256], dblpf_ms2[256];
 int sbasecol[2], sbasecol2[2];
 bool bpldualpf, bpldualpfpri, ecs_denise, bplehb_eke, denisea1000_noehb;
-uae_u16 bplcon2_denise;
+uae_u16 bplcon2_denise, bplcon3_denise;
 int plf1pri, plf2pri;
 uae_u8 bplehb_mask;
 uae_u32 plf_sprite_mask, magic_sprite_mask, debug_sprite_mask;
 void setbplmode() {} void update_specials() {} void check_lts_request() {}
+void update_ecs_features() {} void update_sprres() {} void update_genlock() {}
 uae_u16 clxdat, bplcoltable[256], sprcoltable[256], sprbplcoltable[256], clxcon, clxcon2;
 uae_u8 sprcolmask;
 int clxcon_bpl_enable, clxcon_bpl_match, clxcon_bpl_enable_o, clxcon_bpl_match_o;
@@ -1099,6 +2282,10 @@ void draw_denise_line_queue_flush() {}
 """ + nearest + "\n" + shifters + reloads +
                 function(common, "STATIC_INLINE uae_u8 getbpl8_64(") +
                 "\n".join(function(drawing, sig) for sig in signatures) +
+                aga_dpf_reference() +
+                function(drawing, "static void lts_unaligned_aga(int cnt,").replace(
+                    "lts_unaligned_aga(", "reference_lts_unaligned_aga("
+                ).replace("decode_pixel_aga(", "reference_decode_pixel_aga(") +
                 aga_sprite_burst(drawing) +
                 function(drawing, "static NOINLINE bool aga_sprite_half_replay_no_match(") + "\n" +
                 function(drawing, "static inline bool denise_sprite_uniform_half_aga(") + "\n" +
@@ -1110,7 +2297,7 @@ struct Case {
     int second = -1, halves = 1, clip = 2, bpl_res = 0;
     int beam = 20, next_beam = 21, new_beam = 21, position = -1, extra_armed = 0;
     int admission = -1;
-    int banks = 0x23, pending_banks = -1, debug = 3, magic = 3, bplcon2 = 0x24;
+    int banks = 0x23, pending_banks = -1, debug = 3, magic = 3, bplcon2 = 0x24, bplcon3 = 0x0800;
     int collision_level = 3, sprite_clx_enable = 0xf000, clx_enable = 1, clx_match = 1;
     uae_u8 bpl_pixel = 0x13;
     bool expired = false, wide = false, hidden = false, dual = false, attached = false;
@@ -1185,6 +2372,7 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
     bpldualpf = c.dual;
     bplmode = bplmode_new = c.ham ? CMODE_HAM : c.dual ? CMODE_DUALPF : CMODE_NORMAL;
     expand_bplcon2(c.bplcon2);
+    expand_bplcon3(c.bplcon3);
     const int shift = std::max(c.channel, 0) * 2;
     magic_sprite_mask = ~(3u << shift) | (uae_u32(c.magic) << shift);
     debug_sprite_mask = ~(3u << shift) | (uae_u32(c.debug) << shift);
@@ -1220,9 +2408,10 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
     ham_updates = 0;
     clxdat = c.sticky_clx;
     last_bpl_pix = 0xff;
-    diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = autoscale_picture_firstpixel = 30000;
-    diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = autoscale_picture_lastpixel = 0;
+    diwfirstword_total = plffirstline_total = autoscale_sprite_zero_firstword = 30000;
+    diwlastword_total = plflastline_total = autoscale_sprite_zero_lastword = 0;
     autoscale_sprite_left_edge = autoscale_sprite_right_edge = false;
+    reset_autoscale_picture_horizontal_limits();
 
     // Keep distinct saved STRLONG samples to catch reading the wrong row,
     // a wrong filter tap, or writing through the host clipping limit.
@@ -1240,7 +2429,7 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
         gbuf = keys;
         denise_pixtotal_max_buf_1x = output1 + c.clip;
         denise_pixtotal_max_buf_2x = output1 + std::max(0, c.clip - 1);
-        (stable ? lts_aga_collision_hires : lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
+        (stable ? lts_aga_collision_hires : reference_lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
         const auto guest = CLXDAT();
         assert(CLXDAT() == 0x8000);
         if (c.expect_clx)
@@ -1280,6 +2469,16 @@ int main() {
             run(c, true, true);
         assert(run(c, true) == run(c, false));
     };
+    for (int priority : {0, 0x40})
+    for (int offset = 0; offset < 8; ++offset)
+    for (uae_u8 pix : {uae_u8(0), uae_u8(0x02), uae_u8(0x03), uae_u8(0xaa), uae_u8(0xff)}) {
+        Case c;
+        c.dual = true; c.bplcon2 = 0x24 | priority; c.bplcon3 = offset << 10;
+        c.channel = -1; c.bpl_pixel = pix;
+        compare(c);
+        c.channel = 5; c.distinct = true;
+        compare(c);
+    }
     for (bool wide : {false, true})
     for (int channel : {-1, 0, 5})
     for (int phase = 1; phase <= 4; ++phase)
@@ -1615,6 +2814,103 @@ int main() {
 }
 """)
 
+    def test_custom_pipeline_drain_preserves_reentrant_slot_order(self):
+        text = source("src/custom.cpp")
+        count = re.search(r"^#define MAX_PIPELINE_REG\b.*$", text, re.M)[0]
+        run_cpp(r"""
+#define NOINLINE __attribute__((noinline))
+using evfunc2 = void (*)(uae_u32);
+""" + function(text, "struct pipeline_func") + ";\n" + count + r"""
+pipeline_func pfunc[MAX_PIPELINE_REG];
+int pfunc_active_count, overflows, callback_mode;
+bool nested;
+std::vector<uae_u32> observed;
+void (*drain)(bool);
+bool isrestore() { return false; }
+void write_log(const char*, ...) { ++overflows; }
+""" + function(text, "static void pipelined_custom_write(") +
+            function(text, "static NOINLINE void handle_pipelined_custom_write_active(") +
+            function(text, "static void handle_pipelined_custom_write(") + r"""
+// Original live-slot scan, independent of the production cold-boundary split.
+static void reference_drain(bool now) {
+    if (!pfunc_active_count)
+        return;
+    for (int i = 0; i < MAX_PIPELINE_REG; ++i) {
+        pipeline_func* p = &pfunc[i];
+        if (p->func) {
+            --p->cck;
+            if (!p->cck || now) {
+                auto f = p->func;
+                p->func = nullptr;
+                --pfunc_active_count;
+                f(p->v);
+            }
+        }
+    }
+}
+
+static void callback(uae_u32 value);
+static void snapshot() {
+    observed.push_back(pfunc_active_count);
+    observed.push_back(overflows);
+    for (const auto& p : pfunc) {
+        observed.push_back(!p.func ? 0 : p.func == callback ? 1 : 2);
+        observed.push_back(p.v);
+        observed.push_back(p.cck);
+    }
+}
+static void record(uae_u32 value) {
+    observed.push_back(value);
+    snapshot(); // Includes the slot clear and count decrement before dispatch.
+}
+static void callback(uae_u32 value) {
+    record(value);
+    if (callback_mode == 1 || callback_mode == 2) {
+        // The freed/earlier slot waits until the next scan. A future empty
+        // slot may instead run during this scan; do not snapshot the queue.
+        pipelined_custom_write(record, 0x100 + value, 1);
+        if (callback_mode == 2)
+            pipelined_custom_write(record, 0x200 + value, 1);
+    } else if (callback_mode == 3 && !nested) {
+        nested = true;
+        drain(false);
+        nested = false;
+    } else if (callback_mode == 4) {
+        pipelined_custom_write(record, 0x300 + value, 0);
+    }
+}
+
+static std::vector<uae_u32> run(bool candidate, int mask, int delays, int mode, bool now) {
+    const uae_u16 countdowns[] = {0, 1, 2, 0xffff};
+    observed.clear();
+    overflows = pfunc_active_count = 0;
+    callback_mode = mode;
+    nested = false;
+    drain = candidate ? handle_pipelined_custom_write : reference_drain;
+    for (int i = 0; i < MAX_PIPELINE_REG; ++i) {
+        pfunc[i].func = mask & (1 << i) ? callback : nullptr;
+        pfunc[i].v = i + 1;
+        pfunc[i].cck = countdowns[(delays >> (2 * i)) & 3];
+        pfunc_active_count += pfunc[i].func != nullptr;
+    }
+    for (int tick = 0; tick < 3; ++tick) {
+        drain(now && tick == 0);
+        snapshot();
+    }
+    return observed;
+}
+
+int main() {
+    for (int mask = 0; mask < (1 << MAX_PIPELINE_REG); ++mask)
+    for (int delays = 0; delays < (1 << (2 * MAX_PIPELINE_REG)); ++delays)
+    for (int mode = 0; mode <= 4; ++mode)
+    for (bool now : {false, true}) {
+        const auto expected = run(false, mask, delays, mode, now);
+        assert(run(true, mask, delays, mode, now) == expected);
+    }
+}
+""")
+
     def test_custom_aga_write_width_and_full_queue_fallback(self):
         text = source("src/custom.cpp")
         put = function(text, "static int REGPARAM2 custom_wput_1(")
@@ -1657,6 +2953,319 @@ int main() {
 }
 """)
 
+    def test_denise_read_spin_preserves_semaphore_credits_and_timeout(self):
+        text = source("src/drawing.cpp")
+        budget = re.search(
+            r"^static constexpr uae_u64 DENISE_READ_SPIN_NS\b.*$", text, re.M)[0]
+        run_cpp(budget + r"""
+constexpr uae_u64 MOCK_STEP_NS = DENISE_READ_SPIN_NS / 7 + 1;
+struct uae_sem_t { unsigned credits; } read_sem;
+uae_u64 host_ns, start_ns, arrival_ns;
+unsigned posted, consumed, pauses, clock_reads, delayed_waits;
+unsigned arrival_credits, fallback_credits;
+
+int uae_sem_trywait(uae_sem_t *sem) {
+    assert(sem == &read_sem);
+    if (!sem->credits) return -1;
+    --sem->credits;
+    ++consumed;
+    return 0;
+}
+uae_u64 SDL_GetTicksNS() {
+    ++clock_reads;
+    return host_ns;
+}
+void SDL_CPUPauseInstruction() {
+    assert(host_ns - start_ns < DENISE_READ_SPIN_NS);
+    ++pauses;
+    host_ns += MOCK_STEP_NS;
+    if (arrival_credits && host_ns - start_ns >= arrival_ns) {
+        read_sem.credits += arrival_credits;
+        posted += arrival_credits;
+        arrival_credits = 0;
+    }
+}
+int uae_sem_trywait_delay(uae_sem_t *sem, int milliseconds) {
+    assert(sem == &read_sem && milliseconds == 500);
+    assert(++delayed_waits == 1);
+    const uae_u64 elapsed = host_ns - start_ns;
+    assert(elapsed >= DENISE_READ_SPIN_NS && elapsed - DENISE_READ_SPIN_NS < MOCK_STEP_NS);
+    // A credit may arrive after the last poll but before the blocking wait.
+    sem->credits += fallback_credits;
+    posted += fallback_credits;
+    fallback_credits = 0;
+    if (!sem->credits) return -1;
+    --sem->credits;
+    ++consumed;
+    return 0;
+}
+void reset(uae_u64 start, unsigned credits) {
+    host_ns = start_ns = start;
+    read_sem.credits = posted = credits;
+    consumed = pauses = clock_reads = delayed_waits = 0;
+    arrival_ns = 0;
+    arrival_credits = fallback_credits = 0;
+}
+""" + function(text, "static void wait_denise_read_sem(") + r"""
+int main() {
+    reset(123, 2);
+    wait_denise_read_sem();
+    assert(consumed == 1 && read_sem.credits == 1);
+    assert(clock_reads == 0 && pauses == 0 && delayed_waits == 0);
+    wait_denise_read_sem();
+    assert(consumed == 2 && read_sem.credits == 0 && posted == consumed);
+    assert(clock_reads == 0 && pauses == 0 && delayed_waits == 0);
+
+    for (uae_u64 start : {uae_u64(0), UINT64_MAX - DENISE_READ_SPIN_NS / 4}) {
+        // The second case crosses the unsigned clock boundary during the spin.
+        reset(start, 0);
+        arrival_ns = DENISE_READ_SPIN_NS / 2;
+        arrival_credits = 2;
+        wait_denise_read_sem();
+        const uae_u64 elapsed = host_ns - start;
+        assert(elapsed >= arrival_ns && elapsed - arrival_ns < MOCK_STEP_NS);
+        assert(elapsed < DENISE_READ_SPIN_NS && delayed_waits == 0);
+        assert(consumed == 1 && read_sem.credits == 1);
+        assert(posted == consumed + read_sem.credits);
+        const unsigned clocks_before = clock_reads, pauses_before = pauses;
+        wait_denise_read_sem();
+        assert(clock_reads == clocks_before && pauses == pauses_before && delayed_waits == 0);
+        assert(consumed == 2 && read_sem.credits == 0 && posted == consumed);
+
+        reset(start, 0);
+        fallback_credits = 2;
+        wait_denise_read_sem();
+        assert(host_ns - start >= DENISE_READ_SPIN_NS && delayed_waits == 1);
+        assert(host_ns - start - DENISE_READ_SPIN_NS < MOCK_STEP_NS);
+        assert(consumed == 1 && read_sem.credits == 1);
+        assert(posted == consumed + read_sem.credits);
+        wait_denise_read_sem();
+        assert(delayed_waits == 1 && consumed == 2 && read_sem.credits == 0);
+        assert(posted == consumed);
+
+        reset(start, 0);
+        wait_denise_read_sem();
+        assert(host_ns - start >= DENISE_READ_SPIN_NS && delayed_waits == 1);
+        assert(host_ns - start - DENISE_READ_SPIN_NS < MOCK_STEP_NS);
+        assert(posted == 0 && consumed == 0 && read_sem.credits == 0);
+    }
+}
+""")
+
+    def test_denise_cck_data_registers_preserve_phases_and_debugger(self):
+        drawing = source("src/drawing.cpp")
+        registers = source("src/include/custom.h")
+        packet = function(registers, "struct denise_rga\n") + ";\n"
+        flags = "\n".join(re.findall(r"^#define DENISE_RGA_FLAG_.*$", registers, re.M))
+        run_cpp(r"""
+#include <algorithm>
+#define DEBUGGER
+#define DENISE_RGA_SLOT_MASK 15
+#define RES_SUPERHIRES 2
+#define OVERSCANMODE_ULTRA 2
+constexpr uae_u32 DENISE_EVENT_COPIED = 0x10000, DENISE_EVENT_UNKNOWN = 0x20000;
+struct dma_rec {
+    uae_u32 denise_evt[2], denise_evt_changed[2];
+    int dhpos[2];
+} records[2], *debug_dma_ptr;
+int *debug_dma_dhpos_odd;
+""" + flags + "\n" + packet + r"""
+denise_rga rga_denise[16];
+bool aga_mode, ecs_denise, denise_hsync, denise_csync, denise_vsync;
+bool no_denise_lol, denise_strlong_seen, agnus_lol, denise_lol_shift_enable;
+bool denise_hdiw, bpl1dat_trigger, denise_vsync_bpl_detect, denise_vblank_active;
+bool denise_csync_blanken, diwhigh_written;
+int hresolution = 1, internal_pixel_cnt, denise_hcounter, denise_hcounter_new;
+int denise_hsync_offset, denise_lol_shift_prev, buf_d;
+uae_u32 pixels[64], *buf1, *buf2;
+uae_u8 keys[64], *gbuf;
+void *xlinebuffer_start, *xlinebuffer_end;
+uae_u32 dtbuf[2][4], bplxdat[8];
+uae_u64 guarded_bplxdat[10], *bplxdat_64 = guarded_bplxdat + 1;
+int aga_delayed_color_idx, aga_delayed_color_val, aga_delayed_color_con2, aga_delayed_color_con3;
+int bplcon2_denise, bplcon3_denise, aga_unalign0, aga_unalign1, bpl1dat_unalign;
+int spr_unalign_reg[2];
+uae_u16 spr_unalign_val[2];
+uae_u64 spr_unalign_val64[2];
+struct denise_spr { uae_u64 datab64_delayed, dataa64_delayed; } dspr[8];
+struct { int gfx_overscanmode; } currprefs;
+int delayed_fmode, bpldat_fmode, denise_bplfmode, denise_diwstrt, denise_diwstop;
+int denise_diwhigh2, denise_diwhigh, reswitch_unalign, hbstrt_denise_reg, hbstop_denise_reg;
+std::vector<uae_u64> effects;
+void effect(int kind, uae_u64 value = 0) { effects.insert(effects.end(), {uae_u64(kind), value}); }
+void update_color(int i, int v, int c2, int c3) {
+    effect(1, i); effect(2, uae_u32(v)); effect(3, c2); effect(4, c3);
+}
+void sprwrite(int r, uae_u32 v) { effect(5, r); effect(6, v); }
+void sprwrite_64_cck_aligned(int r, uae_u64 v) { effect(7, r); effect(8, v); }
+void expand_bplcon0_early(uae_u32 v) { effect(9, v); }
+void expand_bplcon4_bm(uae_u32 v) { effect(10, v); }
+void bpl1dat_enable_sprites() { effect(11); }
+void bpl1dat_enable_bpls() { effect(12); bpl1dat_trigger = true; }
+void spr_nearest() { effect(13); }
+void handle_strobes(denise_rga *r) { effect(14, r->rga); }
+void set_strlong() { effect(15); }
+void bpldat_docopy() { effect(16); }
+void update_fmode() { effect(17); }
+void select_lts() { effect(18); }
+void sprwrite_data_arm(int r, uae_u32 v) { effect(19, r); effect(20, v); }
+void expand_bplcon0(uae_u32 v) { effect(21, v); }
+void expand_bplcon1(uae_u32 v) { effect(22, v); }
+void expand_bplcon2(uae_u32 v) { effect(23, v); }
+void expand_bplcon3(uae_u32 v) { effect(24, v); }
+void calchdiw() { effect(25); }
+void expand_clxcon(uae_u32 v) { effect(26, v); }
+void expand_clxcon2(uae_u32 v) { effect(27, v); }
+void update_hblank() { effect(28); }
+void expand_bplcon4_spr(uae_u32 v) { effect(29, v); }
+int inject_index;
+void flush_fast_rga(uae_u32 line) {
+    effect(30, line); effect(31, denise_hcounter_new); effect(32, bplxdat_64[1]);
+    rga_denise[inject_index].v64 ^= 0xa5a50000deadbeefULL;
+}
+""" + "\n".join(function(drawing, sig) for sig in (
+            "static void expand_drga_early2x(", "static void expand_drga_early(",
+            "static void expand_drga_blanken(", "static void expand_drga(")) +
+            "\n" + denise_cck(drawing) + r"""
+// Frozen CCK order: no data-register predicate or optimized helper is shared.
+void reference_cck(int linecnt, int startpos, int i) {
+    const int idx1 = (i + startpos - 1) & DENISE_RGA_SLOT_MASK;
+    const int idx0 = (i + startpos) & DENISE_RGA_SLOT_MASK;
+    const int idxp = (i + startpos + 1) & DENISE_RGA_SLOT_MASK;
+    denise_hcounter_new = (denise_hcounter + 2) & 511;
+    flush_fast_rga(linecnt);
+    auto *rd = &rga_denise[idx1];
+    if (rd->line == linecnt) expand_drga(rd);
+    rd = &rga_denise[idx0];
+    if (rd->line == linecnt) expand_drga_early(rd);
+    if (rd->dr) {
+        uae_u32 f0;
+        if (debug_dma_ptr->denise_evt[1] & DENISE_EVENT_COPIED) {
+            f0 = debug_dma_ptr->denise_evt[1];
+        } else {
+            f0 = debug_dma_ptr->denise_evt[0];
+            debug_dma_ptr->denise_evt[1] = f0;
+            debug_dma_ptr->denise_evt_changed[1] = 0;
+        }
+        f0 &= ~(DENISE_EVENT_COPIED | DENISE_EVENT_UNKNOWN);
+        debug_dma_ptr = rd->dr;
+        debug_dma_ptr->dhpos[0] = denise_hcounter;
+        debug_dma_ptr->denise_evt[0] = f0;
+        debug_dma_ptr->denise_evt_changed[0] = 0;
+        debug_dma_ptr->denise_evt[1] = 0;
+        debug_dma_ptr->denise_evt_changed[1] = 0;
+        debug_dma_dhpos_odd = &debug_dma_ptr->dhpos[1];
+    }
+    rd = &rga_denise[idxp];
+    if (rd->line == linecnt) expand_drga_early2x(rd);
+    if (!aga_mode && ecs_denise) {
+        rd = &rga_denise[(i + startpos - 3) & DENISE_RGA_SLOT_MASK];
+        if (rd->line == linecnt) expand_drga_blanken(rd);
+    }
+}
+std::vector<uae_u64> run(int mode, int reg, int phase, bool aga, bool ecs,
+    uae_u32 flags, int line, int start, bool no_lol, bool debug_record) {
+    effects.clear();
+    aga_mode = aga; ecs_denise = ecs;
+    denise_hcounter = start ? 511 : 20; internal_pixel_cnt = 320;
+    denise_hcounter_new = -1; denise_hsync_offset = -1;
+    denise_hsync = denise_csync = denise_vsync = false;
+    no_denise_lol = no_lol; denise_strlong_seen = (flags & 1) != 0;
+    denise_lol_shift_enable = false; denise_lol_shift_prev = 2; agnus_lol = true;
+    denise_hdiw = (flags & 1) != 0; bpl1dat_trigger = false;
+    denise_vsync_bpl_detect = true; denise_vblank_active = false;
+    denise_csync_blanken = false; diwhigh_written = false;
+    buf1 = pixels + 8; buf2 = pixels + 40; gbuf = keys + 8; buf_d = 8;
+    xlinebuffer_start = pixels; xlinebuffer_end = pixels + 32;
+    for (auto& row : dtbuf) std::fill_n(row, 4, 0x123456u);
+    for (auto& s : dspr) s = {};
+    std::fill_n(spr_unalign_reg, 2, 0);
+    std::fill_n(spr_unalign_val, 2, 0);
+    std::fill_n(spr_unalign_val64, 2, 0);
+    aga_delayed_color_idx = 3; aga_delayed_color_val = 0x4321;
+    aga_delayed_color_con2 = 2; aga_delayed_color_con3 = 3;
+    bplcon2_denise = 5; bplcon3_denise = 6;
+    aga_unalign0 = aga_unalign1 = bpl1dat_unalign = 0;
+    currprefs.gfx_overscanmode = 0;
+    delayed_fmode = bpldat_fmode = 0; denise_bplfmode = 3;
+    denise_diwstrt = denise_diwstop = denise_diwhigh = denise_diwhigh2 = 0;
+    reswitch_unalign = hbstrt_denise_reg = hbstop_denise_reg = 0;
+    guarded_bplxdat[0] = 0x76543210fedcba98ULL;
+    guarded_bplxdat[9] = 0x89abcdef01234567ULL;
+    for (int p = 0; p < 8; ++p) {
+        bplxdat[p] = 0x12340000u + p;
+        bplxdat_64[p] = 0xfedcba9800000000ULL + p;
+    }
+    for (auto& r : rga_denise) { r = {}; r.rga = 0xffff; r.line = 6; }
+    for (auto& r : records) {
+        r.denise_evt[0] = 0x123;
+        r.denise_evt[1] = flags & 1 ? DENISE_EVENT_COPIED | DENISE_EVENT_UNKNOWN | 0x10 : 0;
+        r.denise_evt_changed[0] = r.denise_evt_changed[1] = 0x55;
+        r.dhpos[0] = r.dhpos[1] = -1;
+    }
+    debug_dma_ptr = &records[0]; debug_dma_dhpos_odd = &records[0].dhpos[1];
+    const int offsets[] = {0, -1, 1, -3};
+    auto& packet = rga_denise[(start + offsets[phase]) & 15];
+    packet.rga = reg; packet.line = line; packet.flags = flags;
+    packet.v64 = 0x1122334455667788ULL;
+    rga_denise[start & 15].dr = debug_record ? &records[1] : nullptr;
+    inject_index = (start - 1) & 15;
+    if (mode == 2) do_denise_cck<true>(7, start, 0);
+    else if (mode == 1) do_denise_cck(7, start, 0);
+    else reference_cck(7, start, 0);
+
+    assert(guarded_bplxdat[0] == 0x76543210fedcba98ULL);
+    assert(guarded_bplxdat[9] == 0x89abcdef01234567ULL);
+    // Independent address/width oracle includes BPL1's separate triggering path.
+    for (int p = 0; p < 8; ++p) {
+        const bool wrote = phase == 1 && line == 7 && reg == 0x110 + p * 2;
+        assert(bplxdat_64[p] == (wrote && aga ? packet.v64 : 0xfedcba9800000000ULL + p));
+        assert(bplxdat[p] == (wrote && !aga ? packet.v : 0x12340000u + p));
+        effects.insert(effects.end(), {bplxdat_64[p], bplxdat[p],
+            dspr[p].dataa64_delayed, dspr[p].datab64_delayed});
+    }
+    for (int p = 0; p < 2; ++p) {
+        effects.insert(effects.end(), {uae_u64(spr_unalign_reg[p]),
+            spr_unalign_val[p], spr_unalign_val64[p]});
+        const auto& r = records[p];
+        effects.insert(effects.end(), {r.denise_evt[0], r.denise_evt[1],
+            r.denise_evt_changed[0], r.denise_evt_changed[1], uae_u64(r.dhpos[0]), uae_u64(r.dhpos[1])});
+        for (auto v : dtbuf[p]) effects.push_back(v);
+    }
+    effects.insert(effects.end(), {uae_u64(buf1 - pixels), uae_u64(buf2 - pixels),
+        uae_u64(gbuf - keys), uae_u64(debug_dma_ptr - records),
+        uae_u64(debug_dma_dhpos_odd == &records[1].dhpos[1])});
+    for (int v : {int(denise_hsync), int(denise_csync), int(denise_vsync),
+        denise_hsync_offset, denise_hcounter_new, int(agnus_lol), int(denise_lol_shift_enable),
+        denise_lol_shift_prev, buf_d, int(bpl1dat_trigger), int(denise_vsync_bpl_detect),
+        int(denise_csync_blanken), int(diwhigh_written), aga_delayed_color_idx, aga_delayed_color_val,
+        aga_delayed_color_con2, aga_delayed_color_con3, aga_unalign0, aga_unalign1, bpl1dat_unalign,
+        delayed_fmode, bpldat_fmode, denise_diwstrt, denise_diwstop, denise_diwhigh,
+        denise_diwhigh2, reswitch_unalign, hbstrt_denise_reg, hbstop_denise_reg})
+        effects.push_back(uae_u64(v));
+    return effects;
+}
+int main() {
+    std::vector<int> regs = {0, 0xffff, 0x02c, 0x038, 0x03a, 0x03c, 0x03e,
+        0x08e, 0x090, 0x098, 0x100, 0x102, 0x104, 0x106, 0x10c,
+        0x140, 0x144, 0x146, 0x180, 0x1be, 0x1c4, 0x1c6, 0x1e4, 0x1fc};
+    for (int reg = 0x10e; reg <= 0x120; ++reg) regs.push_back(reg);
+    for (int reg : regs)
+    for (int phase = 0; phase < 4; ++phase)
+    for (bool aga : {false, true})
+    for (bool ecs : {false, true})
+    for (uae_u32 flags : {0u, 15u, 0x40u, 0xc0u, 0x30u})
+    for (int line : {6, 7, 8})
+    for (int start : {0, 15})
+    for (bool no_lol : {false, true})
+    for (bool debug_record : {false, true}) {
+        const auto expected = run(0, reg, phase, aga, ecs, flags, line, start, no_lol, debug_record);
+        assert(run(1, reg, phase, aga, ecs, flags, line, start, no_lol, debug_record) == expected);
+        assert(run(2, reg, phase, aga, ecs, flags, line, start, no_lol, debug_record) == expected);
+    }
+}
+""")
+
     def test_denise_fast_queue_order_width_and_publication(self):
         text = source("src/drawing.cpp")
         registers = source("src/include/custom.h")
@@ -1667,6 +3276,7 @@ int main() {
         indices = text.index("static std::atomic<int> rga_denise_fast_read")
         indices_end = text.index(";", text.index("static struct denise_rga rga_denise_fast", indices)) + 1
         run_cpp(r"""
+#define NOINLINE __attribute__((noinline))
 using nln_how = int;
 struct linestate;
 """ + registers[start:end] + "\n" + text[queue_start:queue_end] + "\n" +
@@ -1712,7 +3322,8 @@ bool waitqueue_nolock() { return true; }
 void addtowritequeue() {}
 void updatelinedata(int) {}
 """ + "\n".join(function(text, signature) for signature in (
-            "static void flush_sprite_writes(", "static void flush_fast_rga(",
+            "static void flush_sprite_writes(", "static NOINLINE void flush_fast_rga_pending(",
+            "static void flush_fast_rga(",
             "static void denise_update_reg(", "bool denise_update_reg_queued(",
             "void denise_update_reg_queue(")) + r"""
 int main() {

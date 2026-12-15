@@ -165,11 +165,8 @@ static void pipelined_custom_write(evfunc2 func, uae_u16 v, uae_u16 cck)
 	}
 	write_log("pipelined_custom_write overflow!\n");
 }
-static void handle_pipelined_custom_write(bool now)
+static NOINLINE void handle_pipelined_custom_write_active(bool now)
 {
-	if (!pfunc_active_count) {
-		return;
-	}
 	for (int i = 0 ; i < MAX_PIPELINE_REG; i++) {
 		struct pipeline_func *p = &pfunc[i];
 		if (p->func) {
@@ -182,6 +179,14 @@ static void handle_pipelined_custom_write(bool now)
 			}
 		}
 	}
+}
+
+static void handle_pipelined_custom_write(bool now)
+{
+	if (!pfunc_active_count) {
+		return;
+	}
+	handle_pipelined_custom_write_active(now);
 }
 
 static uae_u32 rga_slot_in_offset, rga_slot_first_offset, rga_slot_out_offset;
@@ -4922,7 +4927,17 @@ static bool framewait(void)
 		idletime += tnow - start;
 		curr_time = tnow;
 		vsyncmintime = curr_time;
-		vsyncmaxtime = vsyncwaittime = curr_time + vstb;
+		frame_time_t next = curr_time + vstb;
+#ifdef AMIBERRY
+		// Keep the software clock on its original cadence. Starting each
+		// period at wake-up adds scheduler jitter to every frame. Rebase
+		// after a stall rather than chasing more than 2 ms of lost time.
+		const frame_time_t late = curr_time - vsyncwaittime;
+		if (!cpu_threaded_run && !currprefs.turbo_emulation &&
+			late > 0 && late <= syncbase / 500 && late < vstb / 2)
+			next -= late;
+#endif
+		vsyncmaxtime = vsyncwaittime = next;
 		if (frame_rendered) {
 			show_screen(0, 0);
 			t += read_processor_time() - curr_time;
@@ -9700,7 +9715,11 @@ static void generate_bpl(bool clock)
 	}
 }
 
-static void decide_bpl(int hpos)
+#if defined(__GNUC__)
+static inline __attribute__((always_inline)) void decide_bpl(int hpos)
+#else
+STATIC_INLINE void decide_bpl(int hpos)
+#endif
 {
 	bool diw = vdiwstate == diw_states::DIW_waiting_stop;
 	evt_t cyc = get_cycles();
@@ -10012,7 +10031,7 @@ static void generate_sprites(int num, int slot)
 
 #define PAULA_DMAL_OFFSET 5
 
-static void process_dmal(uae_u32 v)
+static NOINLINE void process_dmal(uae_u32 v)
 {
 	uae_u32 dmalt;
 	dmalt = audio_dmal();
@@ -11991,7 +12010,7 @@ static void check_hsyncs_hardwired(void)
 	}
 }
 
-static void check_hsyncs_programmed(void)
+static NOINLINE void check_hsyncs_programmed(void)
 {
 	int hp = agnus_hpos;
 	int hhp = beamcon0_dual ? hhpos : agnus_hpos;
