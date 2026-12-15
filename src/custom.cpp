@@ -426,7 +426,6 @@ static evt_t cop1lc2_cck, cop2lc2_cck;
 static bool agnus_phsync, agnus_phblank;
 static evt_t agnus_phblank_start_tmp, agnus_phblank_start, agnus_phblank_end, agnus_hsync_start, agnus_vsync_start;
 static int hsync_ccks;
-static int current_linear_hs_hb_dist;
 static evt_t agnus_hsstrt_cck, agnus_hsstop_cck;
 static int agnus_hslen_cck, agnus_hslen_cck_prev, agnus_hslen_cck_cnt, current_agnus_hslen_cck;
 static evt_t agnus_phsstrt_cck, agnus_phsstop_cck;
@@ -10121,7 +10120,7 @@ static void handle_dmal(void)
 		if (agnus_dmal_shifter & (DMAL_DSK0 | DMAL_DSK1 | DMAL_DSK2)) {
 			for (int nr = 0; nr < 3; nr++) {
 				if (agnus_dmal_shifter & (DMAL_DSK0 << nr)) {
-					uaecptr *pt = disk_getpt();
+					uaecptr *pt = disk_getpt(true);
 					// second bit is read/write
 					rga = write_rga_alloc(RGA_SLOT_IN, CYCLE_DISK, paula_dmal_2nd_bit ? 0x26 : 0x08, pt, agnus_dmal_alloc);
 					rga->dskdat = (paula_dmal_2nd_bit ? 0x100 : 0) | nr;
@@ -10454,10 +10453,11 @@ static void check_vsyncs_fast(void)
 			count_hsyncs(hsstrt, hsstop);
 		}
 	} else {
-		agnus_hsync_start = get_cck_cycles() + 0x18;
+		agnus_hsync_start = get_cck_cycles() + 18;
+		agnus_hsstrt_cck = agnus_hsync_start;
 		count_hsyncs(18, 35);
 	}
-	agnus_hsstrt_cck = get_cck_cycles();
+	agnus_phblank_start_tmp = get_cck_cycles() + hbstrt_cck;
 	hsync_ccks = maxhpos_short;
 	if (programmed_register_accessed_v && programmed_register_accessed_h) {
 		if (hcenter < maxhpos) {
@@ -11332,7 +11332,7 @@ static void do_imm_dmal(void)
 				dmal_emu_audio(&r, nr);
 				*pt += 2;
 				if (dmalbits & 1) {
-					*pt = audio_getloadpt(nr);
+					*pt = audio_getloadpt(nr, false);
 				}
 			}
 		}
@@ -11345,7 +11345,7 @@ static void do_imm_dmal(void)
 			if (dmalbits & 2) {
 				int w = (dmalbits & 1) != 0;
 				struct rgabuf r = { 0 };
-				uaecptr *pt = disk_getpt();
+				uaecptr *pt = disk_getpt(false);
 				r.pv = *pt;
 				if (dmal_emu_disk(&r, nr, w, true)) {
 					*pt += 2;
@@ -12104,7 +12104,6 @@ static NOINLINE void check_hsyncs_programmed(void)
 		agnus_phblank_start = agnus_phblank_start_tmp;
 		if (!agnus_vb_active) {
 			int len = get_cck_cycles_sub(agnus_phblank_end, agnus_phblank_start);
-			current_linear_hs_hb_dist = get_cck_cycles_sub(agnus_phblank_end, agnus_hsstrt_cck);
 			if (hblen_display_tmp > 0 && hblen_display_tmp == len) {
 				hblen_cnt++;
 				if (hblen_cnt > maxvpos / 8) {
@@ -12417,7 +12416,7 @@ static void handle_rga_out(void)
 				pt += 2;
 			}
 			if (r->auddat & 0x100) {
-				pt = audio_getloadpt(num);
+				pt = audio_getloadpt(num, true);
 			}
 			*r->p = pt;
 			r->pv = pt;
