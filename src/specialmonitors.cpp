@@ -99,6 +99,14 @@ static bool specialmonitor_setresolution(struct vidbuffer *src, struct vidbuffer
 		src->outwidth = width;
 		src->outheight = height;
 		src->hardwiredpositioning = !nativeposition;
+	} else {
+		// target_graphics_buffer_update() sizes a monitor from its inbuffer;
+		// the source frame on the main monitor keeps its own size.
+		struct vidbuffer *dstin = adisplays[dst->monitor_id].gfxvidinfo.inbuffer;
+		if (dstin) {
+			dstin->outwidth = width;
+			dstin->outheight = height;
+		}
 	}
 	dst->outwidth = width;
 	dst->outheight = height;
