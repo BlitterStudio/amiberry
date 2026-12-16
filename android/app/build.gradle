@@ -222,7 +222,7 @@ dependencies {
     // Firebase Crashlytics (crash reporting for JVM + native)
     // Only included when google-services.json is present
     if (hasFirebase) {
-        implementation platform('com.google.firebase:firebase-bom:33.8.0')
+        implementation platform('com.google.firebase:firebase-bom:35.3.0')
         implementation 'com.google.firebase:firebase-crashlytics'
         implementation 'com.google.firebase:firebase-crashlytics-ndk'
     }
