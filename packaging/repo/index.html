@@ -264,7 +264,12 @@
                     </tr>
                     <tr>
                         <td>Fedora</td>
-                        <td>44</td>
+                        <td>45</td>
+                        <td>dnf</td>
+                    </tr>
+                    <tr>
+                        <td>AlmaLinux</td>
+                        <td>10 (x86_64, x86_64_v2, aarch64)</td>
                         <td>dnf</td>
                     </tr>
                 </tbody>
@@ -303,6 +308,32 @@ sudo apt install amiberry</code>
                     <li>Download the repository configuration:
                         <div class="code-block">
                             <code>sudo curl -fsSL https://packages.amiberry.com/rpm/amiberry.repo -o /etc/yum.repos.d/amiberry.repo</code>
+                        </div>
+                    </li>
+                    <li>Import the GPG signing key:
+                        <div class="code-block">
+                            <code>sudo rpm --import https://packages.amiberry.com/gpg.asc</code>
+                        </div>
+                    </li>
+                    <li>Install Amiberry:
+                        <div class="code-block">
+                            <code>sudo dnf install amiberry</code>
+                        </div>
+                    </li>
+                </ol>
+            </div>
+            
+            <div class="manual-section">
+                <h3>AlmaLinux 10 (EL10)</h3>
+                <ol>
+                    <li>Enable EPEL (required for runtime dependencies such as FFmpeg and PortMidi):
+                        <div class="code-block">
+                            <code>sudo dnf install -y epel-release</code>
+                        </div>
+                    </li>
+                    <li>Download the EL10 repository configuration:
+                        <div class="code-block">
+                            <code>sudo curl -fsSL https://packages.amiberry.com/rpm/el10/amiberry.repo -o /etc/yum.repos.d/amiberry.repo</code>
                         </div>
                     </li>
                     <li>Import the GPG signing key:

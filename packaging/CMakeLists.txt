@@ -22,6 +22,7 @@ if(VERSION_PRE_RELEASE)
     set(CPACK_RPM_PACKAGE_RELEASE "0.pre${VERSION_PRE_RELEASE}")
 else()
     set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+    set(CPACK_RPM_PACKAGE_VERSION "${PROJECT_VERSION}")
 endif()
 
 # Append distro codename suffix for Linux packages when DISTRO_CODENAME is set.

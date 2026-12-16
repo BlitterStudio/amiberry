@@ -149,30 +149,39 @@ jobs:
 
       - name: Extract .rpm packages from zips
         run: |
-          mkdir -p /tmp/rpms/x86_64 /tmp/rpms/aarch64
+          mkdir -p /tmp/rpms/x86_64 /tmp/rpms/aarch64 \
+            /tmp/rpms/el10/x86_64 /tmp/rpms/el10/x86_64_v2 /tmp/rpms/el10/aarch64
           for zipfile in /tmp/release-assets/*.zip; do
             echo "Processing: $zipfile"
             zipname=$(basename "$zipfile" .zip)
-            if echo "$zipname" | grep -q "aarch64"; then
+            if echo "$zipname" | grep -q "fedora-aarch64"; then
               unzip -j "$zipfile" "*.rpm" -d /tmp/rpms/aarch64/ 2>/dev/null || true
-            elif echo "$zipname" | grep -q "x86_64\|fedora-x86"; then
+            elif echo "$zipname" | grep -q "fedora-x86_64\|fedora-x86"; then
               unzip -j "$zipfile" "*.rpm" -d /tmp/rpms/x86_64/ 2>/dev/null || true
+            elif echo "$zipname" | grep -q "almalinux-x86_64_v2"; then
+              unzip -j "$zipfile" "*.rpm" -d /tmp/rpms/el10/x86_64_v2/ 2>/dev/null || true
+            elif echo "$zipname" | grep -q "almalinux-x86_64"; then
+              unzip -j "$zipfile" "*.rpm" -d /tmp/rpms/el10/x86_64/ 2>/dev/null || true
+            elif echo "$zipname" | grep -q "almalinux-aarch64"; then
+              unzip -j "$zipfile" "*.rpm" -d /tmp/rpms/el10/aarch64/ 2>/dev/null || true
             fi
           done
           echo "Extracted RPM files:"
-          ls -la /tmp/rpms/x86_64/ /tmp/rpms/aarch64/ 2>/dev/null || echo "No RPM files found"
+          ls -la /tmp/rpms/x86_64/ /tmp/rpms/aarch64/ \
+            /tmp/rpms/el10/x86_64/ /tmp/rpms/el10/x86_64_v2/ /tmp/rpms/el10/aarch64/ 2>/dev/null || echo "No RPM files found"
 
       - name: Fetch existing RPM repository (stateless CI fix)
         run: |
           PAGES_URL="https://packages.amiberry.com"
-          mkdir -p /tmp/rpms/x86_64 /tmp/rpms/aarch64
-          for arch in x86_64 aarch64; do
-            primary_url="${PAGES_URL}/rpm/${arch}/repodata/primary.xml.gz"
-            if curl -sf --max-time 10 "$primary_url" -o /tmp/primary-${arch}.xml.gz 2>/dev/null; then
-              echo "Found existing repo for ${arch}"
-              gunzip -c /tmp/primary-${arch}.xml.gz | grep -oP '(?<=href=")[^"]+\.rpm' | while read -r rpmfile; do
-                rpm_url="${PAGES_URL}/rpm/${arch}/${rpmfile}"
-                dest="/tmp/rpms/${arch}/$(basename "$rpmfile")"
+          for feed in x86_64 aarch64 el10/x86_64 el10/x86_64_v2 el10/aarch64; do
+            mkdir -p "/tmp/rpms/${feed}"
+            feed_slug=$(echo "$feed" | tr '/' '-')
+            primary_url="${PAGES_URL}/rpm/${feed}/repodata/primary.xml.gz"
+            if curl -sf --max-time 10 "$primary_url" -o "/tmp/primary-${feed_slug}.xml.gz" 2>/dev/null; then
+              echo "Found existing repo for ${feed}"
+              gunzip -c "/tmp/primary-${feed_slug}.xml.gz" | grep -oP '(?<=href=")[^"]+\.rpm' | while read -r rpmfile; do
+                rpm_url="${PAGES_URL}/rpm/${feed}/${rpmfile}"
+                dest="/tmp/rpms/${feed}/$(basename "$rpmfile")"
                 curl -sf --max-time 30 "$rpm_url" -o "$dest" 2>/dev/null && echo "  Restored: $rpmfile" || true
               done
             fi
@@ -185,10 +194,10 @@ jobs:
           echo "%_signature gpg" > ~/.rpmmacros
           echo "%_gpg_name ${GPG_KEY_ID}" >> ~/.rpmmacros
           echo "%__gpg_sign_cmd %{__gpg} gpg --batch --pinentry-mode loopback --no-verbose --no-armor --no-secmem-warning --digest-algo sha256 -u '%{_gpg_name}' -sbo %{__signature_filename} %{__plaintext_filename}" >> ~/.rpmmacros
-          for arch in x86_64 aarch64; do
-            if ls /tmp/rpms/${arch}/*.rpm 2>/dev/null; then
-              for rpm_file in /tmp/rpms/${arch}/*.rpm; do
-                echo "Signing: $(basename "$rpm_file")"
+          for feed in x86_64 aarch64 el10/x86_64 el10/x86_64_v2 el10/aarch64; do
+            if ls /tmp/rpms/${feed}/*.rpm 2>/dev/null; then
+              for rpm_file in /tmp/rpms/${feed}/*.rpm; do
+                echo "Signing: ${feed}/$(basename "$rpm_file")"
                 rpmsign --addsign "$rpm_file"
               done
             fi
@@ -197,10 +206,10 @@ jobs:
       - name: Verify RPM signatures
         run: |
           rpm --import packaging/repo/gpg.asc
-          for arch in x86_64 aarch64; do
-            if ls /tmp/rpms/${arch}/*.rpm 2>/dev/null; then
-              for rpm_file in /tmp/rpms/${arch}/*.rpm; do
-                echo "Verifying: $(basename "$rpm_file")"
+          for feed in x86_64 aarch64 el10/x86_64 el10/x86_64_v2 el10/aarch64; do
+            if ls /tmp/rpms/${feed}/*.rpm 2>/dev/null; then
+              for rpm_file in /tmp/rpms/${feed}/*.rpm; do
+                echo "Verifying: ${feed}/$(basename "$rpm_file")"
                 rpm --checksig "$rpm_file"
               done
             fi
@@ -208,23 +217,23 @@ jobs:
 
       - name: Create YUM repository metadata
         run: |
-          for arch in x86_64 aarch64; do
-            mkdir -p /tmp/yum-repo/${arch}
-            if ls /tmp/rpms/${arch}/*.rpm 2>/dev/null; then
-              cp /tmp/rpms/${arch}/*.rpm /tmp/yum-repo/${arch}/
+          for feed in x86_64 aarch64 el10/x86_64 el10/x86_64_v2 el10/aarch64; do
+            mkdir -p "/tmp/yum-repo/${feed}"
+            if ls /tmp/rpms/${feed}/*.rpm 2>/dev/null; then
+              cp /tmp/rpms/${feed}/*.rpm "/tmp/yum-repo/${feed}/"
             fi
-            createrepo_c /tmp/yum-repo/${arch}/
-            echo "Created repodata for ${arch}:"
-            ls -la /tmp/yum-repo/${arch}/repodata/
+            createrepo_c "/tmp/yum-repo/${feed}/"
+            echo "Created repodata for ${feed}:"
+            ls -la "/tmp/yum-repo/${feed}/repodata/"
           done
 
       - name: Sign RPM repository metadata
         run: |
-          for arch in x86_64 aarch64; do
-            repomd="/tmp/yum-repo/${arch}/repodata/repomd.xml"
+          for feed in x86_64 aarch64 el10/x86_64 el10/x86_64_v2 el10/aarch64; do
+            repomd="/tmp/yum-repo/${feed}/repodata/repomd.xml"
             if [ -f "$repomd" ]; then
               gpg --batch --yes --detach-sign --armor "$repomd"
-              echo "Signed repomd.xml for ${arch}"
+              echo "Signed repomd.xml for ${feed}"
             fi
           done
 
@@ -277,8 +286,12 @@ jobs:
           # User-facing files
           [ -f packaging/repo/install.sh ] && cp packaging/repo/install.sh /tmp/pages-deploy/
           [ -f packaging/repo/index.html ] && cp packaging/repo/index.html /tmp/pages-deploy/
-          # DNF .repo file at well-known URL
+          # DNF .repo files at well-known URLs
           [ -f packaging/repo/amiberry.repo ] && cp packaging/repo/amiberry.repo /tmp/pages-deploy/rpm/amiberry.repo
+          if [ -f packaging/repo/amiberry-el10.repo ]; then
+            mkdir -p /tmp/pages-deploy/rpm/el10
+            cp packaging/repo/amiberry-el10.repo /tmp/pages-deploy/rpm/el10/amiberry.repo
+          fi
           echo "Deployment directory contents:"
           find /tmp/pages-deploy -type f | sort
 

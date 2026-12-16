@@ -1,48 +1,52 @@
 %global _hardened_build 1
-%global debug_package %{nil}
+
+%bcond_with static_sdl_image
+%bcond_without libenet
+
+%global sdl3_image_version 3.2.0
 
 Name:           amiberry
-Version:        8.6.0
-Release:        1%{?dist}
+Version:        %{?amiberry_version}%{!?amiberry_version:8.6.0}
+Release:        %{?amiberry_release}%{!?amiberry_release:1}%{?dist}
 Summary:        Optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms
 
 License:        GPL-3.0-or-later
 URL:            https://amiberry.com
 Source0:        https://github.com/BlitterStudio/amiberry/archive/refs/tags/v%{version}.tar.gz#/%{name}-%{version}.tar.gz
+%if %{with static_sdl_image}
+Source1:        https://github.com/libsdl-org/SDL_image/releases/download/release-%{sdl3_image_version}/SDL3_image-%{sdl3_image_version}.tar.gz
+%endif
 
 BuildRequires:  cmake >= 3.20
 BuildRequires:  ninja-build
+BuildRequires:  gcc
 BuildRequires:  gcc-c++
+BuildRequires:  pkgconfig
 BuildRequires:  flac-devel
 BuildRequires:  libmpeg2-devel
 BuildRequires:  ffmpeg-free-devel
 BuildRequires:  libwebp-devel
 BuildRequires:  libpng-devel
+BuildRequires:  SDL3-devel
+%if %{without static_sdl_image}
 BuildRequires:  SDL3_image-devel
+%endif
 BuildRequires:  alsa-lib-devel
+BuildRequires:  dbus-devel
+BuildRequires:  mesa-libGL-devel
+BuildRequires:  wayland-devel
+BuildRequires:  zlib-devel
 BuildRequires:  mpg123-devel
 BuildRequires:  portmidi-devel
 BuildRequires:  libserialport-devel
+%if %{with libenet}
 BuildRequires:  enet-devel
+%endif
 BuildRequires:  libpcap-devel
 BuildRequires:  libzstd-devel
 BuildRequires:  libcurl-devel
 BuildRequires:  openssl-devel >= 3.0
 BuildRequires:  json-devel
-
-Requires:       glibc
-Requires:       libstdc++
-Requires:       SDL3
-Requires:       SDL3_image
-Requires:       flac
-Requires:       libwebp
-Requires:       mpg123
-Requires:       zlib
-Requires:       libcurl
-Requires:       zstd
-Requires:       libserialport
-Requires:       portmidi
-Requires:       enet
 
 %description
 Amiberry is an optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms.
@@ -52,33 +56,55 @@ titles, RetroArch integration, custom controller mappings, and more.
 
 %prep
 %autosetup -n %{name}-%{version}
+%if %{with static_sdl_image}
+mkdir -p _static_deps
+tar xzf %{SOURCE1} -C _static_deps
+%endif
 
 %build
+%if %{with static_sdl_image}
+_deps_prefix="$PWD/_static_deps/install"
+cmake -S "_static_deps/SDL3_image-%{sdl3_image_version}" -B "_static_deps/build-sdl3-image" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$_deps_prefix" \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DSDLIMAGE_VENDORED=OFF \
+    -DSDLIMAGE_DEPS_SHARED=OFF \
+    -DSDLIMAGE_TESTS=OFF \
+    -DSDLIMAGE_SAMPLES=OFF \
+    -DSDLIMAGE_AVIF=OFF \
+    -DSDLIMAGE_JXL=OFF \
+    -DSDLIMAGE_TIF=OFF
+cmake --build "_static_deps/build-sdl3-image" %{?_smp_mflags}
+cmake --install "_static_deps/build-sdl3-image"
+%endif
 %cmake \
     -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
+    -DWITH_STRIP=OFF \
+    -DUSE_LIBSERIALPORT=ON \
+    -DUSE_FFMPEG=ON \
+%if %{with static_sdl_image}
+    -DCMAKE_PREFIX_PATH="$_deps_prefix" \
+%endif
+%if %{without libenet}
+    -DUSE_LIBENET=OFF \
+%endif
+%if 0%{?qemu_uae_plugin:1}
+    -DQEMU_UAE_PLUGIN=%{qemu_uae_plugin} \
+%endif
     -DCMAKE_INSTALL_PREFIX=%{_prefix}
 %cmake_build
 
 %install
 %cmake_install
 
-%post
-%{_bindir}/update-desktop-database 2>/dev/null || :
-%{_bindir}/update-mime-database %{_datadir}/mime 2>/dev/null || :
-touch --no-create %{_datadir}/icons/hicolor 2>/dev/null || :
-%{_bindir}/gtk-update-icon-cache %{_datadir}/icons/hicolor 2>/dev/null || :
-
-%postun
-%{_bindir}/update-desktop-database 2>/dev/null || :
-%{_bindir}/update-mime-database %{_datadir}/mime 2>/dev/null || :
-if [ $1 -eq 0 ] ; then
-    touch --no-create %{_datadir}/icons/hicolor 2>/dev/null || :
-    %{_bindir}/gtk-update-icon-cache %{_datadir}/icons/hicolor 2>/dev/null || :
-fi
-
 %files
 %license LICENSE
+%if %{with static_sdl_image}
+%license packaging/licences/texts/Zlib.txt
+%endif
 %doc %{_docdir}/amiberry/
 %{_bindir}/amiberry
 %{_libdir}/amiberry/
@@ -87,7 +113,7 @@ fi
 %{_datadir}/icons/hicolor/*/apps/amiberry.png
 %{_datadir}/metainfo/Amiberry.metainfo.xml
 %{_datadir}/mime/packages/amiberry.xml
-%{_mandir}/man1/amiberry.1.gz
+%{_mandir}/man1/amiberry.1*
 
 %changelog
 * Mon Nov 16 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.0-1
