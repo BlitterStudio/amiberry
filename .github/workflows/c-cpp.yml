@@ -39,8 +39,10 @@ on:
 
 # Cancel older in-progress runs for the same branch/PR ref.
 # This reduces wasted CI minutes when multiple pushes happen quickly.
+# A dispatch of a single job gets its own group: it skips create-release,
+# so it must not cancel a full build of the same ref, such as a release tag.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.job != 'all' && format('-{0}', inputs.job) || '' }}
   cancel-in-progress: true
 
 # Set least-privilege defaults for all jobs
