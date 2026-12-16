@@ -778,7 +778,7 @@ jobs:
         run: sudo apt-get install -y ccache
 
       - name: Cache ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.ccache
           key: ${{ runner.os }}-${{ matrix.name }}-ccache-${{ github.ref }}-${{ github.sha }}
@@ -787,7 +787,7 @@ jobs:
             ${{ runner.os }}-${{ matrix.name }}-ccache-
 
       - name: Cache apt packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: /var/cache/apt/archives
           key: ${{ runner.os }}-${{ matrix.name }}-apt-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/c-cpp.yml') }}
@@ -1452,7 +1452,7 @@ jobs:
           submodules: recursive
 
       - name: Cache ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.ccache
           key: ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-${{ github.ref }}-${{ github.sha }}
@@ -1558,7 +1558,7 @@ jobs:
 
       - name: Cache llvm-mingw toolchain
         id: cache-llvm-mingw
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # Under runner.temp rather than a fixed C:/ path: actions/cache
           # stores paths relative to the workspace, and some runners keep
@@ -1598,7 +1598,7 @@ jobs:
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Cache vcpkg installed packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: out/build/windows-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
@@ -1930,7 +1930,7 @@ jobs:
 
       - name: Cache llvm-mingw toolchain
         id: cache-llvm-mingw
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # See build-windows: the workspace drive differs between runners.
           path: ${{ runner.temp }}/llvm-mingw-toolchain
@@ -1968,7 +1968,7 @@ jobs:
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Cache vcpkg installed packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: out/build/windows-arm64-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
