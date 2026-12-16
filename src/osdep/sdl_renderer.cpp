@@ -121,6 +121,10 @@ static SDL_PixelFormat opaque_texture_format(const SDL_PixelFormat fmt)
 		return SDL_PIXELFORMAT_XBGR8888;
 	case SDL_PIXELFORMAT_ARGB8888:
 		return SDL_PIXELFORMAT_XRGB8888;
+	case SDL_PIXELFORMAT_RGBA8888:
+		return SDL_PIXELFORMAT_RGBX8888;
+	case SDL_PIXELFORMAT_BGRA8888:
+		return SDL_PIXELFORMAT_BGRX8888;
 	default:
 		return fmt;
 	}
