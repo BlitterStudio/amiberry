@@ -1812,6 +1812,17 @@ static uae_u32 *mmu030fixup_rte_areg(int reg, uae_u16 sr)
 }
 #endif
 
+#if MMU030_REG_FIXUP
+// The address register step of a recorded (An)+ or -(An) side effect: the
+// operand size, negative for -(An). The size is shifted as a positive value,
+// because shifting a negative int left is undefined before C++20.
+static int mmu030fixupdelta(uae_u8 data)
+{
+	const int size = 1 << ((data >> 3) & 3);
+	return (data & (1 << 5)) ? -size : size;
+}
+#endif
+
 // dir 0: the fault is being framed, in the mode of the faulting instruction;
 // sr is not used.
 // dir 1: the frame is being resumed by RTE, sr is the SR it restores.
@@ -1821,10 +1832,9 @@ static void mmu030fixupmod(uae_u8 data, int dir, int idx, uae_u16 sr)
 	if (!data)
 		return;
 	int reg = data & 7;
-	int adj = (data & (1 << 5)) ? -1 : 1;
+	int adj = mmu030fixupdelta(data);
 	if (dir)
 		adj = -adj;
-	adj <<= (data >> 3) & 3;
 	uae_u32 *areg = dir ? mmu030fixup_rte_areg(reg, sr) : &m68k_areg(regs, reg);
 	*areg += adj;
 	if (idx >= 0) {
@@ -1844,8 +1854,7 @@ static void mmu030fixupundo(uae_u8 data, int idx)
 	if (!data)
 		return;
 	int reg = data & 7;
-	int adj = (data & (1 << 5)) ? -1 : 1;
-	adj <<= (data >> 3) & 3;
+	int adj = mmu030fixupdelta(data);
 	m68k_areg(regs, reg) -= adj;
 	mmufixup[idx].value -= adj;
 }
