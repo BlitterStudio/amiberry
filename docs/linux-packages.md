@@ -99,7 +99,8 @@ sudo dnf update amiberry
 Amiberry on AlmaLinux 10 requires the EPEL repository for runtime dependencies (such as FFmpeg and PortMidi):
 
 ```bash
-# Enable EPEL
+# Enable EPEL (on RHEL 10 itself, install
+# https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm instead)
 sudo dnf install -y epel-release
 
 # Add repository

@@ -270,9 +270,15 @@ else
             exit 1
         fi
 
-        # Runtime dependencies (such as FFmpeg and PortMidi) come from EPEL
+        # Runtime dependencies (such as FFmpeg and PortMidi) come from EPEL.
+        # RHEL's own repositories do not carry epel-release; EPEL publishes
+        # it as a release RPM instead.
         echo "Enabling EPEL repository..."
-        dnf install -y epel-release
+        if [ "$ID" = "rhel" ]; then
+            dnf install -y "https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm"
+        else
+            dnf install -y epel-release
+        fi
 
         # Install curl if not available
         if ! command -v curl >/dev/null 2>&1; then
