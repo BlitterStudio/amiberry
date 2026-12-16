@@ -81,8 +81,11 @@ platforms your product depends on exist because of community and corporate suppo
 
 ```bash
 curl -fsSL https://packages.amiberry.com/install.sh | sudo sh
-sudo apt install amiberry
+sudo apt install amiberry    # Debian, Ubuntu, Raspberry Pi OS
+sudo dnf install amiberry    # Fedora, AlmaLinux/Rocky Linux/RHEL 10
 ```
+
+See the [Linux package guide](https://amiberry.com/linux-packages) for supported releases and manual setup.
 
 Also available via [PPA](https://launchpad.net/~midwan-a/+archive/ubuntu/amiberry) · [COPR](https://copr.fedorainfracloud.org/coprs/midwan/amiberry/) · [Flatpak](https://flathub.org/apps/com.blitterstudio.amiberry) · [AUR](https://aur.archlinux.org/packages/amiberry) · [.deb/.rpm](https://github.com/BlitterStudio/amiberry/releases/latest).
 

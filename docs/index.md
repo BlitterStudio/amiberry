@@ -130,7 +130,8 @@ Choose your platform and start emulating in minutes.
     <h3>🐧 Linux</h3>
     <p>Install via the official package repository:</p>
     <pre><code>curl -fsSL https://packages.amiberry.com/install.sh | sudo sh
-sudo apt install amiberry</code></pre>
+sudo apt install amiberry    # Debian, Ubuntu, Raspberry Pi OS
+sudo dnf install amiberry    # Fedora, AlmaLinux/Rocky Linux/RHEL 10</code></pre>
     <p class="platform-alt">
       Also available via
       <a href="https://launchpad.net/~midwan-a/+archive/ubuntu/amiberry">PPA</a> ·
