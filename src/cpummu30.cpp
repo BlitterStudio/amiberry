@@ -1812,6 +1812,17 @@ static uae_u32 *mmu030fixup_rte_areg(int reg, uae_u16 sr)
 }
 #endif
 
+#if MMU030_REG_FIXUP
+// The address register step of a recorded (An)+ or -(An) side effect: the
+// operand size, negative for -(An). The size is shifted as a positive value,
+// because shifting a negative int left is undefined before C++20.
+static int mmu030fixupdelta(uae_u8 data)
+{
+	const int size = 1 << ((data >> 3) & 3);
+	return (data & (1 << 5)) ? -size : size;
+}
+#endif
+
 // dir 0: the fault is being framed, in the mode of the faulting instruction;
 // sr is not used.
 // dir 1: the frame is being resumed by RTE, sr is the SR it restores.
@@ -1821,10 +1832,9 @@ static void mmu030fixupmod(uae_u8 data, int dir, int idx, uae_u16 sr)
 	if (!data)
 		return;
 	int reg = data & 7;
-	int adj = (data & (1 << 5)) ? -1 : 1;
+	int adj = mmu030fixupdelta(data);
 	if (dir)
 		adj = -adj;
-	adj <<= (data >> 3) & 3;
 	uae_u32 *areg = dir ? mmu030fixup_rte_areg(reg, sr) : &m68k_areg(regs, reg);
 	*areg += adj;
 	if (idx >= 0) {
@@ -1835,6 +1845,37 @@ static void mmu030fixupmod(uae_u8 data, int dir, int idx, uae_u16 sr)
 	write_log("fixup %04x %d %d\n", mmu030_opcode & 0xffff, reg, adj);
 #endif
 #endif
+}
+
+#if MMU030_REG_FIXUP
+// Reverse mmu030fixupmod(data, 0, idx): the fault it was made for is not taken.
+static void mmu030fixupundo(uae_u8 data, int idx)
+{
+	if (!data)
+		return;
+	int reg = data & 7;
+	int adj = mmu030fixupdelta(data);
+	m68k_areg(regs, reg) -= adj;
+	mmufixup[idx].value -= adj;
+}
+#endif
+
+// The prefetch pipeline (fill_icache030()) holds an instruction fetch fault
+// back instead of taking it. The instruction that was prefetching goes on,
+// and the fault is raised later, if at all, by do_access_or_bus_error(),
+// which calls mmu030_page_fault() again for the instruction it aborts.
+// Undo the address register adjustments the held back call made, or the
+// running instruction keeps them: one extra (An)+ or -(An) step.
+void mmu030_page_fault_held(void)
+{
+#if MMU030_REG_FIXUP
+	if (!mmu_debugger) {
+		mmu030fixupundo(regs.wb3_status, 1);
+		mmu030fixupundo(regs.wb2_status, 0);
+	}
+#endif
+	regs.wb2_status = 0;
+	regs.wb3_status = 0;
 }
 
 void mmu030_page_fault(uaecptr addr, bool read, int flags, uae_u32 fc)
