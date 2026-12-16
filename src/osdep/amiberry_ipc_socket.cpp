@@ -1073,8 +1073,7 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size> <width> <modulo>"});
 	}
 
-	uint32_t addr, modulo;
-	int size, width;
+	uint32_t addr, modulo, size, width;
 	try {
 		addr = std::stoul(args[0], nullptr, 0);
 		size = std::stoi(args[1]);
