@@ -1391,10 +1391,13 @@ MIDFUNC(4,mov_l_rm_indexed,(W4 d, MEMR base, RR4 index, IMM factor))
 	int indexreg=index;
 
 	if (isconst(index)) {
-		/* Match raw_mov_l_rm_indexed: load full 64-bit pointer from pointer table */
+		/* Match raw_mov_l_rm_indexed: load full 64-bit pointer from pointer table.
+		   Compute the address before writereg(d,4), which zeroes live.state[d].val
+		   when d == index. */
+		const uintptr addr = base + static_cast<uintptr>(factor) * live.state[index].val;
 		CLOBBER_MOV;
 		d=writereg(d,4);
-		MOVQir(base + factor * live.state[index].val, d);
+		MOVQir(addr, d);
 		MOVQmr(0, d, X86_NOREG, 1, d);
 		unlock2(d);
 		return;
@@ -1486,7 +1489,18 @@ MIDFUNC(3,mov_w_brR,(W2 d, RR4 s, IMPTR offset))
 	offset=offset - MEMBaseDiff + get_offset(sreg);
 	d=writereg(d,2);
 
-	raw_mov_w_brR(d,s,(IMM)offset);
+	if ((IMM)offset != 0) {
+		/* Wrap s+offset in 32 bits via an allocator scratch register so we
+		   never clobber d's live upper 16 bits and never compute an
+		   out-of-natmem 64-bit effective address. */
+		const int scratch = get_unlocked_scratch_nreg_excluding(d, s);
+		free_nreg(scratch);
+		log_isused(scratch);
+		raw_lea_l_brr(scratch, s, (IMM)offset);
+		raw_mov_w_brR(d, scratch, 0);
+	} else {
+		raw_mov_w_brR(d, s, 0);
+	}
 	unlock2(d);
 	unlock2(s);
 }
@@ -1501,7 +1515,16 @@ MIDFUNC(3,mov_b_brR,(W1 d, RR4 s, IMPTR offset))
 	offset=offset - MEMBaseDiff + get_offset(sreg);
 	d=writereg(d,1);
 
-	raw_mov_b_brR(d,s,(IMM)offset);
+	if ((IMM)offset != 0) {
+		/* See mov_w_brR for the 32-bit scratch LEAL rationale. */
+		const int scratch = get_unlocked_scratch_nreg_excluding(d, s);
+		free_nreg(scratch);
+		log_isused(scratch);
+		raw_lea_l_brr(scratch, s, (IMM)offset);
+		raw_mov_b_brR(d, scratch, 0);
+	} else {
+		raw_mov_b_brR(d, s, 0);
+	}
 	unlock2(d);
 	unlock2(s);
 }

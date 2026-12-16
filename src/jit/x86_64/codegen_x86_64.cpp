@@ -797,16 +797,41 @@ LOWFUNC(NONE,READ,3,raw_mov_l_brR,(W4 d, R4 s, IMM offset))
 
 LOWFUNC(NONE,READ,3,raw_mov_w_brR,(W2 d, R4 s, IMM offset))
 {
-	/* Do not use LEAL into d: d is W2 and may hold live upper 16 bits.
-	   Deferred offsets fold into disp32; any 32-bit positive or negative
-	   wrap faults into exception_handler.cpp and wraps cleanly. */
-	MOVWmr(offset, R_MEMSTART, s, 1, d);
+	/* Wrap s+offset in 32 bits via LEAL into a scratch register so we never
+	   clobber d's live upper 16 bits and never compute an out-of-natmem
+	   64-bit effective address.  mov_w_brR folds non-zero offsets into an
+	   allocator scratch register and calls us with offset==0 on the hot path. */
+	if (offset != 0) {
+		int scratch = X86_RAX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RCX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RDX;
+		PUSHQr(scratch);
+		LEALmr(offset, s, X86_NOREG, 1, scratch);
+		MOVWmr(0, R_MEMSTART, scratch, 1, d);
+		POPQr(scratch);
+	} else {
+		MOVWmr(0, R_MEMSTART, s, 1, d);
+	}
 }
 
 LOWFUNC(NONE,READ,3,raw_mov_b_brR,(W1 d, R4 s, IMM offset))
 {
-	/* Do not use LEAL into d: d is W1 and may hold live upper 24 bits. */
-	MOVBmr(offset, R_MEMSTART, s, 1, d);
+	/* See raw_mov_w_brR for the 32-bit scratch LEAL rationale. */
+	if (offset != 0) {
+		int scratch = X86_RAX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RCX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RDX;
+		PUSHQr(scratch);
+		LEALmr(offset, s, X86_NOREG, 1, scratch);
+		MOVBmr(0, R_MEMSTART, scratch, 1, d);
+		POPQr(scratch);
+	} else {
+		MOVBmr(0, R_MEMSTART, s, 1, d);
+	}
 }
 
 LOWFUNC(NONE,WRITE,3,raw_mov_l_Ri,(R4 d, IMM i, IMM offset))

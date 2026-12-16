@@ -2136,15 +2136,26 @@ static inline int get_unlocked_scratch_nreg_excluding(int avoid1, int avoid2)
 	static const int candidates[] = {
 		R11_INDEX, R10_INDEX, R9_INDEX, R8_INDEX,
 		EAX_INDEX, ECX_INDEX, EDX_INDEX, EBX_INDEX,
-		EBP_INDEX, ESI_INDEX, EDI_INDEX, R13_INDEX, R14_INDEX
+		EBP_INDEX, ESI_INDEX, EDI_INDEX, R12_INDEX, R13_INDEX, R14_INDEX
 	};
 
+	int best = -1;
+	uae_s32 best_touched = 2000000000;
 	for (int r : candidates) {
-		if (r != avoid1 && r != avoid2 && !live.nat[r].locked)
+		if (r == avoid1 || r == avoid2 || live.nat[r].locked)
+			continue;
+		if (live.nat[r].nholds == 0)
 			return r;
+		if (live.nat[r].touched < best_touched) {
+			best = r;
+			best_touched = live.nat[r].touched;
+		}
 	}
 
-	jit_abort("No unlocked scratch register for 64-bit pointer operation");
+	if (best >= 0)
+		return best;
+
+	jit_abort("No unlocked scratch register");
 	return R11_INDEX;
 }
 
