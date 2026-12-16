@@ -90,7 +90,7 @@ jobs:
       - name: Install .NET SDK 10
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: '10.0.x'
+          dotnet-version: '11.0.x'
 
       - name: Cache llvm-mingw toolchain
         id: cache-llvm-mingw
