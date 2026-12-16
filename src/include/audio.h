@@ -25,7 +25,7 @@ void AUDxLEN (int nr, uae_u16 value);
 uae_u16 audio_dmal (void);
 void audio_state_machine (void);
 uaecptr *audio_getpt(int nr);
-uaecptr audio_getloadpt(int nr);
+uaecptr audio_getloadpt(int nr, bool dmacheck);
 int init_audio (void);
 void audio_reset (void);
 void update_audio (void);

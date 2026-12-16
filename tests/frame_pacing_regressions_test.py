@@ -15,6 +15,8 @@ class FramePacingProductionTest(unittest.TestCase):
         start = source.index("\t\tif (!cpu_threaded_run) {", source.index("static bool framewait(void)"))
         end = source.index("\n\t\tevt_t tnow =", start)
         wait = source[start:end]
+        advance = source[source.index("\t\tvsyncmintime = curr_time;", end):
+                         source.index("\n\t\tif (frame_rendered)", end)]
         fixture = r"""
 #include <cassert>
 #include <cstdint>
@@ -48,6 +50,15 @@ static void production_wait() {
 """
         fixture += wait
         fixture += r"""
+}
+static void advance_deadline(frame_time_t vstb) {
+    const frame_time_t curr_time = now;
+    frame_time_t vsyncmintime, vsyncmaxtime;
+    auto& vsyncwaittime = deadline;
+"""
+        fixture += advance
+        fixture += r"""
+    assert(vsyncmintime == now && vsyncmaxtime == deadline);
 }
 static void reset(int period) {
     now = 0; deadline = period;
@@ -93,6 +104,41 @@ int main() {
         now = deadline + 100;
         production_wait();
         assert(sleeps == 0 && audio_calls == 0 && rtg_calls == 0);
+
+        // Repeated small overruns must not move the software clock.
+        reset(period);
+        for (int i = 1; i <= 100; ++i) {
+            now = i * period + 125;
+            production_wait();
+            advance_deadline(period);
+            assert(deadline == (i + 1) * period);
+        }
+        // Recover a short overrun, then wait for the original next deadline.
+        reset(period);
+        now = deadline + 2000;
+        advance_deadline(period);
+        production_wait();
+        assert(now >= 2 * period && now <= 2 * period + 20);
+
+        // Rebase on long stalls, clock resets and externally paced frames.
+        for (int delta : {2001, 5000, -100}) {
+            reset(period);
+            now = deadline + delta;
+            advance_deadline(period);
+            assert(deadline == now + period);
+        }
+        for (bool threaded : {false, true}) {
+            reset(period);
+            now = deadline + 125;
+            cpu_threaded_run = threaded;
+            currprefs.turbo_emulation = !threaded;
+            advance_deadline(period);
+            assert(deadline == now + period);
+        }
+        reset(1000);
+        now = deadline + 500;
+        advance_deadline(1000);
+        assert(deadline == now + 1000);
     }
     std::cout << "Production frame pacing tests passed\n";
 }

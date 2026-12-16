@@ -71,10 +71,7 @@ static void lts_aga_dpf_ilores_dlores_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -333,10 +330,7 @@ static void lts_aga_dpf_ihires_dlores_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -379,10 +373,7 @@ static void lts_aga_dpf_ihires_dlores_b1_filtered_genlock(int cnt, int draw_end,
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -390,10 +381,7 @@ static void lts_aga_dpf_ihires_dlores_b1_filtered_genlock(int cnt, int draw_end,
 			clxdat |= bplcoltable[c];
 			uae_u32 colf;
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				colf = acolors[dpval];
 			}
@@ -793,10 +781,7 @@ static void lts_aga_dpf_ilores_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -806,10 +791,7 @@ static void lts_aga_dpf_ilores_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1057,10 +1039,7 @@ static void lts_aga_dpf_ihires_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1319,10 +1298,7 @@ static void lts_aga_dpf_ishres_dhires_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1365,10 +1341,7 @@ static void lts_aga_dpf_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1376,10 +1349,7 @@ static void lts_aga_dpf_ishres_dhires_b1_filtered_genlock(int cnt, int draw_end,
 			clxdat |= bplcoltable[c];
 			uae_u32 colf;
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				colf = acolors[dpval];
 			}
@@ -1761,10 +1731,7 @@ static void lts_aga_dpf_ilores_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1774,10 +1741,7 @@ static void lts_aga_dpf_ilores_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1787,10 +1751,7 @@ static void lts_aga_dpf_ilores_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -1800,10 +1761,7 @@ static void lts_aga_dpf_ilores_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2124,10 +2082,7 @@ static void lts_aga_dpf_ihires_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2137,10 +2092,7 @@ static void lts_aga_dpf_ihires_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2388,10 +2340,7 @@ static void lts_aga_dpf_ishres_dshres_b1_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2613,10 +2562,7 @@ static void lts_aga_dpf_ilores_dlores_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2893,10 +2839,7 @@ static void lts_aga_dpf_ihires_dlores_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2942,10 +2885,7 @@ static void lts_aga_dpf_ihires_dlores_b2_filtered_genlock(int cnt, int draw_end,
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -2953,10 +2893,7 @@ static void lts_aga_dpf_ihires_dlores_b2_filtered_genlock(int cnt, int draw_end,
 			clxdat |= bplcoltable[c];
 			uae_u32 colf;
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				colf = acolors[dpval];
 			}
@@ -3383,10 +3320,7 @@ static void lts_aga_dpf_ilores_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -3397,10 +3331,7 @@ static void lts_aga_dpf_ilores_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -3669,10 +3600,7 @@ static void lts_aga_dpf_ihires_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -3949,10 +3877,7 @@ static void lts_aga_dpf_ishres_dhires_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -3998,10 +3923,7 @@ static void lts_aga_dpf_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4009,10 +3931,7 @@ static void lts_aga_dpf_ishres_dhires_b2_filtered_genlock(int cnt, int draw_end,
 			clxdat |= bplcoltable[c];
 			uae_u32 colf;
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				colf = acolors[dpval];
 			}
@@ -4427,10 +4346,7 @@ static void lts_aga_dpf_ilores_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4441,10 +4357,7 @@ static void lts_aga_dpf_ilores_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4455,10 +4368,7 @@ static void lts_aga_dpf_ilores_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4469,10 +4379,7 @@ static void lts_aga_dpf_ilores_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4829,10 +4736,7 @@ static void lts_aga_dpf_ihires_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -4843,10 +4747,7 @@ static void lts_aga_dpf_ihires_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}
@@ -5115,10 +5016,7 @@ static void lts_aga_dpf_ishres_dshres_b2_genlock(int cnt, int draw_end, int hbst
 			c = *cp;
 			clxdat |= bplcoltable[c];
 			{
-				uae_u8 dpval = dpf_lookup[c];
-				if (dpf_lookup_no[c]) {
-					dpval += dblpfofs[bpldualpf2of];
-				}
+				uae_u8 dpval = dpf_lookup_aga[c];
 				dpval ^= bxor;
 				col = acolors[dpval];
 			}

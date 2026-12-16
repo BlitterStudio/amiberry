@@ -39,7 +39,7 @@
 #include <unistd.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
-#include <cstring>
+#include <limits>
 #endif
 #include "imgui_osk.h"
 #include "on_screen_joystick.h"
@@ -47,6 +47,7 @@
 #include "gui/gui_handling.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 #include <SDL3_image/SDL_image.h>
 
@@ -111,6 +112,7 @@ static void resolve_gl_pixel_format(uint32_t sdl_pixel_format, GLenum& fmt, GLen
 
 bool OpenGLRenderer::init_context(SDL_Window* window)
 {
+	m_osd_upload = {};
 	write_log("DEBUG: Initializing OpenGL Context...\n");
 	amiberry_hw_vsync_pacing_set_blocking(false);
 
@@ -180,6 +182,7 @@ bool OpenGLRenderer::init_context(SDL_Window* window)
 
 void OpenGLRenderer::destroy_context()
 {
+	m_osd_upload = {};
 	destroy_minigl_import();
 	destroy_frame_import();
 	m_frame_failed_generation = 0;  // a recreated context gets one import attempt
@@ -678,6 +681,7 @@ void OpenGLRenderer::destroy_frame_import()
 void OpenGLRenderer::destroy_frame_image()
 {
 #if defined(__linux__)
+	destroy_frame_crop_view();
 	if (m_frame_import_texture != 0) {
 		if (m_shader.crtemu)
 			crtemu_texture_deleted(m_shader.crtemu, m_frame_import_texture);
@@ -696,6 +700,79 @@ void OpenGLRenderer::destroy_frame_image()
 }
 
 #if defined(__linux__)
+void OpenGLRenderer::destroy_frame_crop_view()
+{
+	if (m_frame_crop_view.texture != 0) {
+		if (m_shader.crtemu)
+			crtemu_texture_deleted(m_shader.crtemu, m_frame_crop_view.texture);
+		glDeleteTextures(1, &m_frame_crop_view.texture);
+	}
+	if (m_frame_crop_view.image && m_frame_crop_view.display) {
+		egl_dmabuf_api().destroy_image(static_cast<EGLDisplay>(m_frame_crop_view.display),
+			static_cast<EGLImageKHR>(m_frame_crop_view.image));
+	}
+	m_frame_crop_view = {};
+}
+
+GLuint OpenGLRenderer::import_frame_crop_view(const DmabufSurfaceInfo* info, const SDL_Rect& rect)
+{
+	if (m_frame_crop_view.generation == info->generation
+		&& m_frame_crop_view.rect.x == rect.x && m_frame_crop_view.rect.y == rect.y
+		&& m_frame_crop_view.rect.w == rect.w && m_frame_crop_view.rect.h == rect.h)
+		return m_frame_crop_view.texture;
+
+	destroy_frame_crop_view();
+	m_frame_crop_view.generation = info->generation;
+	m_frame_crop_view.rect = rect;
+	if (rect.x < 0 || rect.y < 0 || rect.w <= 0 || rect.h <= 0
+		|| rect.x > info->width || rect.y > info->height
+		|| rect.w > info->width - rect.x || rect.h > info->height - rect.y)
+		return 0;
+
+	// Native dma-buf surfaces are 32-bit RGB. Keep the allocation's stride:
+	// this is a view, not a tightly packed copy of the crop.
+	const uint64_t offset = uint64_t(rect.y) * info->pitch + uint64_t(rect.x) * 4;
+	const uint64_t end = offset + uint64_t(rect.h - 1) * info->pitch + uint64_t(rect.w) * 4;
+	if (offset > uint64_t(std::numeric_limits<EGLint>::max()) || end > info->size)
+		return 0;
+
+	auto& egl = egl_dmabuf_api();
+	const EGLint attribs[] = {
+		EGL_WIDTH, rect.w,
+		EGL_HEIGHT, rect.h,
+		EGL_LINUX_DRM_FOURCC_EXT, EGLint(info->drm_fourcc),
+		EGL_DMA_BUF_PLANE0_FD_EXT, info->fd,
+		EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGLint(offset),
+		EGL_DMA_BUF_PLANE0_PITCH_EXT, info->pitch,
+		EGL_NONE
+	};
+	const EGLDisplay display = static_cast<EGLDisplay>(m_frame_egl_display);
+	const EGLImageKHR image = egl.create_image(display, EGL_NO_CONTEXT,
+		EGL_LINUX_DMA_BUF_EXT, nullptr, attribs);
+	if (image == EGL_NO_IMAGE_KHR)
+		return 0;
+
+	for (int i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
+	GLuint texture = 0;
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	egl.image_target_texture(GL_TEXTURE_2D, image);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	if (glGetError() != GL_NO_ERROR) {
+		glDeleteTextures(1, &texture);
+		egl.destroy_image(display, image);
+		return 0;
+	}
+	m_frame_crop_view.display = display;
+	m_frame_crop_view.image = image;
+	m_frame_crop_view.texture = texture;
+	return texture;
+}
+
 bool OpenGLRenderer::import_frame_image(const DmabufSurfaceInfo* info)
 {
 	destroy_frame_image();
@@ -790,6 +867,13 @@ void OpenGLRenderer::copy_frame_rect(const SDL_Rect& rect, const int surface_wid
 	glUseProgram(m_overlay.osd_program);
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, m_frame_import_texture);
+	// An uncropped NONE presentation may have left this import filtered.
+	// This pass copies texels, not a scaled image. Invalidate CRTEMU's cached
+	// parameters so the next direct presentation can restore its own filter.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	if (m_shader.crtemu)
+		crtemu_texture_deleted(m_shader.crtemu, m_frame_import_texture);
 	if (m_overlay.osd_tex_loc != -1) glUniform1i(m_overlay.osd_tex_loc, 0);
 	glBindVertexArray(m_overlay.osd_vao);
 	glBindBuffer(GL_ARRAY_BUFFER, m_overlay.osd_vbo);
@@ -833,12 +917,15 @@ GLuint OpenGLRenderer::begin_dmabuf_frame(SDL_Surface* surface, const int x, con
 	// next frame writer reclaims it).
 	draw_denise_line_queue_flush();
 
-	// Uncropped frames are sampled straight from the import; a crop is copied
-	// 1:1 on the GPU so the shader stack sees exactly the presented area.
-	// Everything that can fail happens while the CPU still owns the pixels,
-	// so a failure falls back to uploads without a GPU read in flight.
+	// NONE can sample a cropped EGLImage with the same dimensions, clamp
+	// boundaries and t=0 row as the old crop FBO. Other shaders keep that FBO.
+	// A rejected view retains the full import and its existing GPU crop path.
+	// All fallible preparation still precedes relinquishing CPU ownership.
 	const bool cropped = x != 0 || y != 0 || width != info->width || height != info->height;
-	if (cropped && !ensure_frame_copy_target(width, height)) {
+	const GLuint crop_view = cropped && m_shader.crtemu
+		&& m_shader.crtemu->type == CRTEMU_TYPE_NONE
+		? import_frame_crop_view(info, SDL_Rect{ x, y, width, height }) : 0;
+	if (cropped && !crop_view && !ensure_frame_copy_target(width, height)) {
 		m_frame_failed_generation = info->generation;
 		destroy_frame_import();
 		return 0;
@@ -853,6 +940,11 @@ GLuint OpenGLRenderer::begin_dmabuf_frame(SDL_Surface* surface, const int x, con
 	}
 	if (!cropped)
 		return m_frame_import_texture;
+	if (crop_view) {
+		// copy_frame_rect disabled blending before the final NONE draw.
+		glDisable(GL_BLEND);
+		return crop_view;
+	}
 	copy_frame_rect(SDL_Rect{ x, y, width, height }, info->width, info->height);
 	return m_frame_texture;
 }
@@ -1609,6 +1701,7 @@ void OpenGLRenderer::render_external_shader(ExternalShader* shader, const int mo
 
 void OpenGLRenderer::destroy_shaders()
 {
+	m_osd_upload = {};
 	// Shared-window GUI entry must release the GL shader objects, but the
 	// parameter editor still needs their CPU-side metadata and current values.
 	cache_shader_parameters();
@@ -1917,6 +2010,7 @@ bool OpenGLRenderer::init_osd_shader()
 
 	m_overlay.osd_program = 0;
 	m_overlay.osd_vbo = 0;
+	m_osd_upload = {};
 
 	const auto& preambles = get_gl_shader_preambles();
 	const char* vs_preamble = preambles.vs;
@@ -1999,9 +2093,6 @@ void OpenGLRenderer::render_osd(const int monid, int x, int y, int w, int h)
 {
 	const AmigaMonitor* mon = &AMonitors[monid];
 	const amigadisplay* ad = &adisplays[monid];
-	static int last_osd_w = 0;
-	static int last_osd_h = 0;
-
 	if (((currprefs.leds_on_screen & STATUSLINE_CHIPSET) && !ad->picasso_on) ||
 		((currprefs.leds_on_screen & STATUSLINE_RTG) && ad->picasso_on))
 	{
@@ -2015,26 +2106,59 @@ void OpenGLRenderer::render_osd(const int monid, int x, int y, int w, int h)
 				glBindTexture(GL_TEXTURE_2D, m_overlay.osd_texture);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 				glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-				last_osd_w = 0;
-				last_osd_h = 0;
+				m_osd_upload = {};
 			}
 
 			if (!init_osd_shader()) return;
 
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, m_overlay.osd_texture);
-			if (mon->statusline_surface->w != last_osd_w || mon->statusline_surface->h != last_osd_h) {
+			if (mon->statusline_surface->w != m_osd_upload.width || mon->statusline_surface->h != m_osd_upload.height) {
 				glPixelStorei(GL_UNPACK_ROW_LENGTH, mon->statusline_surface->pitch / 4);
 				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, mon->statusline_surface->w, mon->statusline_surface->h, 0, GL_RGBA, GL_UNSIGNED_BYTE, mon->statusline_surface->pixels);
 				glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-				last_osd_w = mon->statusline_surface->w;
-				last_osd_h = mon->statusline_surface->h;
+				m_osd_upload.width = mon->statusline_surface->w;
+				m_osd_upload.height = mon->statusline_surface->h;
+				m_osd_upload.left = 0;
+				m_osd_upload.right = mon->statusline_surface->w;
 				m_overlay.osd_dirty = false;
 			}
 			else if (m_overlay.osd_dirty) {
-				glPixelStorei(GL_UNPACK_ROW_LENGTH, mon->statusline_surface->pitch / 4);
-				glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, mon->statusline_surface->w, mon->statusline_surface->h, GL_RGBA, GL_UNSIGNED_BYTE, mon->statusline_surface->pixels);
+				const SDL_Surface* surface = mon->statusline_surface;
+				int left = surface->w;
+				int right = 0;
+				for (int y = 0; y < surface->h && (left != 0 || right != surface->w); ++y) {
+					const auto* row = static_cast<const uae_u8*>(surface->pixels) + size_t(y) * surface->pitch;
+					for (int x = 0; x < left; ++x) {
+						uae_u32 pixel;
+						std::memcpy(&pixel, row + size_t(x) * 4, sizeof(pixel));
+						if (pixel) {
+							left = x;
+							break;
+						}
+					}
+					for (int x = surface->w; x > right; --x) {
+						uae_u32 pixel;
+						std::memcpy(&pixel, row + size_t(x - 1) * 4, sizeof(pixel));
+						if (pixel) {
+							right = x;
+							break;
+						}
+					}
+				}
+				// Include the previous content so shrinking/moving/clearing also
+				// overwrites its old pixels. Outside this union both images are zero.
+				const int upload_left = std::min(left, m_osd_upload.left);
+				const int upload_right = std::max(right, m_osd_upload.right);
+				glPixelStorei(GL_UNPACK_ROW_LENGTH, surface->pitch / 4);
+				if (upload_left < upload_right) {
+					const auto* pixels = static_cast<const uae_u8*>(surface->pixels) + size_t(upload_left) * 4;
+					glTexSubImage2D(GL_TEXTURE_2D, 0, upload_left, 0, upload_right - upload_left,
+						surface->h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+				}
 				glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+				m_osd_upload.left = left;
+				m_osd_upload.right = right;
 				m_overlay.osd_dirty = false;
 			}
 

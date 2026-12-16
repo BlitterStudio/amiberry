@@ -165,11 +165,8 @@ static void pipelined_custom_write(evfunc2 func, uae_u16 v, uae_u16 cck)
 	}
 	write_log("pipelined_custom_write overflow!\n");
 }
-static void handle_pipelined_custom_write(bool now)
+static NOINLINE void handle_pipelined_custom_write_active(bool now)
 {
-	if (!pfunc_active_count) {
-		return;
-	}
 	for (int i = 0 ; i < MAX_PIPELINE_REG; i++) {
 		struct pipeline_func *p = &pfunc[i];
 		if (p->func) {
@@ -182,6 +179,14 @@ static void handle_pipelined_custom_write(bool now)
 			}
 		}
 	}
+}
+
+static void handle_pipelined_custom_write(bool now)
+{
+	if (!pfunc_active_count) {
+		return;
+	}
+	handle_pipelined_custom_write_active(now);
 }
 
 static uae_u32 rga_slot_in_offset, rga_slot_first_offset, rga_slot_out_offset;
@@ -421,7 +426,6 @@ static evt_t cop1lc2_cck, cop2lc2_cck;
 static bool agnus_phsync, agnus_phblank;
 static evt_t agnus_phblank_start_tmp, agnus_phblank_start, agnus_phblank_end, agnus_hsync_start, agnus_vsync_start;
 static int hsync_ccks;
-static int current_linear_hs_hb_dist;
 static evt_t agnus_hsstrt_cck, agnus_hsstop_cck;
 static int agnus_hslen_cck, agnus_hslen_cck_prev, agnus_hslen_cck_cnt, current_agnus_hslen_cck;
 static evt_t agnus_phsstrt_cck, agnus_phsstop_cck;
@@ -4922,7 +4926,17 @@ static bool framewait(void)
 		idletime += tnow - start;
 		curr_time = tnow;
 		vsyncmintime = curr_time;
-		vsyncmaxtime = vsyncwaittime = curr_time + vstb;
+		frame_time_t next = curr_time + vstb;
+#ifdef AMIBERRY
+		// Keep the software clock on its original cadence. Starting each
+		// period at wake-up adds scheduler jitter to every frame. Rebase
+		// after a stall rather than chasing more than 2 ms of lost time.
+		const frame_time_t late = curr_time - vsyncwaittime;
+		if (!cpu_threaded_run && !currprefs.turbo_emulation &&
+			late > 0 && late <= syncbase / 500 && late < vstb / 2)
+			next -= late;
+#endif
+		vsyncmaxtime = vsyncwaittime = next;
 		if (frame_rendered) {
 			show_screen(0, 0);
 			t += read_processor_time() - curr_time;
@@ -9700,7 +9714,11 @@ static void generate_bpl(bool clock)
 	}
 }
 
-static void decide_bpl(int hpos)
+#if defined(__GNUC__)
+static inline __attribute__((always_inline)) void decide_bpl(int hpos)
+#else
+STATIC_INLINE void decide_bpl(int hpos)
+#endif
 {
 	bool diw = vdiwstate == diw_states::DIW_waiting_stop;
 	evt_t cyc = get_cycles();
@@ -10012,7 +10030,7 @@ static void generate_sprites(int num, int slot)
 
 #define PAULA_DMAL_OFFSET 5
 
-static void process_dmal(uae_u32 v)
+static NOINLINE void process_dmal(uae_u32 v)
 {
 	uae_u32 dmalt;
 	dmalt = audio_dmal();
@@ -10102,7 +10120,7 @@ static void handle_dmal(void)
 		if (agnus_dmal_shifter & (DMAL_DSK0 | DMAL_DSK1 | DMAL_DSK2)) {
 			for (int nr = 0; nr < 3; nr++) {
 				if (agnus_dmal_shifter & (DMAL_DSK0 << nr)) {
-					uaecptr *pt = disk_getpt();
+					uaecptr *pt = disk_getpt(true);
 					// second bit is read/write
 					rga = write_rga_alloc(RGA_SLOT_IN, CYCLE_DISK, paula_dmal_2nd_bit ? 0x26 : 0x08, pt, agnus_dmal_alloc);
 					rga->dskdat = (paula_dmal_2nd_bit ? 0x100 : 0) | nr;
@@ -10435,10 +10453,11 @@ static void check_vsyncs_fast(void)
 			count_hsyncs(hsstrt, hsstop);
 		}
 	} else {
-		agnus_hsync_start = get_cck_cycles() + 0x18;
+		agnus_hsync_start = get_cck_cycles() + 18;
+		agnus_hsstrt_cck = agnus_hsync_start;
 		count_hsyncs(18, 35);
 	}
-	agnus_hsstrt_cck = get_cck_cycles();
+	agnus_phblank_start_tmp = get_cck_cycles() + hbstrt_cck;
 	hsync_ccks = maxhpos_short;
 	if (programmed_register_accessed_v && programmed_register_accessed_h) {
 		if (hcenter < maxhpos) {
@@ -11313,7 +11332,7 @@ static void do_imm_dmal(void)
 				dmal_emu_audio(&r, nr);
 				*pt += 2;
 				if (dmalbits & 1) {
-					*pt = audio_getloadpt(nr);
+					*pt = audio_getloadpt(nr, false);
 				}
 			}
 		}
@@ -11326,7 +11345,7 @@ static void do_imm_dmal(void)
 			if (dmalbits & 2) {
 				int w = (dmalbits & 1) != 0;
 				struct rgabuf r = { 0 };
-				uaecptr *pt = disk_getpt();
+				uaecptr *pt = disk_getpt(false);
 				r.pv = *pt;
 				if (dmal_emu_disk(&r, nr, w, true)) {
 					*pt += 2;
@@ -11991,7 +12010,7 @@ static void check_hsyncs_hardwired(void)
 	}
 }
 
-static void check_hsyncs_programmed(void)
+static NOINLINE void check_hsyncs_programmed(void)
 {
 	int hp = agnus_hpos;
 	int hhp = beamcon0_dual ? hhpos : agnus_hpos;
@@ -12085,7 +12104,6 @@ static void check_hsyncs_programmed(void)
 		agnus_phblank_start = agnus_phblank_start_tmp;
 		if (!agnus_vb_active) {
 			int len = get_cck_cycles_sub(agnus_phblank_end, agnus_phblank_start);
-			current_linear_hs_hb_dist = get_cck_cycles_sub(agnus_phblank_end, agnus_hsstrt_cck);
 			if (hblen_display_tmp > 0 && hblen_display_tmp == len) {
 				hblen_cnt++;
 				if (hblen_cnt > maxvpos / 8) {
@@ -12398,7 +12416,7 @@ static void handle_rga_out(void)
 				pt += 2;
 			}
 			if (r->auddat & 0x100) {
-				pt = audio_getloadpt(num);
+				pt = audio_getloadpt(num, true);
 			}
 			*r->p = pt;
 			r->pv = pt;

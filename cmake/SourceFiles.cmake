@@ -692,6 +692,13 @@ endif()
 
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64" OR CMAKE_SYSTEM_PROCESSOR MATCHES "arm64")
     target_compile_definitions(${PROJECT_NAME} PRIVATE CPU_AARCH64)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+            AND NOT WITH_LTO AND NOT WITH_PGO_GENERATE AND NOT WITH_PGO_USE)
+        # Keep Denise's line state addressable through shared section anchors.
+        # Pointer analysis here covers only the renderers included by drawing.cpp.
+        set_property(SOURCE src/drawing.cpp APPEND PROPERTY COMPILE_OPTIONS
+            "$<$<CONFIG:Release>:-fno-data-sections;-fipa-pta>")
+    endif()
 endif ()
 
 if(WIN32)
