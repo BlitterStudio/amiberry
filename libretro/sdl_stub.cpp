@@ -134,46 +134,54 @@ static const SDL_PixelFormatDetails* sdl_format_details(SDL_PixelFormat format)
 		d.Rshift = 10;
 		d.Gshift = 5;
 		d.Bshift = 0;
-	} else if (format == SDL_PIXELFORMAT_ABGR8888) {
+	} else if (format == SDL_PIXELFORMAT_ABGR8888 || format == SDL_PIXELFORMAT_XBGR8888) {
+		const bool has_alpha = (format == SDL_PIXELFORMAT_ABGR8888);
 		d.Rmask = 0x000000FF;
 		d.Gmask = 0x0000FF00;
 		d.Bmask = 0x00FF0000;
-		d.Amask = 0xFF000000;
-		d.Rbits = d.Gbits = d.Bbits = d.Abits = 8;
+		d.Amask = has_alpha ? 0xFF000000 : 0;
+		d.Rbits = d.Gbits = d.Bbits = 8;
+		d.Abits = has_alpha ? 8 : 0;
 		d.Rshift = 0;
 		d.Gshift = 8;
 		d.Bshift = 16;
-		d.Ashift = 24;
-	} else if (format == SDL_PIXELFORMAT_RGBA8888) {
+		d.Ashift = has_alpha ? 24 : 0;
+	} else if (format == SDL_PIXELFORMAT_RGBA8888 || format == SDL_PIXELFORMAT_RGBX8888) {
+		const bool has_alpha = (format == SDL_PIXELFORMAT_RGBA8888);
 		d.Rmask = 0xFF000000;
 		d.Gmask = 0x00FF0000;
 		d.Bmask = 0x0000FF00;
-		d.Amask = 0x000000FF;
-		d.Rbits = d.Gbits = d.Bbits = d.Abits = 8;
+		d.Amask = has_alpha ? 0x000000FF : 0;
+		d.Rbits = d.Gbits = d.Bbits = 8;
+		d.Abits = has_alpha ? 8 : 0;
 		d.Rshift = 24;
 		d.Gshift = 16;
 		d.Bshift = 8;
 		d.Ashift = 0;
-	} else if (format == SDL_PIXELFORMAT_BGRA8888) {
+	} else if (format == SDL_PIXELFORMAT_BGRA8888 || format == SDL_PIXELFORMAT_BGRX8888) {
+		const bool has_alpha = (format == SDL_PIXELFORMAT_BGRA8888);
 		d.Rmask = 0x0000FF00;
 		d.Gmask = 0x00FF0000;
 		d.Bmask = 0xFF000000;
-		d.Amask = 0x000000FF;
-		d.Rbits = d.Gbits = d.Bbits = d.Abits = 8;
+		d.Amask = has_alpha ? 0x000000FF : 0;
+		d.Rbits = d.Gbits = d.Bbits = 8;
+		d.Abits = has_alpha ? 8 : 0;
 		d.Rshift = 8;
 		d.Gshift = 16;
 		d.Bshift = 24;
 		d.Ashift = 0;
 	} else {
+		const bool has_alpha = (format != SDL_PIXELFORMAT_XRGB8888);
 		d.Rmask = 0x00FF0000;
 		d.Gmask = 0x0000FF00;
 		d.Bmask = 0x000000FF;
-		d.Amask = 0xFF000000;
-		d.Rbits = d.Gbits = d.Bbits = d.Abits = 8;
+		d.Amask = has_alpha ? 0xFF000000 : 0;
+		d.Rbits = d.Gbits = d.Bbits = 8;
+		d.Abits = has_alpha ? 8 : 0;
 		d.Rshift = 16;
 		d.Gshift = 8;
 		d.Bshift = 0;
-		d.Ashift = 24;
+		d.Ashift = has_alpha ? 24 : 0;
 	}
 	return &d;
 }
