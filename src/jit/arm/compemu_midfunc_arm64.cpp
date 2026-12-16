@@ -1498,13 +1498,13 @@ static void fpx_emit_fmovecr(fpx_fails &f, uae_u32 kind, uae_u32 opext, uae_u32 
 // the JIT may read a long of this instruction's memory directly (readlong())
 static bool fpx_in_direct(void)
 {
-	return !(special_mem & S_READ) && !distrust_long() && !jit_n_addr_unsafe && !currprefs.address_space_24;
+	return !(special_mem & S_READ) && !distrust_long() && !currprefs.address_space_24;
 }
 
 static bool fpx_out_direct(int size)
 {
 	const int ok = size == 6 ? !distrust_byte() : size == 4 ? !distrust_word() : !distrust_long();
-	return !(special_mem & S_WRITE) && ok && !jit_n_addr_unsafe && !currprefs.address_space_24;
+	return !(special_mem & S_WRITE) && ok && !currprefs.address_space_24;
 }
 
 // rounding of q (x14) by rem (x15) at the top: x0 = 1 to round up (nearest even)
