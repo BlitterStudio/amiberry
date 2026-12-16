@@ -58,7 +58,10 @@ bool rom_write_enabled;
 int special_mem, special_mem_default;
 /* do not use get_n_addr */
 int jit_n_addr_unsafe;
+/* an S_N_ADDR bank is mapped (the ARM64 JIT routes MOVEM and MOVE16 through helpers) */
 int jit_n_addr_bank_unsafe;
+/* natmem lies above 4 GB: x86-64 host addresses need pointer-width code */
+int jit_n_addr_high_natmem;
 #endif
 static int mem_hardreset;
 static bool roms_modified;
@@ -3258,10 +3261,12 @@ void memory_reset (void)
 	 * explicitly requires S_N_ADDR indirection. */
 	jit_n_addr_unsafe = 0;
 	jit_n_addr_bank_unsafe = 0;
+	jit_n_addr_high_natmem = 0;
 #if defined(CPU_x86_64) && defined(NATMEM_OFFSET)
 	if ((uintptr_t)natmem_offset + natmem_reserved_size > (uintptr_t)0x100000000ULL) {
 		write_log(_T("JIT: jit_n_addr_unsafe enabled for high x86-64 natmem at %p\n"), natmem_offset);
 		jit_n_addr_unsafe = 1;
+		jit_n_addr_high_natmem = 1;
 	}
 #endif
 #endif

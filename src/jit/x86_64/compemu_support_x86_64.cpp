@@ -554,7 +554,7 @@ void *jit_vm_acquire(uae_u32 size, int options)
 // %%% BRIAN KING WAS HERE %%%
 extern bool canbang;
 extern int jit_n_addr_unsafe;
-extern int jit_n_addr_bank_unsafe;
+extern int jit_n_addr_high_natmem;
 
 #include "../compemu_prefs.cpp"
 
@@ -600,14 +600,12 @@ static inline int distrust_addr(void)
 	return distrust_check(currprefs.comptrustnaddr);
 }
 
+// An S_N_ADDR bank needs no global fallback: the trace marks the accesses that
+// reach it (special_mem), a later access from direct code faults and is replayed,
+// and jit_n_addr_unsafe keeps MOVEM and MOVE16 off direct host addresses.
 static inline bool jit_use_memory_helpers(void)
 {
-	return jit_n_addr_bank_unsafe || (jit_n_addr_unsafe && !canbang);
-}
-
-static inline bool jit_use_compile_fallbacks(void)
-{
-	return jit_n_addr_bank_unsafe;
+	return jit_n_addr_unsafe && !canbang;
 }
 
 #else
@@ -764,16 +762,6 @@ static inline int end_block(uae_u32 opcode)
 static inline bool is_const_jump(uae_u32 opcode)
 {
 	return (prop[opcode].cflow == fl_const_jump);
-}
-
-static inline bool is_dbcc_opcode(uae_u32 opcode)
-{
-	return (opcode & 0xf0f8) == 0x50c8;
-}
-
-static inline bool is_cmp_w_an_postinc_dn_opcode(uae_u32 opcode)
-{
-	return (opcode & 0xf1f8) == 0xb058;
 }
 
 #if 0
@@ -5692,10 +5680,8 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 
 		liveflags[blocklen]=FLAG_ALL; /* All flags needed afterwards */
 		const bool unsafe_memory_helpers = jit_use_memory_helpers();
-		const bool unsafe_compile_fallbacks = jit_use_compile_fallbacks();
 		const bool high_natmem_rom_block =
-			jit_n_addr_unsafe && !jit_n_addr_bank_unsafe &&
-			isinrom((uintptr)pc_hist[0].location) != 0;
+			jit_n_addr_high_natmem && isinrom((uintptr)pc_hist[0].location) != 0;
 		bool unsafe_special_mem_block = high_natmem_rom_block;
 		bool has_fpu_gen = false;
 		i=blocklen;
@@ -5704,7 +5690,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 			uae_u32 op=DO_GET_OPCODE(currpcp);
 			if ((cft_map(op) & 0xff00) == 0xf200)	/* arithmetic, FScc, FBcc */
 				has_fpu_gen = true;
-			if ((unsafe_compile_fallbacks || unsafe_memory_helpers) && pc_hist[i].specmem)
+			if (unsafe_memory_helpers && pc_hist[i].specmem)
 				unsafe_special_mem_block = true;
 
 #if USE_CHECKSUM_INFO
@@ -5849,17 +5835,9 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 				compop_func **comptbl;
 				uae_u32 opcode=DO_GET_OPCODE(pc_hist[i].location);
 				needed_flags=(liveflags[i+1] & prop[opcode].set_flags);
-				const bool unsafe_dbcc = unsafe_compile_fallbacks && is_dbcc_opcode(opcode);
-				const bool unsafe_cmp_w_an_postinc_dn =
-					unsafe_compile_fallbacks && is_cmp_w_an_postinc_dn_opcode(opcode);
-				const bool unsafe_control_flow = unsafe_compile_fallbacks && prop[opcode].cflow != fl_normal && !unsafe_dbcc;
-				const bool unsafe_flags = unsafe_compile_fallbacks && prop[opcode].set_flags &&
-					!unsafe_cmp_w_an_postinc_dn;
-				if (unsafe_compile_fallbacks)
-					needed_flags=prop[opcode].set_flags;
 #ifdef UAE
 				special_mem=pc_hist[i].specmem;
-				if (!unsafe_compile_fallbacks && !needed_flags && currprefs.compnf)
+				if (!needed_flags && currprefs.compnf)
 #else
 				if (!needed_flags)
 #endif
@@ -5894,7 +5872,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 				comp_fpp_fpiar_next(opcode, (const uae_u16 *)pc_hist[i].location);
 				failure = 1; // gb-- defaults to failure state
 				prepare_compiled_exception_state((uintptr)pc_hist[i].location, opcode);
-				if (comptbl[opcode] && optlev>1 && !unsafe_control_flow && !unsafe_flags) {
+				if (comptbl[opcode] && optlev>1) {
 					failure=0;
 					if (!was_comp) {
 						comp_pc_p=(uae_u8*)pc_hist[i].location;
@@ -5921,7 +5899,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 
 					comptbl[opcode](opcode);
 					freescratch();
-					if (!unsafe_compile_fallbacks && !(liveflags[i+1] & FLAG_CZNV)) {
+					if (!(liveflags[i+1] & FLAG_CZNV)) {
 						/* We can forget about flags */
 						dont_care_flags();
 					}
@@ -6015,13 +5993,6 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 #if USE_NORMAL_CALLING_CONVENTION
 					raw_inc_sp(4);
 #endif
-
-					if (unsafe_compile_fallbacks && unsafe_control_flow) {
-#ifdef UAE
-						raw_sub_l_mi(uae_p32(&countdown),scaled_cycles(totcycles));
-#endif
-						compemu_raw_jmp(JITPTR popall_do_nothing);
-					}
 
 					if (i < blocklen - 1) {
 						uae_u8* branchadd;
