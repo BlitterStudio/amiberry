@@ -40,6 +40,16 @@ might be that it's something quite easy to implement.
 * Please do not open an issue on Github until you have collected positive feedback about the change. Someone else might already be working
 on something similar, or perhaps this change could create a problem you haven't predicted.
 
+## Dependency updates
+
+* Renovate opens pull requests for the pinned dependencies every Monday: SDL3 and SDL3_image, the libraries
+`cmake/Dependencies.cmake` fetches from GitHub, the Windows llvm-mingw toolchain, the QEMU-UAE plugin release,
+the GitHub Actions, the Android Gradle dependencies and the git submodules. `renovate.json` lists them. Major
+updates wait for approval on the dependency dashboard issue.
+
+* A few pins carry a checksum and are updated by hand: mpg123 and libmpeg2 in `cmake/Dependencies.cmake`, and
+the SDL3_image tarball and libserialport source RPM in the AlmaLinux job.
+
 ## Did you write something that adds new features/functionality to Amiberry?
 
 * Open a new Github Pull Request with your changes.
