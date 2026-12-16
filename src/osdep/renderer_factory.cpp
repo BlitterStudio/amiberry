@@ -5,6 +5,7 @@
  */
 
 #include "sysdeps.h"
+#include "options.h"
 #include "renderer_factory.h"
 
 #ifdef USE_VULKAN
@@ -21,6 +22,9 @@ std::unique_ptr<IRenderer> create_sdl_renderer()
 
 std::unique_ptr<IRenderer> create_renderer()
 {
+	if (currprefs.gfx_api_options == 1) {
+		return create_sdl_renderer();
+	}
 #ifdef USE_VULKAN
 	return std::make_unique<VulkanRenderer>();
 #elif defined(USE_OPENGL)

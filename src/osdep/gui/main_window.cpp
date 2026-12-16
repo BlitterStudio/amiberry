@@ -1561,7 +1561,8 @@ void amiberry_gui_init()
 		if (!skip_sdl_renderer) {
 			if (mon->gui_renderer == nullptr)
 			{
-				mon->gui_renderer = SDL_CreateRenderer(mon->gui_window, NULL);
+				const char* driver = (currprefs.gfx_api_options == 1) ? "software" : NULL;
+				mon->gui_renderer = SDL_CreateRenderer(mon->gui_window, driver);
 				check_error_sdl(mon->gui_renderer == nullptr, "Unable to create a renderer:");
 				if (mon->gui_renderer)
 					SDL_SetRenderVSync(mon->gui_renderer, 1);

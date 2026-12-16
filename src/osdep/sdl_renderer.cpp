@@ -76,7 +76,8 @@ bool SDLRenderer::create_platform_renderer(AmigaMonitor* mon)
 {
 	if (mon->amiga_renderer == nullptr)
 	{
-		mon->amiga_renderer = SDL_CreateRenderer(mon->amiga_window, NULL);
+		const char* driver = (currprefs.gfx_api_options == 1) ? "software" : NULL;
+		mon->amiga_renderer = SDL_CreateRenderer(mon->amiga_window, driver);
 		if (mon->amiga_renderer == nullptr) {
 			write_log("Unable to create a renderer: %s\n", SDL_GetError());
 			return false;
