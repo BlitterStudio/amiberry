@@ -1068,7 +1068,7 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received READ_MEM_BLOCK" << std::endl;
 	}
-	auto nb_of_args = args.size();
+	const auto nb_of_args = args.size();
 	if (nb_of_args != 2 && nb_of_args != 4) {
 		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size> <width> <modulo>"});
 	}
@@ -1097,7 +1097,7 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 	char buf[32];
 	std::string response;
 
-	auto *memory = get_real_address_debug(addr);
+	const auto *memory = get_real_address_debug(addr);
 	auto width_left = width;
 
 	for (int i = 0; i < size; ++i) {
@@ -1119,7 +1119,7 @@ static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 		std::cout << "IPC: Received WRITE_MEM_BLOCK " << std::endl;
 	}
 
-	auto nb_of_args = args.size();
+	const auto nb_of_args = args.size();
 	if (nb_of_args != 2 && nb_of_args != 4) {
 		return make_response(false, {
 							 "Usage: WRITE_MEM_BLOCK <address> <hex values block> <width> <modulo>"});
