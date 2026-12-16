@@ -12,8 +12,7 @@ on:
           - build-almalinux
           - build-fedora
           - build-ubuntu
-          - build-debian-amd64
-          - build-debian-arm64
+          - build-debian
           - build-appimage
           - build-macOS
           - build-windows
@@ -53,6 +52,10 @@ env:
   QEMU_UAE_RELEASE_REPO: BlitterStudio/amiberry-qemu-uae
   QEMU_UAE_RELEASE_TAG: v11.1.4-amiberry.2
   GH_TOKEN: ${{ github.token }}
+  # SDL3 and SDL3_image built by setup-sdl where the distribution has no
+  # packages; the packages built this way bundle them.
+  SDL3_VERSION: 3.4.22
+  SDL3_IMAGE_VERSION: 3.4.10
 
 jobs:
   build-macOS:
@@ -804,8 +807,10 @@ jobs:
         uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
         with:
           install-linux-dependencies: true
-          version: 3.4.16
-          version-sdl-image: 3.4.6
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: ${{ matrix.container }}
 
@@ -969,8 +974,10 @@ jobs:
         uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
         with:
           install-linux-dependencies: true
-          version: 3.4.16
-          version-sdl-image: 3.4.6
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: appimage-${{ matrix.arch }}-ubuntu-22.04
 
@@ -1393,11 +1400,15 @@ jobs:
           amiberry-*.src.rpm
           libserialport-*.src.rpm
 
-  build-debian-amd64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian-amd64'
-    name: build-debian-${{ matrix.name }}-amd64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  # Official Debian images on native runners for both architectures, set up
+  # like the Ubuntu jobs: bookworm has no SDL3 packages, so setup-sdl builds
+  # it and the package bundles it; trixie uses its own SDL3.
+  build-debian:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian'
+    name: build-debian-${{ matrix.codename }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container: debian:${{ matrix.codename }}
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: write
@@ -1405,145 +1416,114 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: bookworm
-            image: midwan/amiberry-debian-x86_64:bookworm
-            artifact_name: amiberry-debian-bookworm-amd64
-            release_name: debian-bookworm-amd64
-            codename: bookworm
+          - codename: bookworm
+            arch: amd64
+            runner: ubuntu-24.04
+            sdl_source: setup-sdl
             extra_cmake_args: -DBUNDLE_SDL=ON
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
-          - name: trixie
-            image: midwan/amiberry-debian-x86_64:trixie
-            artifact_name: amiberry-debian-trixie-amd64
-            release_name: debian-trixie-amd64
-            codename: trixie
+          - codename: bookworm
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            sdl_source: setup-sdl
+            extra_cmake_args: -DBUNDLE_SDL=ON
+            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
+          - codename: trixie
+            arch: amd64
+            runner: ubuntu-24.04
+            sdl_source: apt
             extra_cmake_args:
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
+          - codename: trixie
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            sdl_source: apt
+            extra_cmake_args:
+            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
     steps:
-      - uses: actions/checkout@v6
+      - name: Install prerequisites
+        run: |
+          apt-get update
+          apt-get install -y sudo git gh python3 zip ccache
+
+      - name: Check out repository code
+        uses: actions/checkout@v6
         with:
           submodules: recursive
+
+      - name: Cache ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-${{ github.ref }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-${{ github.ref }}-
+            ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-
+
+      - name: Install dependencies
+        run: |
+          apt-get install -y build-essential cmake ninja-build file libflac-dev libmpeg2-4-dev libpng-dev libwebp-dev libasound2-dev libmpg123-dev libportmidi-dev libserialport-dev libenet-dev libpcap-dev libzstd-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libdbus-1-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
+
+      - name: Install SDL3 and SDL3_image
+        if: matrix.sdl_source == 'setup-sdl'
+        id: sdl
+        uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
+        with:
+          install-linux-dependencies: true
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
+          pre-release: false
+          # setup-sdl's cache key does not include the CPU architecture.
+          discriminator: debian-${{ matrix.codename }}-${{ matrix.arch }}
+
+      - name: Install SDL3 and SDL3_image from apt
+        if: matrix.sdl_source == 'apt'
+        run: apt-get install -y libsdl3-dev libsdl3-image-dev
 
       - name: Download QEMU-UAE plugin
         run: .github/scripts/download-qemu-uae-plugin.sh ${{ matrix.qemu_uae_asset }}
 
-      - name: Run the build process with Docker
+      - name: Verify QEMU-UAE plugin dependencies
         run: |
-          QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-          docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
-            bash -euo pipefail -c '
-              QEMU_PLUGIN="$1"
-              test -f "$QEMU_PLUGIN"
-              apt-get update
-              apt-get install -y libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libwebp-dev libssl-dev
-              for needed in libglib-2.0.so.0 libz.so.1; do
-                readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-              done
-              cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN" ${{ matrix.extra_cmake_args }}
-              cmake --build build -j$(nproc)
-              cpack -G DEB --config build/CPackConfig.cmake
-              dpkg-deb -c /build/amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libavcodec"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libssl3"
-            ' bash "$QEMU_PLUGIN"
+          for needed in libglib-2.0.so.0 libz.so.1; do
+            readelf -d "$QEMU_UAE_PLUGIN" | grep -F "Shared library: [$needed]"
+          done
+
+      - name: Build the Debian package
+        run: |
+          export CCACHE_DIR="$HOME/.ccache"
+          cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH="${{ steps.sdl.outputs.prefix }}" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN" ${{ matrix.extra_cmake_args }}
+          cmake --build build -j$(nproc)
+          cpack -G DEB --config build/CPackConfig.cmake
+
+      - name: Verify the Debian package
+        run: |
+          dpkg-deb -c amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libavcodec"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libssl3"
 
       - name: Upload artifact
         if: always() && github.ref_type != 'tag'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact_name }}
+          name: amiberry-debian-${{ matrix.codename }}-${{ matrix.arch }}
           path: "amiberry_*.deb"
           retention-days: 7
 
       - name: ZIP package for release
         if: github.ref_type == 'tag'
-        run: zip -r "amiberry-${{ github.ref_name }}-${{ matrix.release_name }}.zip" amiberry_*.deb
+        run: zip -r "amiberry-${{ github.ref_name }}-debian-${{ matrix.codename }}-${{ matrix.arch }}.zip" amiberry_*.deb
 
       - name: Upload artifact for release
         if: always() && github.ref_type == 'tag'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact_name }}
+          name: amiberry-debian-${{ matrix.codename }}-${{ matrix.arch }}
           path: "amiberry-*.zip"
-
-  build-debian-arm64:
-    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian-arm64'
-    name: build-debian-${{ matrix.name }}-arm64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: bookworm
-            image: midwan/amiberry-debian-aarch64:bookworm
-            artifact_name: amiberry-debian-bookworm-arm64
-            release_name: debian-bookworm-arm64
-            codename: bookworm
-            extra_cmake_args: -DBUNDLE_SDL=ON
-            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
-          - name: trixie
-            image: midwan/amiberry-debian-aarch64:trixie
-            artifact_name: amiberry-debian-trixie-arm64
-            release_name: debian-trixie-arm64
-            codename: trixie
-            extra_cmake_args:
-            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
-    steps:
-    - uses: actions/checkout@v6
-      with:
-        submodules: recursive
-
-    - name: Download QEMU-UAE plugin
-      run: .github/scripts/download-qemu-uae-plugin.sh ${{ matrix.qemu_uae_asset }}
-
-    - name: Run the build process with Docker
-      run: |
-        QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-        docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
-          bash -euo pipefail -c '
-            QEMU_PLUGIN="$1"
-            test -f "$QEMU_PLUGIN"
-            apt-get update
-            # This job cross-compiles; the FFmpeg and WebP headers and libraries
-            # must be the arm64 ones, or CMake silently drops ZZ9000 media codecs.
-            apt-get install -y libavformat-dev:arm64 libavcodec-dev:arm64 libavutil-dev:arm64 libswscale-dev:arm64 libswresample-dev:arm64 libwebp-dev:arm64 libssl-dev:arm64
-            for needed in libglib-2.0.so.0 libz.so.1; do
-              readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-            done
-            cmake -DCMAKE_TOOLCHAIN_FILE=cmake/Toolchain-aarch64-linux-gnu.cmake -DOPENSSL_CRYPTO_LIBRARY=/usr/lib/aarch64-linux-gnu/libcrypto.so -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN" ${{ matrix.extra_cmake_args }}
-            cmake --build build -j$(nproc)
-            cpack -G DEB --config build/CPackConfig.cmake
-            dpkg-deb -c /build/amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libavcodec"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libssl3"
-          ' bash "$QEMU_PLUGIN"
-
-    - name: Upload artifact
-      if: always() && github.ref_type != 'tag'
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ matrix.artifact_name }}
-        path: "amiberry_*.deb"
-        retention-days: 7
-
-    - name: ZIP package for release
-      if: github.ref_type == 'tag'
-      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_name }}.zip amiberry_*.deb
-
-    - name: Upload artifact for release
-      if: always() && github.ref_type == 'tag'
-      uses: actions/upload-artifact@v7
-      with:
-        name: ${{ matrix.artifact_name }}
-        path: "amiberry-*.zip"
 
   # Windows x64: native build on windows-2025 using llvm-mingw (clang).
   # Shares the toolchain with build-windows-arm64 so Windows on Arm and x64
@@ -2402,7 +2382,7 @@ jobs:
           path: amiberry/libretro/amiberry_libretro.info
 
   create-release:
-    needs: [merge-macOS-universal, build-appimage, smoke-appimage-mount, smoke-appimage-extract, build-fedora, build-almalinux, build-ubuntu, test-settings-schema, build-debian-amd64, build-debian-arm64, build-windows, build-windows-arm64, sign-windows, build-libretro]
+    needs: [merge-macOS-universal, build-appimage, smoke-appimage-mount, smoke-appimage-extract, build-fedora, build-almalinux, build-ubuntu, test-settings-schema, build-debian, build-windows, build-windows-arm64, sign-windows, build-libretro]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'preview-v'))
