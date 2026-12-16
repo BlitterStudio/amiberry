@@ -4008,6 +4008,9 @@ void map_banks (addrbank *bank, int start, int size, int realsize)
 			return;
 	}
 	map_banks2 (bank, start, size, realsize, 0);
+#if defined(JIT) && defined(NATMEM_OFFSET)
+	natmem_guard_banks(bank, start, size);
+#endif
 #ifdef WITH_PPC
 	ppc_generate_map_banks(bank, start, size);
 #endif

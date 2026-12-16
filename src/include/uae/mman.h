@@ -44,5 +44,6 @@ struct uae_mman_data
 };
 bool uae_mman_info(addrbank *ab, struct uae_mman_data *md);
 void commit_natmem_gaps(void);
+void natmem_guard_banks(const addrbank *bank, int start, int size);
 
 #endif /* UAE_MMAN_H */
