@@ -28,7 +28,7 @@ jobs:
       VS_PATH: C:\Program Files\Microsoft Visual Studio\18\Enterprise
       MSBUILD_PATH: C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: ${{ github.workspace }}/imgui
 
@@ -277,7 +277,7 @@ jobs:
         working-directory: ${{ github.workspace }}/imgui
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         path: ${{ github.workspace }}/imgui
 
@@ -517,7 +517,7 @@ jobs:
         working-directory: ${{ github.workspace }}/imgui
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         path: ${{ github.workspace }}/imgui
 
@@ -610,7 +610,7 @@ jobs:
     name: Build - iOS
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
 
     - name: Build example_apple_metal
       run: |
@@ -622,7 +622,7 @@ jobs:
     name: Build - Emscripten
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
 
     - name: Install Dependencies
       run: |
@@ -670,7 +670,7 @@ jobs:
       with:
         gradle-version: '9.4.1'
 
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Build example_android_opengl3
       run: |
         cd examples/example_android_opengl3/android
@@ -688,11 +688,11 @@ jobs:
       MSBUILD_PATH: C:\Program Files\Microsoft Visual Studio\18\Enterprise\MSBuild\Current\Bin\
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           path: ${{ github.workspace }}/imgui
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         continue-on-error: true
         with:
           fetch-depth: 1
@@ -743,11 +743,11 @@ jobs:
         working-directory: ${{ github.workspace }}/imgui
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         path: ${{ github.workspace }}/imgui
 
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         fetch-depth: 1
         repository: ocornut/imgui_test_engine
