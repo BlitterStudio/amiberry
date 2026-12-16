@@ -272,6 +272,11 @@
                         <td>10 (x86_64, x86_64_v2, aarch64)</td>
                         <td>dnf</td>
                     </tr>
+                    <tr>
+                        <td>EL10 derivatives</td>
+                        <td>Rocky Linux 10, CentOS Stream 10, RHEL 10</td>
+                        <td>dnf</td>
+                    </tr>
                 </tbody>
             </table>
         </section>
@@ -324,9 +329,9 @@ sudo apt install amiberry</code>
             </div>
             
             <div class="manual-section">
-                <h3>AlmaLinux 10 (EL10)</h3>
+                <h3>AlmaLinux, Rocky Linux, CentOS Stream and RHEL 10 (EL10)</h3>
                 <ol>
-                    <li>Enable EPEL (required for runtime dependencies such as FFmpeg and PortMidi):
+                    <li>Enable EPEL (required for runtime dependencies such as FFmpeg and PortMidi). On RHEL, install <code>https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm</code> instead:
                         <div class="code-block">
                             <code>sudo dnf install -y epel-release</code>
                         </div>
