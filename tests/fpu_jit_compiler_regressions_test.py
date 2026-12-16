@@ -43,8 +43,8 @@ using IMM = uintptr;
 using W4 = int;
 enum {S1 = 20, S2, S3, S4, PC_P, TRASH = 0, VALID = 1};
 struct { int flags_in_flags, flags_on_stack; } live;
-struct { uae_u32 fpsr; struct { uae_u8 fp[8]; } fp_result; } regs;  // double
-struct { bool compfpu = true; } currprefs;
+struct { uae_u32 fpsr, pcr = 0; struct { uae_u8 fp[8]; } fp_result; } regs;  // double
+struct { bool compfpu = true; int cpu_model = 68040; bool fpu_no_unimplemented = false; } currprefs;
 static bool jit_fpu_enabled() { return currprefs.compfpu; }  // the host core: no exact core here
 struct { bool fscc, fbcc; } jit_disable;
 static bool failure, jit_fpu_fast_block, result_live, jit_fpu_cc_fpsr;
@@ -67,7 +67,7 @@ static uae_u32 m68k_pc_offset;
 static uae_u8 *comp_pc_p = reinterpret_cast<uae_u8 *>(uintptr(0x123450000000));
 static int displacement, branch_cc, represented_control, flags;
 struct Op { int kind, d, s; uintptr value; };
-enum {MOVI, MOVR, ADDI, CMOV, FPFLAGS, MOVB, CMP, JCC, JMP, LOAD, SHR, AND, BT, SBB, TEST, OR,
+enum {MOVI, MOVR, ADDI, CMOV, FPFLAGS, MOVB, CMP, JCC, JCC_L, JMP, LOAD, SHR, AND, BT, SBB, TEST, OR,
     ORI, ORM, CMPI, TESTB, STORE, STOREB, ORMI, TESTI};
 static Op ops[160];
 static uae_u8 code[160];
@@ -100,6 +100,12 @@ static void execute() {
         case MOVB: vreg[o.d] = (vreg[o.d] & ~uintptr(255)) | (vreg[o.s] & 255); break;
         case CMP: flags = uintptr(fpu_fpsr_cc_written) == o.value ? 64 : 0; break;
         case JCC: if (cc(o.value)) pc += 1 + code[pc + 1]; else ++pc; break;
+        case JCC_L: {
+            uae_s32 rel;
+            memcpy(&rel, code + pc + 1, 4);
+            if (cc(o.value)) pc += 4 + rel; else pc += 4;
+            break;
+        }
         case JMP: pc += 1 + code[pc + 1]; break;
         case LOAD: vreg[o.d] = load(o.value); break;
         case SHR: vreg[o.d] = uae_u32(vreg[o.d]) >> o.value; flags = zf(vreg[o.d]); break;
@@ -124,7 +130,6 @@ static void execute() {
 }
 static void mov_l_ri(int d, uintptr value) { constants[d] = value; emit(MOVI, d, 0, value); }
 static void mov_l_rr(int d, int s) { emit(MOVR, d, s); }
-static void add_l_ri(int d, uintptr value) { constants[d] += value; emit(ADDI, d, 0, value); }
 static void mov_b_rr(int d, int s) { emit(MOVB, d, s); }
 static void cmov_l_rr(int d, int s, int condition) { emit(CMOV, d, s, condition); }
 static void clobber_flags() {
@@ -138,7 +143,6 @@ static void fflags_into_flags(int) {
     live.flags_in_flags = VALID; live.flags_on_stack = TRASH;
     emit(FPFLAGS);
 }
-static uintptr get_const(int r) { return constants[r]; }
 static int comp_get_iword(int) { return displacement & 0xffff; }
 static int comp_get_ilong(int) { return displacement; }
 static void test_l_rr(int d, int) { emit(TEST, d); }
@@ -151,12 +155,13 @@ static void raw_cmp_b_mi(uintptr ad, int value) {
     assert(ad == uintptr(&fpu_fpsr_cc_written)); emit(CMP, 0, 0, value);
 }
 static void raw_jcc_b_oponly(int condition) { emit(JCC, 0, 0, condition); }
-static void raw_jnz_b_oponly() { raw_jcc_b_oponly(NATIVE_CC_NE); }
+static void raw_jnz_l_oponly() { emit(JCC_L, 0, 0, NATIVE_CC_NE); }
 static void raw_jz_b_oponly() { raw_jcc_b_oponly(NATIVE_CC_EQ); }
 static void raw_or_l_mi(uintptr ad, uintptr i) { assert(ad == uintptr(&regs.fpsr)); emit(ORMI, 0, int(i), ad); }
 static void raw_jmp_b_oponly() { emit(JMP); }
 static uae_u8 *get_target() { return code + length; }
 static void skip_byte() { ++length; }
+static void skip_long() { length += 4; }
 static void raw_mov_l_rm(int d, uintptr ad) { emit(LOAD, d, 0, ad); }
 static void raw_or_l(int d, int s) { emit(OR, d, s); }
 static void raw_or_l_ri(int d, uintptr i) { emit(ORI, d, 0, i); }

@@ -1176,16 +1176,39 @@ genmovemle(uae_u16 opcode)
 		default: assert(0);
 		}
 	} else {  /* Pre-decrement */
+		switch (table68k[opcode].size) {
+		case sz_long:
+			comprintf("\tint base=-1;\n"
+				"\tif (mask & (1 << (7 - dstreg))) {\n"
+				"\t\tbase=scratchie++;\n"
+				"\t\tlea_l_brr(base,srca,-4);\n"
+				"\t}\n");
+			break;
+		case sz_word:
+			comprintf("\tint base=-1;\n"
+				"\tif (mask & (1 << (7 - dstreg))) {\n"
+				"\t\tbase=scratchie++;\n"
+				"\t\tlea_l_brr(base,srca,-2);\n"
+				"\t}\n");
+			break;
+		default: assert(0);
+		}
 		comprintf("\tfor (i=0;i<16 && mask;i++) {\n"
 			"\t\tif ((mask>>i)&1) {\n");
 		switch (table68k[opcode].size) {
 		case sz_long:
-			comprintf("\t\t\tsub_l_ri(srca,4);\n"
-				"\t\t\twritelong(srca,15-i,scratchie);\n");
+			comprintf("\t\t\tint value=15-i;\n"
+				"\t\t\tsub_l_ri(srca,4);\n"
+				"\t\t\tif (base >= 0 && value == srca)\n"
+				"\t\t\t\tvalue=base;\n"
+				"\t\t\twritelong(srca,value,scratchie);\n");
 			break;
 		case sz_word:
-			comprintf("\t\t\tsub_l_ri(srca,2);\n"
-				"\t\t\twriteword(srca,15-i,scratchie);\n");
+			comprintf("\t\t\tint value=15-i;\n"
+				"\t\t\tsub_l_ri(srca,2);\n"
+				"\t\t\tif (base >= 0 && value == srca)\n"
+				"\t\t\t\tvalue=base;\n"
+				"\t\t\twriteword(srca,value,scratchie);\n");
 			break;
 		default: assert(0);
 		}
@@ -2103,9 +2126,11 @@ gen_opcode(unsigned int opcode)
 		failure;
 #endif
 		genamode(curi->smode, "srcreg", curi->size, "src", GENA_GETV_FETCH, GENA_MOVEM_DO_INC);
-		comprintf("\tmov_l_rr(SP_REG,src);\n"
-			"\treadlong(SP_REG,src,scratchie);\n"
-			"\tadd_l_ri(SP_REG,4);\n");
+		comprintf("\tint old=scratchie++;\n"
+			"\tmov_l_rr(SP_REG,src);\n"
+			"\treadlong(SP_REG,old,scratchie);\n"
+			"\tadd_l_ri(SP_REG,4);\n"
+			"\tmov_l_rr(src,old);\n");
 		genastore("src", curi->smode, "srcreg", curi->size, "src");
 		break;
 
@@ -2139,6 +2164,13 @@ gen_opcode(unsigned int opcode)
 		failure;
 #endif
 		isjump;
+		if (table68k[opcode].smode == Areg ||
+			table68k[opcode].smode == Aind ||
+			table68k[opcode].smode == Aipi ||
+			table68k[opcode].smode == Apdi ||
+			table68k[opcode].smode == Ad16 ||
+			table68k[opcode].smode == Ad8r)
+			comprintf("if (srcreg==7) dodgy=1;\n");
 		genamode(curi->smode, "srcreg", curi->size, "src", GENA_GETV_NO_FETCH, GENA_MOVEM_DO_INC);
 		start_brace();
 		comprintf("\tuae_u32 retadd=(uae_u32)(start_pc+((char *)comp_pc_p-(char *)start_pc_p)+m68k_pc_offset);\n");
@@ -2551,8 +2583,9 @@ gen_opcode(unsigned int opcode)
 			comprintf("\tlive_flags();\n");
 			comprintf("\tend_needflags();\n");
 			if (curi->smode != immi) {
-				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, 0);\n", curi->size);
+				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, (needed_flags & FLAG_V) != 0);\n", curi->size);
 			} else {
+				comprintf("\tif (needed_flags & FLAG_V) clear_overflow();\n");
 				comprintf("\tduplicate_carry();\n");
 			}
 			comprintf("if (!(needed_flags & FLAG_CZNV)) dont_care_flags();\n");
@@ -2665,9 +2698,9 @@ gen_opcode(unsigned int opcode)
 			comprintf("\tlive_flags();\n");
 			comprintf("\tend_needflags();\n");
 			if (curi->smode != immi) {
-				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, 1);\n", curi->size);
+				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, (needed_flags & FLAG_V) != 0);\n", curi->size);
 			} else {
-				comprintf("\tclear_overflow();\n");
+				comprintf("\tif (needed_flags & FLAG_V) clear_overflow();\n");
 				comprintf("\tduplicate_carry();\n");
 			}
 			comprintf("if (!(needed_flags & FLAG_CZNV)) dont_care_flags();\n");
@@ -2770,9 +2803,9 @@ gen_opcode(unsigned int opcode)
 			comprintf("\tlive_flags();\n");
 			comprintf("\tend_needflags();\n");
 			if (curi->smode != immi) {
-				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, %d, %d, 1);\n", curi->size == sz_byte ? 7 : curi->size == sz_word ? 15 : 31, curi->size);
+				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, %d, %d, (needed_flags & FLAG_V) != 0);\n", curi->size == sz_byte ? 7 : curi->size == sz_word ? 15 : 31, curi->size);
 			} else {
-				comprintf("\tclear_overflow();\n");
+				comprintf("\tif (needed_flags & FLAG_V) clear_overflow();\n");
 				comprintf("\tduplicate_carry();\n");
 			}
 			comprintf("if (!(needed_flags & FLAG_CZNV)) dont_care_flags();\n");
@@ -2875,9 +2908,9 @@ gen_opcode(unsigned int opcode)
 			comprintf("\tlive_flags();\n");
 			comprintf("\tend_needflags();\n");
 			if (curi->smode != immi) {
-				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, 1);\n", curi->size);
+				comprintf("\tsetcc_for_cntzero(tmpcnt, cdata, odata, 0, %d, (needed_flags & FLAG_V) != 0);\n", curi->size);
 			} else {
-				comprintf("\tclear_overflow();\n");
+				comprintf("\tif (needed_flags & FLAG_V) clear_overflow();\n");
 				comprintf("\tduplicate_carry();\n");
 			}
 			comprintf("if (!(needed_flags & FLAG_CZNV)) dont_care_flags();\n");
@@ -2929,6 +2962,7 @@ gen_opcode(unsigned int opcode)
 			// if shift count is zero: C is always cleared
 			comprintf("\tand_l_ri(tmpcnt,63);\n");
 			comprintf("\tcmov_l_rr(cdata,zero,NATIVE_CC_EQ);\n");
+			uses_cmov;
 
 			/*
 			 * x86 ROL instruction does not set ZF/SF, so we need extra checks here
@@ -2983,6 +3017,7 @@ gen_opcode(unsigned int opcode)
 			// if shift count is zero: C is always cleared
 			comprintf("\tand_l_ri(tmpcnt,63);\n");
 			comprintf("\tcmov_l_rr(cdata,zero,NATIVE_CC_EQ);\n");
+			uses_cmov;
 			/*
 			 * x86 ROR instruction does not set ZF/SF, so we need extra checks here
 			 */
@@ -3100,9 +3135,15 @@ gen_opcode(unsigned int opcode)
 			failure;
 			break;
 		}
+		mayfail;
 		comprintf("\tuae_u16 extra=%s;\n", gen_nextiword());
 		comprintf("\tint r2=(extra>>12)&7;\n"
 			"\tint tmp=scratchie++;\n");
+		comprintf("\tif ((extra&0x0400) && ((extra&7) == r2 || (currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented))) {\n"
+			"\t\tFAIL(1);\n"
+			"\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n"
+			"\t\t" RETURN "\n"
+			"\t}\n");
 
 		genamode(curi->dmode, "dstreg", curi->size, "dst", GENA_GETV_FETCH, GENA_MOVEM_DO_INC);
 		/* The two operands are in dst and r2 */

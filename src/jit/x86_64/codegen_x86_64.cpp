@@ -104,11 +104,9 @@
 #endif
 
 #ifdef UAE
-/* Register R12 (and ESP) cannot be used with simple [r/m + disp32] addressing,
- * since r/m bits 100 implies SIB byte. Simplest fix is to not use these
- * registers. Also note that these registers are listed in the freescratch
- * function as well. */
-uae_s8 always_used[] = { ESP_INDEX, R12_INDEX, R_MEMSTART, -1 };
+/* RSP is the host stack pointer and R_MEMSTART (R15) holds natmem_offset.
+ * R12 is allocatable because _r_X handles its SIB encoding via _rsp12P(). */
+uae_s8 always_used[] = { ESP_INDEX, R_MEMSTART, -1 };
 #else
 uae_s8 always_used[] = { ESP_INDEX, -1 };
 #endif
@@ -121,9 +119,13 @@ static bool		have_lahf_lm		= true;		// target has LAHF supported in long mode ?
 uae_u8 call_saved[]={0,0,0,1,1,1,1,1};
 #error FIXME: code not ready
 #else
-/* cpuopti mutate instruction handlers to assume registers are saved
-   by the caller */
-uae_u8 call_saved[]={0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0};
+#if defined(_WIN64)
+/* Win64 ABI nonvolatile GPRs: RBX(3), RSP(4), RBP(5), RSI(6), RDI(7), R12(12)-R15(15) */
+uae_u8 call_saved[]={0,0,0,1,1,1,1,1,0,0,0,0,1,1,1,1};
+#else
+/* System V AMD64 ABI callee-saved GPRs: RBX(3), RSP(4), RBP(5), R12(12)-R15(15) */
+uae_u8 call_saved[]={0,0,0,1,1,1,0,0,0,0,0,0,1,1,1,1};
+#endif
 #endif
 
 /* This *should* be the same as call_saved. But:
@@ -795,10 +797,20 @@ LOWFUNC(NONE,READ,3,raw_mov_l_brR,(W4 d, R4 s, IMM offset))
 
 LOWFUNC(NONE,READ,3,raw_mov_w_brR,(W2 d, R4 s, IMM offset))
 {
-	/* See raw_mov_l_brR for the LEA+MOV rationale. */
+	/* Wrap s+offset in 32 bits via LEAL into a scratch register so we never
+	   clobber d's live upper 16 bits and never compute an out-of-natmem
+	   64-bit effective address.  mov_w_brR folds non-zero offsets into an
+	   allocator scratch register and calls us with offset==0 on the hot path. */
 	if (offset != 0) {
-		LEALmr(offset, s, X86_NOREG, 1, d);
-		MOVWmr(0, R_MEMSTART, d, 1, d);
+		int scratch = X86_RAX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RCX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RDX;
+		PUSHQr(scratch);
+		LEALmr(offset, s, X86_NOREG, 1, scratch);
+		MOVWmr(0, R_MEMSTART, scratch, 1, d);
+		POPQr(scratch);
 	} else {
 		MOVWmr(0, R_MEMSTART, s, 1, d);
 	}
@@ -806,9 +818,17 @@ LOWFUNC(NONE,READ,3,raw_mov_w_brR,(W2 d, R4 s, IMM offset))
 
 LOWFUNC(NONE,READ,3,raw_mov_b_brR,(W1 d, R4 s, IMM offset))
 {
+	/* See raw_mov_w_brR for the 32-bit scratch LEAL rationale. */
 	if (offset != 0) {
-		LEALmr(offset, s, X86_NOREG, 1, d);
-		MOVBmr(0, R_MEMSTART, d, 1, d);
+		int scratch = X86_RAX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RCX;
+		if (_rR(scratch) == _rR(d) || _rR(scratch) == _rR(s))
+			scratch = X86_RDX;
+		PUSHQr(scratch);
+		LEALmr(offset, s, X86_NOREG, 1, scratch);
+		MOVBmr(0, R_MEMSTART, scratch, 1, d);
+		POPQr(scratch);
 	} else {
 		MOVBmr(0, R_MEMSTART, s, 1, d);
 	}
@@ -1305,16 +1325,28 @@ static inline void raw_jmp_m(uintptr base)
 
 static inline void raw_call(uintptr t)
 {
-	/* 64-bit: load target into scratch register, call via register */
-	MOVQir(t, X86_RAX);
-	CALLsr(X86_RAX);
+	/* Use 5-byte rel32 CALL when target is within ±2GB; fall back to MOVABS+CALL. */
+	intptr_t rel = (intptr_t)t - (intptr_t)(target + 5);
+	if (rel >= (intptr_t)-2147483647 - 1 && rel <= (intptr_t)2147483647) {
+		emit_byte(0xe8);
+		emit_long((uae_u32)(uae_s32)rel);
+	} else {
+		MOVQir(t, X86_RAX);
+		CALLsr(X86_RAX);
+	}
 }
 
 static inline void raw_jmp(uintptr t)
 {
-	/* 64-bit: load target into scratch register, jump via register */
-	MOVQir(t, X86_RAX);
-	JMPsr(X86_RAX);
+	/* Use 5-byte rel32 JMP when target is within ±2GB; fall back to MOVABS+JMP. */
+	intptr_t rel = (intptr_t)t - (intptr_t)(target + 5);
+	if (rel >= (intptr_t)-2147483647 - 1 && rel <= (intptr_t)2147483647) {
+		emit_byte(0xe9);
+		emit_long((uae_u32)(uae_s32)rel);
+	} else {
+		MOVQir(t, X86_RAX);
+		JMPsr(X86_RAX);
+	}
 }
 
 static inline void raw_jcc_l_oponly(int cc)
@@ -1588,14 +1620,15 @@ static inline void raw_load_flagreg(uae_u32 target)
 static inline void raw_load_flagx(uae_u32 target)
 {
 #if FLAGBIT_X < 8
-	if (live.nat[target].canbyte)
-		raw_mov_b_rm(target,JITPTR live.state[FLAGX].mem);
-	else
-#endif
+	/* Zero-extending byte load avoids both STLF stalls with duplicate_carry's
+	   1-byte SETB store and partial-register stalls before 32-bit BT. */
+	ADDR32 MOVZBLmr(JITPTR live.state[FLAGX].mem, X86_NOREG, X86_NOREG, 1, target);
+#else
 	if (live.nat[target].canword)
 		raw_mov_w_rm(target,JITPTR live.state[FLAGX].mem);
 	else
 		raw_mov_l_rm(target,JITPTR live.state[FLAGX].mem);
+#endif
 }
 
 static inline void raw_dec_sp(int off)
@@ -1861,28 +1894,28 @@ static void raw_init_cpu(void)
 		}
 	}
 
-	/* Canonicalize processor ID */
-	switch (c->x86) {
-	case 3:
-		c->x86_processor = X86_PROCESSOR_I386;
-		break;
-	case 4:
-		c->x86_processor = X86_PROCESSOR_I486;
-		break;
-	case 5:
-		if (c->x86_vendor == X86_VENDOR_AMD)
-			c->x86_processor = X86_PROCESSOR_K6;
-		else
-			c->x86_processor = X86_PROCESSOR_PENTIUM;
-		break;
-	case 6:
-		if (c->x86_vendor == X86_VENDOR_AMD)
-			c->x86_processor = X86_PROCESSOR_ATHLON;
-		else
-			c->x86_processor = X86_PROCESSOR_PENTIUMPRO;
-		break;
-	case 15:
-		if (c->x86_processor == X86_PROCESSOR_max) {
+	/* Canonicalize processor ID (only if long-mode detection did not identify x86-64) */
+	if (c->x86_processor == X86_PROCESSOR_max) {
+		switch (c->x86) {
+		case 3:
+			c->x86_processor = X86_PROCESSOR_I386;
+			break;
+		case 4:
+			c->x86_processor = X86_PROCESSOR_I486;
+			break;
+		case 5:
+			if (c->x86_vendor == X86_VENDOR_AMD)
+				c->x86_processor = X86_PROCESSOR_K6;
+			else
+				c->x86_processor = X86_PROCESSOR_PENTIUM;
+			break;
+		case 6:
+			if (c->x86_vendor == X86_VENDOR_AMD)
+				c->x86_processor = X86_PROCESSOR_ATHLON;
+			else
+				c->x86_processor = X86_PROCESSOR_PENTIUMPRO;
+			break;
+		case 15:
 			switch (c->x86_vendor) {
 			case X86_VENDOR_INTEL:
 				c->x86_processor = X86_PROCESSOR_PENTIUM4;
@@ -1892,8 +1925,8 @@ static void raw_init_cpu(void)
 				c->x86_processor = X86_PROCESSOR_ATHLON;
 				break;
 			}
+			break;
 		}
-		break;
 	}
 	if (c->x86_processor == X86_PROCESSOR_max) {
 		c->x86_processor = X86_PROCESSOR_I386;
@@ -2156,7 +2189,8 @@ LOWFUNC(NONE,WRITE,3,raw_fmovi_mrb,(MEMPTRW m, FR r, double *bounds))
 	emit_byte(0xdb);
 	emit_byte(0xf0+rs); /* fcomi lower,r */
 	emit_byte(0x73);
-	emit_byte(12);      /* jae to writeback */
+	uae_u8 *skip = get_target();
+	skip_byte();        /* jae to writeback */
 
 	/* Upper bound onto stack */
 	emit_byte(0xdd);
@@ -2168,6 +2202,8 @@ LOWFUNC(NONE,WRITE,3,raw_fmovi_mrb,(MEMPTRW m, FR r, double *bounds))
 	emit_byte(0xf0+rs); /* fcomi upper,r */
 	emit_byte(0xdb);
 	emit_byte(0xd0+rs); /* fcmovnbe upper,r */
+
+	*skip = (uae_u8)(get_target() - (skip + 1));
 
 	/* Store to destination */
 	raw_fistpl(m);

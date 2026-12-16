@@ -713,7 +713,9 @@ static void fp_signal_bsun(void)
 void comp_fscc_opp(uae_u32 opcode, uae_u16 extra)
 {
 	const bool signalling = (extra & 0x10) != 0;
-	if (!jit_fpu_enabled() || jit_disable.fscc || (extra & 0x20) || (opcode & 0x38) ||
+	if (!jit_fpu_enabled() || (regs.pcr & 2) ||
+		(currprefs.cpu_model == 68060 && currprefs.fpu_no_unimplemented) ||
+		jit_disable.fscc || (extra & 0x20) || (opcode & 0x38) ||
 		(signalling && !jit_fpu_fast_block)) {
 		FAIL(1);
 		return;
@@ -737,7 +739,7 @@ void comp_fbcc_opp(uae_u32 opcode)
 	uintptr v1;
 	uintptr v2;
 
-	if (!jit_fpu_enabled())
+	if (!jit_fpu_enabled() || (regs.pcr & 2))
 	{
 		FAIL(1);
 		return;
@@ -760,23 +762,13 @@ void comp_fbcc_opp(uae_u32 opcode)
 	{
 		off = (uae_s32) comp_get_ilong((m68k_pc_offset += 4) - 4);
 	}
-	/* Match the ARM64 FBcc fix: keep the signed displacement separate
-	 * from the 64-bit host pointer so non-PC_P set_const paths do not
-	 * lose pointer width or zero-extend backward branches. */
-	{
-		uae_s32 displacement = off - (uae_s32)(m68k_pc_offset - start_68k_offset);
-		mov_l_ri(S1, (uintptr)(uae_s32)displacement);
-		add_l_ri(S1, (uintptr)comp_pc_p);
-	}
-	mov_l_ri(PC_P, JITPTR comp_pc_p);
-
-	/* Now they are both constant. Might as well fold in m68k_pc_offset */
-	add_l_ri(S1, m68k_pc_offset);
-	add_l_ri(PC_P, m68k_pc_offset);
+	/* Compute both 64-bit host targets directly instead of routing through a
+	 * 32-bit-folded temporary vreg (avoids 4GB boundary truncation). */
+	v1 = (uintptr)comp_pc_p + m68k_pc_offset;
+	v2 = (uintptr)((intptr_t)comp_pc_p + (intptr_t)start_68k_offset + (intptr_t)off);
+	mov_l_ri(PC_P, v1);
 	m68k_pc_offset = 0;
 
-	v1 = get_const(PC_P);
-	v2 = get_const(S1);
 	test_l_rr(S4, S4);
 	register_branch(v1, v2, 5);
 }
@@ -1523,7 +1515,7 @@ void comp_fpp_opp(uae_u32 opcode, uae_u16 extra)
 		FAIL(1);
 		return;
 	}
-	if (!jit_fpu_enabled())
+	if (!jit_fpu_enabled() || (regs.pcr & 2))
 	{
 		FAIL(1);
 		return;
@@ -1565,7 +1557,12 @@ void comp_fpp_opp(uae_u32 opcode, uae_u16 extra)
 			return;
 		}
 
-		/* rare */
+		/* rare: fall back when CR mask is 0 (FPIAR / 68060 Line-F trap) */
+		if ((extra & 0x1c00) == 0)
+		{
+			FAIL(1);
+			return;
+		}
 		if ((opcode & 0x30) == 0)
 		{
 			/* <ea> = Dn or An */

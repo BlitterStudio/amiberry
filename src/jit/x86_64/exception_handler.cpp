@@ -420,7 +420,7 @@ static void *get_pr_from_context(CONTEXT_T context, int r, int size, int rex)
 	case 15:
 		return &(CONTEXT_R15(context));
 	default:
-		abort ();
+		(abort)();
 	}
 }
 
@@ -471,8 +471,10 @@ static int handle_access(uintptr_t fault_addr, CONTEXT_T context)
 	 * Amiga address itself is always 32-bit. */
 	uintptr_t amiga_addr_wide = fault_addr - (uintptr_t) NATMEM_OFFSET;
 	if (amiga_addr_wide > (uintptr_t) 0xffffffff) {
-		if (amiga_addr_wide < 0x200000000ULL) {
-			/* Single 32-bit wrap from JIT address computation. */
+		if (amiga_addr_wide < 0x200000000ULL ||
+			((uintptr_t)NATMEM_OFFSET > fault_addr &&
+			 (uintptr_t)NATMEM_OFFSET - fault_addr <= 0x80000000ULL)) {
+			/* Single 32-bit positive or negative wrap from JIT address computation. */
 		} else {
 			return 0;
 		}
@@ -485,7 +487,7 @@ static int handle_access(uintptr_t fault_addr, CONTEXT_T context)
 		return 0;
 
 
-	if (fault_pc < compiled_code || fault_pc > current_compile_p) {
+	if (!compiled_code || fault_pc < compiled_code || fault_pc > current_compile_p) {
 		return 0;
 	}
 
@@ -528,7 +530,8 @@ static int handle_access(uintptr_t fault_addr, CONTEXT_T context)
 			switch (size) {
 			case 1: *((uae_u8*)pr) = 0; break;
 			case 2: *((uae_u16*)pr) = 0; break;
-			case 4: *((uae_u32*)pr) = 0; break;
+			/* x86-64 32-bit register writes zero-extend bits 63..32 */
+			case 4: *((uae_u64*)pr) = 0; break;
 			default: break;
 			}
 		}
@@ -550,10 +553,11 @@ static int handle_access(uintptr_t fault_addr, CONTEXT_T context)
 			*((uae_u16*)pr) = do_byteswap_16(get_word(addr));
 			break;
 		case 4:
-			*((uae_u32*)pr) = do_byteswap_32(get_long(addr));
+			/* x86-64 32-bit register writes zero-extend bits 63..32 */
+			*((uae_u64*)pr) = (uae_u32)do_byteswap_32(get_long(addr));
 			break;
 		default:
-			abort();
+			(abort)();
 		}
 	} else {
 		switch (size) {
@@ -566,7 +570,7 @@ static int handle_access(uintptr_t fault_addr, CONTEXT_T context)
 		case 4:
 			put_long(addr, do_byteswap_32(*((uae_u32 *) pr)));
 			break;
-		default: abort();
+		default: (abort)();
 		}
 	}
 	CONTEXT_PC(context) += len;
@@ -655,6 +659,13 @@ LONG WINAPI EvalException(LPEXCEPTION_POINTERS info)
 	if (code != STATUS_ACCESS_VIOLATION || !canbang || currprefs.cachesize == 0)
 		return EXCEPTION_CONTINUE_SEARCH;
 
+	uae_u8 *fault_pc = (uae_u8 *)CONTEXT_PC(info);
+	const bool in_jit_code = compiled_code != NULL
+		&& fault_pc >= compiled_code
+		&& fault_pc < compiled_code + (uintptr_t)cache_size * 1024;
+	if (!in_jit_code)
+		return EXCEPTION_CONTINUE_SEARCH;
+
 	uintptr_t address = info->ExceptionRecord->ExceptionInformation[1];
 	if (handle_access(address, info)) {
 		return EXCEPTION_CONTINUE_EXECUTION;
@@ -663,7 +674,15 @@ LONG WINAPI EvalException(LPEXCEPTION_POINTERS info)
 		// setup fake exception
 		uae_u32 amiga_addr = (uae_u32)(address - (uintptr_t)NATMEM_OFFSET);
 		exception2_setup(regs.opcode, amiga_addr, info->ExceptionRecord->ExceptionInformation[0] == 0, 1, regs.s ? 4 : 0);
+#ifdef USE_STRUCTURED_EXCEPTION_HANDLING
 		return EXCEPTION_EXECUTE_HANDLER;
+#else
+		/* VEH must only return EXCEPTION_CONTINUE_EXECUTION or EXCEPTION_CONTINUE_SEARCH.
+		 * Redirect through popall_do_nothing just like the Unix signal handler. */
+		jit_exception_pending = 2;
+		CONTEXT_PC(info) = (uintptr_t)popall_do_nothing;
+		return EXCEPTION_CONTINUE_EXECUTION;
+#endif
 	}
 	return EXCEPTION_CONTINUE_SEARCH;
 }
@@ -746,6 +765,10 @@ static void sigsegv_handler(int signum, siginfo_t *info, void *context)
 
 		write_log(_T("JIT: No comp_catchfault — aborting\n"));
 	} else {
+		static thread_local volatile sig_atomic_t in_fatal_handler = 0;
+		if (in_fatal_handler)
+			(abort)();
+		in_fatal_handler = 1;
 		write_log(_T("JIT: Caught SIGSEGV outside JIT code: access to %p at PC=%p\n"),
 			(void *)address, i);
 		/* The fault is in emulator code, not in the JIT: name the caller
@@ -799,11 +822,13 @@ static void install_exception_handler(void)
 	/* Structured exception handler is installed in main.cpp */
 #elif defined(_WIN32)
 #if 1
-	write_log(_T("JIT: Installing vectored exception handler\n"));
-	installed_vector_handler = AddVectoredExceptionHandler(
-		0, JITVectoredHandler);
-	write_log(_T("JIT: Installing unhandled exception filter (crash diagnostics)\n"));
-	SetUnhandledExceptionFilter(JITUnhandledExceptionFilter);
+	if (!installed_vector_handler) {
+		write_log(_T("JIT: Installing vectored exception handler\n"));
+		installed_vector_handler = AddVectoredExceptionHandler(
+			0, JITVectoredHandler);
+		write_log(_T("JIT: Installing unhandled exception filter (crash diagnostics)\n"));
+		SetUnhandledExceptionFilter(JITUnhandledExceptionFilter);
+	}
 #else
 	write_log(_T("JIT: Installing unhandled exception filter\n"));
 	SetUnhandledExceptionFilter(EvalException);
@@ -813,7 +838,9 @@ static void install_exception_handler(void)
 	struct sigaction act;
 	act.sa_sigaction = (void (*)(int, siginfo_t*, void*)) sigsegv_handler;
 	sigemptyset (&act.sa_mask);
-	act.sa_flags = SA_SIGINFO;
+	/* SA_NODEFER ensures longjmp() out of sigsegv_handler (e.g. hardware_exception2)
+	 * does not leave SIGSEGV/SIGBUS permanently masked on the CPU thread. */
+	act.sa_flags = SA_SIGINFO | SA_NODEFER;
 	sigaction(SIGSEGV, &act, NULL);
 	/* macOS raises SIGBUS, not SIGSEGV, for an access to a mapped page
 	 * without permission, such as a PROT_NONE natmem gap. */
