@@ -809,6 +809,8 @@ jobs:
           install-linux-dependencies: true
           version: ${{ env.SDL3_VERSION }}
           version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: ${{ matrix.container }}
 
@@ -974,6 +976,8 @@ jobs:
           install-linux-dependencies: true
           version: ${{ env.SDL3_VERSION }}
           version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: appimage-${{ matrix.arch }}-ubuntu-22.04
 
@@ -1468,6 +1472,8 @@ jobs:
           install-linux-dependencies: true
           version: ${{ env.SDL3_VERSION }}
           version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           # setup-sdl's cache key does not include the CPU architecture.
           discriminator: debian-${{ matrix.codename }}-${{ matrix.arch }}
