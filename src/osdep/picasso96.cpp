@@ -1473,6 +1473,13 @@ static int host_convert(const int convert_mode, const int host_mode)
 	return convert_mode;
 }
 
+// The overlay is always shown on monitor 0. Its 24/32-bit conversion follows
+// that monitor's host format, so it is set up again whenever the format is.
+static void set_overlay_convert()
+{
+	overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
+}
+
 static void setconvert(int monid)
 {
 	lockrtg();
@@ -1490,6 +1497,8 @@ static void setconvert(int monid)
 	} else {
 		vidinfo->picasso_convert[0] = vidinfo->picasso_convert[1] = host_convert(getconvert(state->RGBFormat, picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
 	}
+	if (monid == 0 && overlay_vram)
+		set_overlay_convert();
 	if (picasso_vidinfo[monid].pixbytes == 4)
 #ifdef AMIBERRY
 		alloc_colors_rgb(8, 8, 8,
@@ -7771,7 +7780,7 @@ static uae_u32 REGPARAM2 picasso_CreateFeature(TrapContext *ctx)
 	overlay_src_height = src_height;
 	overlay_vram = vram;
 	overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-	overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
+	set_overlay_convert();
 	if (!p96_rgbx16_ovl)
 		p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 	int of = static_cast<int>(overlay_format);
@@ -8284,7 +8293,7 @@ void restore_p96_finish ()
 
 		if (overlay_vram) {
 			overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-			overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
+			set_overlay_convert();
 			if (!p96_rgbx16_ovl)
 				p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 			alloc_colors_picasso(8, 8, 8, 0, 8, 16, overlay_format, p96_rgbx16_ovl);
