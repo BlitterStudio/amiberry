@@ -479,6 +479,7 @@ int check_prefs_changed_gfx()
 #endif
 
 		bool unacquired = false;
+		bool reopen_monitor[MAX_AMIGAMONITORS]{};
 		for (int monid = MAX_AMIGAMONITORS - 1; monid >= 0; monid--) {
 			if (!monitors[monid])
 				continue;
@@ -540,10 +541,9 @@ int check_prefs_changed_gfx()
 				}
 				if (mon->monitor_id > 0) {
 					// graphics_init() opens monitor 0 only: reopen this
-					// display the way picasso_enablescreen() does, with a
-					// renderer for the current backend.
-					if (was_active)
-						open_windows(mon, false, false);
+					// display after it, once the primary backend is the
+					// current one (the overlay follows g_renderer).
+					reopen_monitor[monid] = was_active;
 					continue;
 				}
 				// A demotion to SDL is detected again if the new backend
@@ -554,6 +554,11 @@ int check_prefs_changed_gfx()
 				}
 				graphics_init(!dontcapture);
 			}
+		}
+		// Reopen secondary displays the way picasso_enablescreen() does.
+		for (int monid = 1; monid < MAX_AMIGAMONITORS; monid++) {
+			if (reopen_monitor[monid])
+				open_windows(&AMonitors[monid], false, false);
 		}
 		init_custom();
 		if (c & 4) {

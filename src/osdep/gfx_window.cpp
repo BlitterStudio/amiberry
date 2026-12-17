@@ -727,6 +727,18 @@ static int create_windows(struct AmigaMonitor* mon)
 	mon->window_extra_height = 0;
 #endif
 
+	// Without a window manager the window comes from the GUI, created for
+	// whatever backend was current then. Reuse it only if it has the flags
+	// the renderer needs (OpenGL, Vulkan).
+	if (no_wm_detected && mon->amiga_window) {
+		const IRenderer* renderer = get_renderer(mon->monitor_id);
+		const SDL_WindowFlags api_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_VULKAN;
+		if (renderer && (renderer->get_window_flags() & api_flags & ~SDL_GetWindowFlags(mon->amiga_window))) {
+			write_log(_T("Window of monitor %d lacks the flags its renderer needs, recreating it\n"), mon->monitor_id);
+			release_shared_window(mon);
+		}
+	}
+
 	if (mon->amiga_window) {
 		SDL_Rect r;
 		int nw, nh, nx, ny;
