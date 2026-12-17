@@ -73,19 +73,23 @@ endfunction()
 
 # Writes <script> that runs <command...> with the SDK and compiler set, each
 # argument quoted for sh. A script keeps arguments with spaces intact, which
-# ExternalProject's own command lines do not guarantee.
+# ExternalProject's own command lines do not guarantee. The configure step
+# depends on the script, so it is rewritten only when its text changes: a
+# new timestamp alone would reconfigure, and so rebuild, the library.
 function(_amiberry_write_configure_script script)
     set(line "")
     foreach(arg IN LISTS ARGN)
         string(REPLACE "'" "'\\''" arg "${arg}")
         string(APPEND line " '${arg}'")
     endforeach()
-    file(WRITE "${script}"
-        "#!/bin/sh\n"
-        "set -e\n"
-        "export SDKROOT='${EXT_SDK}'\n"
-        "export CC='${CMAKE_C_COMPILER}'\n"
-        "exec${line}\n")
+    set(text "#!/bin/sh\nset -e\nexport SDKROOT='${EXT_SDK}'\nexport CC='${CMAKE_C_COMPILER}'\nexec${line}\n")
+    if(EXISTS "${script}")
+        file(READ "${script}" old)
+        if(old STREQUAL text)
+            return()
+        endif()
+    endif()
+    file(WRITE "${script}" "${text}")
 endfunction()
 
 # Install folder for <name> <version> built with <options>: an existing
@@ -151,13 +155,15 @@ function(amiberry_macos_ffmpeg)
         set(depends "")
     else()
         message(STATUS "FFmpeg ${version} (${EXT_ARCH}): built from source into ${install_dir}")
+        # ExternalProject keeps its stamp and build folders under
+        # <prefix>/src, so the clone goes next to it, not there.
         set(prefix "${CMAKE_BINARY_DIR}/_ext/ffmpeg")
         set(script "${prefix}/configure.sh")
         _amiberry_write_configure_script("${script}"
-            "${prefix}/src/configure" "--prefix=${install_dir}" ${options})
+            "${prefix}/source/configure" "--prefix=${install_dir}" ${options})
         ExternalProject_Add(amiberry_ffmpeg
             PREFIX "${prefix}"
-            SOURCE_DIR "${prefix}/src"
+            SOURCE_DIR "${prefix}/source"
             GIT_REPOSITORY ${git_repository}
             GIT_TAG        ${git_tag}
             GIT_SHALLOW TRUE
@@ -168,6 +174,7 @@ function(amiberry_macos_ffmpeg)
             INSTALL_COMMAND make install
                 COMMAND ${CMAKE_COMMAND} -E touch "${install_dir}/.amiberry-complete"
             BUILD_BYPRODUCTS ${libraries})
+        ExternalProject_Add_StepDependencies(amiberry_ffmpeg configure "${script}")
         set(depends amiberry_ffmpeg)
     endif()
     amiberry_record_source_component(ffmpeg
@@ -202,11 +209,11 @@ function(amiberry_macos_openssl)
         set(prefix "${CMAKE_BINARY_DIR}/_ext/openssl")
         set(script "${prefix}/configure.sh")
         _amiberry_write_configure_script("${script}"
-            perl "${prefix}/src/Configure" ${options}
+            perl "${prefix}/source/Configure" ${options}
             "--prefix=${install_dir}" --libdir=lib "--openssldir=${install_dir}/ssl")
         ExternalProject_Add(amiberry_openssl
             PREFIX "${prefix}"
-            SOURCE_DIR "${prefix}/src"
+            SOURCE_DIR "${prefix}/source"
             GIT_REPOSITORY ${git_repository}
             GIT_TAG        ${git_tag}
             GIT_SHALLOW TRUE
@@ -219,6 +226,7 @@ function(amiberry_macos_openssl)
             INSTALL_COMMAND make install_dev
                 COMMAND ${CMAKE_COMMAND} -E touch "${install_dir}/.amiberry-complete"
             BUILD_BYPRODUCTS "${library}")
+        ExternalProject_Add_StepDependencies(amiberry_openssl configure "${script}")
         set(depends amiberry_openssl)
     endif()
 
