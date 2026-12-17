@@ -257,7 +257,7 @@ if(ANDROID)
     FetchContent_Declare(
         libpng
         GIT_REPOSITORY https://github.com/pnggroup/libpng.git
-        GIT_TAG        v1.6.43
+        GIT_TAG        v1.6.59
     )
 
     # mbedTLS (SSL backend for curl — Android NDK doesn't ship OpenSSL)
@@ -602,7 +602,7 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
     FetchContent_Declare(
         libpng
         GIT_REPOSITORY https://github.com/pnggroup/libpng.git
-        GIT_TAG        v1.6.43
+        GIT_TAG        v1.6.59
     )
     FetchContent_MakeAvailable(libpng)
     if(EXISTS "${libpng_SOURCE_DIR}")
