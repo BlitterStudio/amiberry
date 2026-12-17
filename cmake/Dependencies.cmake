@@ -807,21 +807,14 @@ if (USE_LIBSERIALPORT AND NOT ANDROID)
             target_compile_definitions(serialport PRIVATE LIBSERIALPORT_MSBUILD)
             target_link_libraries(serialport PRIVATE setupapi cfgmgr32)
         else()
-            # macOS: the config.h that upstream's configure writes there.
+            # macOS: what upstream's configure writes into config.h there,
+            # less the version macros, which libserialport.h defines itself.
             amiberry_record_source_component(libserialport
                 VERSION 0.1.2 LICENCE LGPL-3.0-or-later
                 GIT_REPOSITORY https://github.com/sigrokproject/libserialport
                 GIT_TAG bc8f88ef3399b76da7992a99badebada419d0e19)
             file(CONFIGURE OUTPUT "${libserialport_BINARY_DIR}/config/config.h" CONTENT
-"#define SP_PACKAGE_VERSION_MAJOR 0
-#define SP_PACKAGE_VERSION_MINOR 1
-#define SP_PACKAGE_VERSION_MICRO 2
-#define SP_PACKAGE_VERSION_STRING \"0.1.2\"
-#define SP_LIB_VERSION_CURRENT 1
-#define SP_LIB_VERSION_REVISION 1
-#define SP_LIB_VERSION_AGE 1
-#define SP_LIB_VERSION_STRING \"1:1:1\"
-#define SP_API __attribute__((visibility(\"default\")))
+"#define SP_API __attribute__((visibility(\"default\")))
 #define SP_PRIV __attribute__((visibility(\"hidden\")))
 #define HAVE_REALPATH 1
 #define HAVE_SYS_FILE_H 1
