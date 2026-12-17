@@ -21,6 +21,7 @@
 #include "gui_handling.h"
 #include "amiberry_gfx.h"
 #include "irenderer.h"
+#include "sdl_renderer.h"
 #ifdef USE_OPENGL
 #include "opengl_renderer.h"
 #endif
@@ -1561,7 +1562,7 @@ void amiberry_gui_init()
 		if (!skip_sdl_renderer) {
 			if (mon->gui_renderer == nullptr)
 			{
-				mon->gui_renderer = SDL_CreateRenderer(mon->gui_window, NULL);
+				mon->gui_renderer = create_sdl_renderer_for_prefs(mon->gui_window);
 				check_error_sdl(mon->gui_renderer == nullptr, "Unable to create a renderer:");
 				if (mon->gui_renderer)
 					SDL_SetRenderVSync(mon->gui_renderer, 1);

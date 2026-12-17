@@ -34,6 +34,7 @@
 #include "target.h"
 #include "gfx_colors.h"
 #include "gfx_prefs_check.h"
+#include "gfx_window.h"
 #include "service_transport.h"
 
 static int display_change_requested;
@@ -215,7 +216,17 @@ int check_prefs_changed_gfx()
 	c |= currprefs.gfx_autoresolution != changed_prefs.gfx_autoresolution ? (2 | 8 | 16) : 0;
 	c |= currprefs.gfx_autoresolution_vga != changed_prefs.gfx_autoresolution_vga ? (2 | 8 | 16) : 0;
 	c |= currprefs.gfx_api != changed_prefs.gfx_api ? (1 | 8 | 32) : 0;
-	c |= currprefs.gfx_api_options != changed_prefs.gfx_api_options ? (1 | 8 | 32) : 0;
+	// create_renderer() picks the backend from gfx_api_options, but
+	// graphics_init() only creates one when none exists: rebuild every open
+	// display. Read here, the first monitor handled updates currprefs.
+	const bool renderer_changed = currprefs.gfx_api_options != changed_prefs.gfx_api_options;
+	if (renderer_changed) {
+		c |= 1 | 8 | 32;
+		for (int i = 1; i < MAX_AMIGAMONITORS; i++) {
+			if (AMonitors[i].active)
+				monitors[i] = true;
+		}
+	}
 	c |= currprefs.lightboost_strobo != changed_prefs.lightboost_strobo ? (2 | 16) : 0;
 
 	for (int j = 0; j < MAX_FILTERDATA; j++) {
@@ -468,6 +479,7 @@ int check_prefs_changed_gfx()
 #endif
 
 		bool unacquired = false;
+		bool reopen_monitor[MAX_AMIGAMONITORS]{};
 		for (int monid = MAX_AMIGAMONITORS - 1; monid >= 0; monid--) {
 			if (!monitors[monid])
 				continue;
@@ -517,13 +529,36 @@ int check_prefs_changed_gfx()
 					unacquired = true;
 				}
 				reset_drawing();
-				close_windows(mon, false);
+				const bool was_active = mon->active;
+				// A new backend needs a new window: OpenGL and Vulkan
+				// windows carry their own creation flags.
+				close_windows(mon, renderer_changed);
+				if (renderer_changed)
+					release_shared_window(mon);
 				if (currprefs.gfx_api != changed_prefs.gfx_api || currprefs.gfx_api_options != changed_prefs.gfx_api_options) {
 					currprefs.gfx_api = changed_prefs.gfx_api;
 					currprefs.gfx_api_options = changed_prefs.gfx_api_options;
 				}
+				if (mon->monitor_id > 0) {
+					// graphics_init() opens monitor 0 only: reopen this
+					// display after it, once the primary backend is the
+					// current one (the overlay follows g_renderer).
+					reopen_monitor[monid] = was_active;
+					continue;
+				}
+				// A demotion to SDL is detected again if the new backend
+				// still has no usable GL context.
+				if (renderer_changed) {
+					g_renderer.reset();
+					gl_renderer_demoted = false;
+				}
 				graphics_init(!dontcapture);
 			}
+		}
+		// Reopen secondary displays the way picasso_enablescreen() does.
+		for (int monid = 1; monid < MAX_AMIGAMONITORS; monid++) {
+			if (reopen_monitor[monid])
+				open_windows(&AMonitors[monid], false, false);
 		}
 		init_custom();
 		if (c & 4) {

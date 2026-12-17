@@ -717,6 +717,10 @@ enum {
 #define SDL_PIXELFORMAT_RGBA8888 0x16462004u
 #define SDL_PIXELFORMAT_ABGR8888 0x16762004u
 #define SDL_PIXELFORMAT_BGRA8888 0x16862004u
+#define SDL_PIXELFORMAT_XRGB8888 0x16161804u
+#define SDL_PIXELFORMAT_RGBX8888 0x16261804u
+#define SDL_PIXELFORMAT_XBGR8888 0x16561804u
+#define SDL_PIXELFORMAT_BGRX8888 0x16661804u
 #define SDL_PIXELFORMAT_RGB565 0x15151002u
 #define SDL_PIXELFORMAT_RGB555 0x15141002u
 #define SDL_PIXELFORMAT_XRGB1555 SDL_PIXELFORMAT_RGB555
@@ -753,6 +757,7 @@ typedef Uint64 SDL_WindowFlags;
 #define SDL_WINDOW_ALLOW_HIGHDPI 0x00002000u
 #define SDL_WINDOW_HIGH_PIXEL_DENSITY SDL_WINDOW_ALLOW_HIGHDPI
 #define SDL_WINDOW_ALWAYS_ON_TOP 0x00008000u
+#define SDL_WINDOW_VULKAN 0x10000000u
 
 typedef enum SDL_SystemCursor {
 	SDL_SYSTEM_CURSOR_ARROW = 0
@@ -973,6 +978,10 @@ bool SDL_SetTextureScaleMode(SDL_Texture* texture, SDL_ScaleMode scaleMode);
 
 SDL_Window* SDL_CreateWindow(const char* title, int w, int h, SDL_WindowFlags flags);
 SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, const char* name);
+typedef Uint32 SDL_PropertiesID;
+SDL_PropertiesID SDL_GetRendererProperties(SDL_Renderer* renderer);
+bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char* name, bool value);
+bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char* name, bool default_value);
 SDL_Window* SDL_GetWindowFromID(SDL_WindowID id);
 SDL_WindowID SDL_GetWindowID(SDL_Window* window);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window* window);

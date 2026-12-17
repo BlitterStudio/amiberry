@@ -36,6 +36,26 @@ SDLRenderer* get_sdl_renderer()
 	return dynamic_cast<SDLRenderer*>(g_renderer.get());
 }
 
+// Each renderer records whether gfx_api_options asked for the software
+// driver when it was created: a window shared with the GUI hands the
+// emulation a renderer that may date from another setting.
+static constexpr const char* software_requested_property = "amiberry.software_requested";
+
+SDL_Renderer* create_sdl_renderer_for_prefs(SDL_Window* window)
+{
+	const bool software = currprefs.gfx_api_options == 1;
+	SDL_Renderer* renderer = SDL_CreateRenderer(window, software ? "software" : nullptr);
+	if (renderer)
+		SDL_SetBooleanProperty(SDL_GetRendererProperties(renderer), software_requested_property, software);
+	return renderer;
+}
+
+bool sdl_renderer_matches_prefs(SDL_Renderer* renderer)
+{
+	return SDL_GetBooleanProperty(SDL_GetRendererProperties(renderer), software_requested_property, false)
+		== (currprefs.gfx_api_options == 1);
+}
+
 // --- Context lifecycle ---
 
 bool SDLRenderer::init_context(SDL_Window* /*window*/)
@@ -74,9 +94,26 @@ bool SDLRenderer::set_context_attributes(int /*mode*/)
 
 bool SDLRenderer::create_platform_renderer(AmigaMonitor* mon)
 {
+#if !defined(__ANDROID__)
+	// A renderer adopted from the GUI on a shared window may have been
+	// created for another gfx_api_options setting: replace it.
+	if (mon->amiga_renderer && !sdl_renderer_matches_prefs(mon->amiga_renderer))
+	{
+		close_hwnds_cleanup(mon);
+		if (mon->statusline_texture) {
+			SDL_DestroyTexture(mon->statusline_texture);
+			mon->statusline_texture = nullptr;
+		}
+		if (mon->gui_renderer == mon->amiga_renderer)
+			mon->gui_renderer = nullptr;
+		on_screen_joystick_quit();
+		SDL_DestroyRenderer(mon->amiga_renderer);
+		mon->amiga_renderer = nullptr;
+	}
+#endif
 	if (mon->amiga_renderer == nullptr)
 	{
-		mon->amiga_renderer = SDL_CreateRenderer(mon->amiga_window, NULL);
+		mon->amiga_renderer = create_sdl_renderer_for_prefs(mon->amiga_window);
 		if (mon->amiga_renderer == nullptr) {
 			write_log("Unable to create a renderer: %s\n", SDL_GetError());
 			return false;
@@ -113,11 +150,30 @@ void SDLRenderer::destroy_platform_renderer(AmigaMonitor* mon)
 
 // --- Texture / shader allocation ---
 
+static SDL_PixelFormat opaque_texture_format(const SDL_PixelFormat fmt)
+{
+	switch (fmt)
+	{
+	case SDL_PIXELFORMAT_ABGR8888:
+		return SDL_PIXELFORMAT_XBGR8888;
+	case SDL_PIXELFORMAT_ARGB8888:
+		return SDL_PIXELFORMAT_XRGB8888;
+	case SDL_PIXELFORMAT_RGBA8888:
+		return SDL_PIXELFORMAT_RGBX8888;
+	case SDL_PIXELFORMAT_BGRA8888:
+		return SDL_PIXELFORMAT_BGRX8888;
+	default:
+		return fmt;
+	}
+}
+
 bool SDLRenderer::alloc_texture(int monid, int w, int h)
 {
 	if (currprefs.headless) return true;
 	if (w == 0 || h == 0) return false;
 	if (gfx_platform_skip_alloctexture(monid, w, h)) return true;
+
+	const SDL_PixelFormat tex_format = opaque_texture_format(pixel_format);
 
 	if (w < 0 || h < 0)
 	{
@@ -127,7 +183,7 @@ bool SDLRenderer::alloc_texture(int monid, int w, int h)
 			SDL_GetTextureSize(m_amiga_texture, &tex_fw, &tex_fh);
 			int width = static_cast<int>(tex_fw);
 			int height = static_cast<int>(tex_fh);
-			if (width == -w && height == -h && m_texture_format == pixel_format)
+			if (width == -w && height == -h && m_texture_format == tex_format)
 			{
 				set_scaling(monid, &currprefs, width, height);
 				return true;
@@ -140,11 +196,11 @@ bool SDLRenderer::alloc_texture(int monid, int w, int h)
 		SDL_DestroyTexture(m_amiga_texture);
 
 	AmigaMonitor* mon = &AMonitors[monid];
-	m_amiga_texture = SDL_CreateTexture(mon->amiga_renderer, pixel_format, SDL_TEXTUREACCESS_STREAMING, w, h);
+	m_amiga_texture = SDL_CreateTexture(mon->amiga_renderer, tex_format, SDL_TEXTUREACCESS_STREAMING, w, h);
 	if (m_amiga_texture != nullptr)
 	{
 		SDL_SetTextureBlendMode(m_amiga_texture, SDL_BLENDMODE_NONE);
-		m_texture_format = pixel_format;
+		m_texture_format = tex_format;
 	}
 	return m_amiga_texture != nullptr;
 }
