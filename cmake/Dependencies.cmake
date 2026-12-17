@@ -269,7 +269,7 @@ if(ANDROID)
     FetchContent_Declare(
         mbedtls
         GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls.git
-        GIT_TAG        v3.6.3
+        GIT_TAG        v3.6.8
     )
 
     # libcurl
