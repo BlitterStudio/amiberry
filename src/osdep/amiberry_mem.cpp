@@ -1370,6 +1370,13 @@ void mman_set_barriers(bool disable)
 			}
 		}
 	}
+	// Restoring access above can cover the windows of S_N_ADDR banks.
+	if (!disable) {
+		for (int slot = 0; slot < MEMORY_BANKS; slot++) {
+			if (natmem_guarded[slot])
+				uae_vm_protect(natmem_offset + (static_cast<uaecptr>(slot) << 16), 0x10000, UAE_VM_NO_ACCESS);
+		}
+	}
 #endif
 }
 
