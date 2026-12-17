@@ -468,6 +468,10 @@ int check_prefs_changed_gfx()
 #endif
 
 		bool unacquired = false;
+		// create_renderer() picks the backend from gfx_api_options, but
+		// graphics_init() only creates one when none exists. Read this
+		// before the loop: the first monitor handled updates currprefs.
+		const bool renderer_changed = currprefs.gfx_api_options != changed_prefs.gfx_api_options;
 		for (int monid = MAX_AMIGAMONITORS - 1; monid >= 0; monid--) {
 			if (!monitors[monid])
 				continue;
@@ -517,10 +521,19 @@ int check_prefs_changed_gfx()
 					unacquired = true;
 				}
 				reset_drawing();
-				close_windows(mon, false);
+				// A new backend needs a new window: OpenGL and Vulkan
+				// windows carry their own creation flags.
+				close_windows(mon, renderer_changed);
 				if (currprefs.gfx_api != changed_prefs.gfx_api || currprefs.gfx_api_options != changed_prefs.gfx_api_options) {
 					currprefs.gfx_api = changed_prefs.gfx_api;
 					currprefs.gfx_api_options = changed_prefs.gfx_api_options;
+				}
+				// close_hwnds() already drops the renderers of the other
+				// monitors. A demotion to SDL is detected again if the new
+				// backend still has no usable GL context.
+				if (renderer_changed && mon->monitor_id == 0) {
+					g_renderer.reset();
+					gl_renderer_demoted = false;
 				}
 				graphics_init(!dontcapture);
 			}
