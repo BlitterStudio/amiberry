@@ -1,4 +1,5 @@
 include(FindHelper)
+include(ThirdPartySources)
 
 if (USE_GPIOD)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_GPIOD)
@@ -82,7 +83,18 @@ if(USE_VIDEOGRAB)
     message(STATUS "Genlock video/camera input enabled")
 endif()
 
-if(USE_FFMPEG)
+if(USE_FFMPEG AND MACOS_DEPS_FROM_SOURCE)
+    include(${CMAKE_SOURCE_DIR}/cmake/macos/external_libraries.cmake)
+    amiberry_macos_ffmpeg()
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_FFMPEG)
+    target_include_directories(${PROJECT_NAME} PRIVATE "${AMIBERRY_FFMPEG_INCLUDE_DIR}")
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${AMIBERRY_FFMPEG_LIBRARIES})
+    if(AMIBERRY_FFMPEG_DEPENDS)
+        add_dependencies(${PROJECT_NAME} ${AMIBERRY_FFMPEG_DEPENDS})
+    endif()
+    set(AMIBERRY_WITH_FFMPEG ON)
+    message(STATUS "FFmpeg media decoding enabled (built from source)")
+elseif(USE_FFMPEG)
     find_package(PkgConfig QUIET)
     if(PkgConfig_FOUND)
         pkg_check_modules(FFMPEG QUIET IMPORTED_TARGET
@@ -120,7 +132,19 @@ else()
     message(STATUS "FFmpeg media decoding disabled")
 endif()
 
-if(USE_ZZ9000_CRYPTO)
+if(USE_ZZ9000_CRYPTO AND MACOS_DEPS_FROM_SOURCE)
+    include(${CMAKE_SOURCE_DIR}/cmake/macos/external_libraries.cmake)
+    amiberry_macos_openssl()
+    target_sources(${PROJECT_NAME} PRIVATE src/zz9000_sdk_crypto.cpp)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AMIBERRY_WITH_OPENSSL_CRYPTO)
+    target_include_directories(${PROJECT_NAME} PRIVATE "${AMIBERRY_OPENSSL_INCLUDE_DIR}")
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${AMIBERRY_OPENSSL_LIBRARIES})
+    if(AMIBERRY_OPENSSL_DEPENDS)
+        add_dependencies(${PROJECT_NAME} ${AMIBERRY_OPENSSL_DEPENDS})
+    endif()
+    set(AMIBERRY_WITH_OPENSSL_CRYPTO ON)
+    message(STATUS "ZZ9000 SDK crypto offload enabled (OpenSSL 3, built from source)")
+elseif(USE_ZZ9000_CRYPTO)
     find_package(OpenSSL 3.0 QUIET COMPONENTS Crypto)
     if(OpenSSL_FOUND AND TARGET OpenSSL::Crypto)
         target_sources(${PROJECT_NAME} PRIVATE src/zz9000_sdk_crypto.cpp)
@@ -133,8 +157,9 @@ if(USE_ZZ9000_CRYPTO)
     endif()
 endif()
 
-# Android, iOS and the Mac App Store build (MACOS_DEPS_FROM_SOURCE) build
-# their third-party libraries from source instead of taking the system's.
+# Android, iOS and macOS with MACOS_DEPS_FROM_SOURCE (the Mac App Store and
+# the Intel release builds) build their third-party libraries from source
+# instead of taking the system's.
 if(ANDROID OR IOS OR MACOS_DEPS_FROM_SOURCE)
     set(AMIBERRY_DEPS_FROM_SOURCE ON)
 else()
@@ -547,8 +572,11 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
     # iOS, and macOS with MACOS_DEPS_FROM_SOURCE: the libraries are built
     # from source via FetchContent with the same pinned tags as the Android
     # build, for the app's deployment target, and linked statically. A clean
-    # checkout configures with nothing but Xcode and the SDK. Most optional
-    # codecs and network libs are unavailable or unnecessary on iOS.
+    # checkout configures with nothing but Xcode and the SDK (plus NASM for
+    # FFmpeg's x86 code). FFmpeg and OpenSSL come from
+    # cmake/macos/external_libraries.cmake, libserialport from the
+    # desktop section below. Most optional codecs and network libs are
+    # unavailable or unnecessary on iOS.
     include(FetchContent)
     set(SDL_STATIC ON CACHE BOOL "Build SDL3 as a static library" FORCE)
     set(SDL_SHARED OFF CACHE BOOL "The app links SDL3 statically" FORCE)
@@ -707,11 +735,15 @@ endif()
 # platform sections, which have made BUILD_SHARED_LIBS OFF.
 if(USE_MPG123 AND AMIBERRY_DEPS_FROM_SOURCE)
     set(BUILD_LIBOUT123 OFF CACHE BOOL "Build libout123" FORCE)
+    # The official release tarball; the git mirror publishes no tags.
+    set(_mpg123_url https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2)
+    set(_mpg123_hash SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee)
+    amiberry_record_source_component(mpg123
+        VERSION 1.33.7 LICENCE LGPL-2.1-or-later URL ${_mpg123_url} URL_HASH ${_mpg123_hash})
     FetchContent_Declare(
         mpg123
-        # The official release tarball; the git mirror publishes no tags.
-        URL      https://www.mpg123.de/download/mpg123-1.33.7.tar.bz2
-        URL_HASH SHA256=31d0e35a4ca567ec9b5ebda6c3062bb4435d6d3eacd6ef0d95cadd7854dc03ee
+        URL      ${_mpg123_url}
+        URL_HASH ${_mpg123_hash}
         ${AMIBERRY_URL_TIMESTAMP}
         SOURCE_SUBDIR  ports/cmake
         PATCH_COMMAND  ${CMAKE_COMMAND} -DMPG123_SOURCE_DIR=<SOURCE_DIR>
@@ -755,10 +787,9 @@ endif ()
 # running FindHelper can inject a raw '-lserialport' link flag, which fails on the NDK.
 if (USE_LIBSERIALPORT AND NOT ANDROID)
     target_compile_definitions(${PROJECT_NAME} PRIVATE USE_LIBSERIALPORT)
-    if(WIN32)
-        # vcpkg has no libserialport port, and upstream builds only with autotools
-        # or MSBuild. Its Windows backend is three C files; LIBSERIALPORT_MSBUILD
-        # selects the configuration that needs no generated config.h.
+    if(WIN32 OR MACOS_DEPS_FROM_SOURCE)
+        # vcpkg has no libserialport port, and upstream builds only with
+        # autotools or MSBuild, so its few C files are compiled here.
         include(FetchContent)
         FetchContent_Declare(
             libserialport
@@ -766,13 +797,49 @@ if (USE_LIBSERIALPORT AND NOT ANDROID)
             GIT_TAG        bc8f88ef3399b76da7992a99badebada419d0e19 # libserialport-0.1.2
         )
         FetchContent_MakeAvailable(libserialport)
-        add_library(serialport STATIC
-            ${libserialport_SOURCE_DIR}/serialport.c
-            ${libserialport_SOURCE_DIR}/timing.c
-            ${libserialport_SOURCE_DIR}/windows.c)
-        target_compile_definitions(serialport PRIVATE LIBSERIALPORT_MSBUILD)
+        if(WIN32)
+            # LIBSERIALPORT_MSBUILD selects the configuration that needs no
+            # generated config.h.
+            add_library(serialport STATIC
+                ${libserialport_SOURCE_DIR}/serialport.c
+                ${libserialport_SOURCE_DIR}/timing.c
+                ${libserialport_SOURCE_DIR}/windows.c)
+            target_compile_definitions(serialport PRIVATE LIBSERIALPORT_MSBUILD)
+            target_link_libraries(serialport PRIVATE setupapi cfgmgr32)
+        else()
+            # macOS: the config.h that upstream's configure writes there.
+            amiberry_record_source_component(libserialport
+                VERSION 0.1.2 LICENCE LGPL-3.0-or-later
+                GIT_REPOSITORY https://github.com/sigrokproject/libserialport
+                GIT_TAG bc8f88ef3399b76da7992a99badebada419d0e19)
+            file(CONFIGURE OUTPUT "${libserialport_BINARY_DIR}/config/config.h" CONTENT
+"#define SP_PACKAGE_VERSION_MAJOR 0
+#define SP_PACKAGE_VERSION_MINOR 1
+#define SP_PACKAGE_VERSION_MICRO 2
+#define SP_PACKAGE_VERSION_STRING \"0.1.2\"
+#define SP_LIB_VERSION_CURRENT 1
+#define SP_LIB_VERSION_REVISION 1
+#define SP_LIB_VERSION_AGE 1
+#define SP_LIB_VERSION_STRING \"1:1:1\"
+#define SP_API __attribute__((visibility(\"default\")))
+#define SP_PRIV __attribute__((visibility(\"hidden\")))
+#define HAVE_REALPATH 1
+#define HAVE_SYS_FILE_H 1
+#define HAVE_FLOCK 1
+#define HAVE_CLOCK_GETTIME 1
+#define HAVE_STRUCT_TERMIOS_C_ISPEED 1
+#define HAVE_STRUCT_TERMIOS_C_OSPEED 1
+#define HAVE_TERMIOS_SPEED 1
+")
+            add_library(serialport STATIC
+                ${libserialport_SOURCE_DIR}/serialport.c
+                ${libserialport_SOURCE_DIR}/timing.c
+                ${libserialport_SOURCE_DIR}/macosx.c)
+            target_compile_definitions(serialport PRIVATE LIBSERIALPORT_ATBUILD)
+            target_include_directories(serialport PRIVATE "${libserialport_BINARY_DIR}/config")
+            target_link_libraries(serialport PRIVATE "-framework IOKit" "-framework CoreFoundation")
+        endif()
         target_include_directories(serialport PUBLIC ${libserialport_SOURCE_DIR})
-        target_link_libraries(serialport PRIVATE setupapi cfgmgr32)
         target_link_libraries(${PROJECT_NAME} PRIVATE serialport)
     else()
         find_helper(LIBSERIALPORT libserialport libserialport.h serialport)
@@ -804,10 +871,14 @@ if (USE_LIBMPEG2)
         # libmpeg2 has no CMake build: its two libraries are compiled here
         # from the release tarball, in portable C (no ARCH_* accelerations).
         include(FetchContent)
+        set(_libmpeg2_url https://download.videolan.org/contrib/libmpeg2/libmpeg2-0.5.1.tar.gz)
+        set(_libmpeg2_hash SHA256=dee22e893cb5fc2b2b6ebd60b88478ab8556cb3b93f9a0d7ce8f3b61851871d4)
+        amiberry_record_source_component(libmpeg2
+            VERSION 0.5.1 LICENCE GPL-2.0-or-later URL ${_libmpeg2_url} URL_HASH ${_libmpeg2_hash})
         FetchContent_Declare(
             libmpeg2
-            URL      https://download.videolan.org/contrib/libmpeg2/libmpeg2-0.5.1.tar.gz
-            URL_HASH SHA256=dee22e893cb5fc2b2b6ebd60b88478ab8556cb3b93f9a0d7ce8f3b61851871d4
+            URL      ${_libmpeg2_url}
+            URL_HASH ${_libmpeg2_hash}
             ${AMIBERRY_URL_TIMESTAMP}
             # No CMakeLists.txt there, so MakeAvailable only unpacks it.
             SOURCE_SUBDIR  no-cmake-build
@@ -1124,3 +1195,5 @@ endif()
 if(AMIBERRY_PLATFORM_LIBS)
     target_link_libraries(${PROJECT_NAME} PRIVATE ${AMIBERRY_PLATFORM_LIBS})
 endif()
+
+amiberry_write_source_components()
