@@ -140,6 +140,29 @@ void close_hwnds(struct AmigaMonitor* mon, const bool force_destroy_fullwindow)
 	gfx_hdr = false;
 }
 
+// Without a window manager close_hwnds() keeps the window and SDL renderer,
+// because the GUI shares them. A new rendering backend needs a window created
+// with its own flags, so drop both here, together with the GUI's references
+// to them; the GUI adopts the new ones the next time it opens.
+void release_shared_window(struct AmigaMonitor* mon)
+{
+	if (!no_wm_detected || !mon->amiga_window)
+		return;
+	if (mon->gui_window == mon->amiga_window) {
+		if (mon->gui_renderer && mon->gui_renderer != mon->amiga_renderer)
+			SDL_DestroyRenderer(mon->gui_renderer);
+		mon->gui_renderer = nullptr;
+		mon->gui_window = nullptr;
+	}
+	if (mon->amiga_renderer) {
+		on_screen_joystick_quit();
+		SDL_DestroyRenderer(mon->amiga_renderer);
+		mon->amiga_renderer = nullptr;
+	}
+	SDL_DestroyWindow(mon->amiga_window);
+	mon->amiga_window = nullptr;
+}
+
 void updatemodes(struct AmigaMonitor* mon)
 {
 	SDL_WindowFlags flags = 0;
@@ -830,6 +853,19 @@ static int create_windows(struct AmigaMonitor* mon)
 			h = nh;
 			x = nx;
 			y = ny;
+		}
+
+		// The renderer may be new while the window is not (a backend
+		// change on Android keeps the window): give it its platform
+		// renderer. A no-op when one exists or the backend needs none.
+		if (IRenderer* renderer = get_renderer(mon->monitor_id); renderer && !mon->amiga_renderer) {
+			if (!renderer->create_platform_renderer(mon)) {
+				write_log(_T("creation of platform renderer failed\n"));
+				close_hwnds(mon, false);
+				return 0;
+			}
+			if (mon->amiga_renderer)
+				DPIHandler::set_render_scale(mon->amiga_renderer);
 		}
 
 		updatewinrect(mon, false);
