@@ -120,6 +120,7 @@ constexpr int auto_crop_guard_top_base_tolerance = 8;
 constexpr int auto_crop_wide_aspect_w = 21;
 constexpr int auto_crop_wide_aspect_h = 9;
 constexpr int auto_crop_shrink_stable_frames = 6;
+// Lores single-line pixels; see amiberry_auto_crop_surface_pixels().
 constexpr int auto_crop_min_outside_pixels = 16;
 constexpr int auto_crop_horizontal_jitter_tolerance = 2;
 // After a trigger-initiated scan that does not move the crop rect, pause
@@ -279,7 +280,8 @@ static bool get_auto_crop_pixel_buffer(const SDL_Surface* surface,
 }
 
 static void expand_auto_crop_rect_to_visible_content(const SDL_Surface* surface,
-	SDL_Rect& rect, const bool interlaced, AmiberryAutoCropScanState& scan_state)
+	SDL_Rect& rect, const int hres, const int vres, const bool interlaced,
+	AmiberryAutoCropScanState& scan_state)
 {
 	clamp_auto_crop_rect(surface, rect);
 	if (rect.w <= 0 || rect.h <= 0) {
@@ -292,7 +294,8 @@ static void expand_auto_crop_rect_to_visible_content(const SDL_Surface* surface,
 	}
 	AmiberryAutoCropRect visible_rect = { rect.x, rect.y, rect.w, rect.h };
 	if (amiberry_auto_crop_expand_to_visible_content(buffer,
-		auto_crop_min_outside_pixels, interlaced, visible_rect, scan_state)) {
+		amiberry_auto_crop_surface_pixels(auto_crop_min_outside_pixels, hres, vres),
+		interlaced, visible_rect, scan_state)) {
 		rect = { visible_rect.x, visible_rect.y, visible_rect.w, visible_rect.h };
 	}
 }
@@ -348,8 +351,9 @@ static void preserve_auto_crop_visible_content(const SDL_Surface* surface,
 		if (auto_crop_rect_equals(state.source_rect, source_rect)
 			&& border.count > 0 && get_auto_crop_pixel_buffer(surface, buffer)
 			&& amiberry_auto_crop_stabilize_vertical_transition(
-				buffer, auto_crop_min_outside_pixels, previous_rect, current_rect,
-				border, vertical_tolerance)) {
+				buffer,
+				amiberry_auto_crop_surface_pixels(auto_crop_min_outside_pixels, hres, vres),
+				previous_rect, current_rect, border, vertical_tolerance)) {
 			visible_rect = { current_rect.x, current_rect.y,
 				current_rect.w, current_rect.h };
 			state.visible_rect = visible_rect;
@@ -2627,8 +2631,8 @@ void auto_crop_image()
 				// conservative minimum frame that keeps intentional black borders.
 				// Only a line-doubled interlaced buffer weaves two fields together.
 				const bool interlaced = interlace_seen > 0 && vres > VRES_NONDOUBLE;
-				expand_auto_crop_rect_to_visible_content(surface, crop_rect, interlaced,
-					scan_state);
+				expand_auto_crop_rect_to_visible_content(surface, crop_rect, hres, vres,
+					interlaced, scan_state);
 				{
 					int left = crop_rect.x;
 					int right = crop_rect.x + crop_rect.w;
