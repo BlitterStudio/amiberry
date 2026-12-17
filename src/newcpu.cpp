@@ -7522,7 +7522,7 @@ void execute_normal(void)
 		 * decisions.  Keep pc_hist.specmem reserved for actual bank special
 		 * flags; distrust_* and jit_use_memory_helpers() handle the synthetic
 		 * comptrust defaults. */
-		if (jit_n_addr_unsafe && !jit_n_addr_bank_unsafe) {
+		if (jit_n_addr_high_natmem) {
 			special_mem = 0;
 		} else
 #endif

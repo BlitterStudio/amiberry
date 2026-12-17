@@ -175,11 +175,9 @@ static inline int distrust_addr(void)
     return distrust_check(currprefs.comptrustnaddr);
 }
 
-static inline bool jit_use_memory_helpers(void)
-{
-    return jit_n_addr_bank_unsafe || (jit_n_addr_unsafe && !canbang);
-}
-
+// An S_N_ADDR bank needs no global fallback: the trace marks the instructions
+// that reach it (special_mem), a later access from direct code faults, is
+// replayed and retranslates the block. Only MOVEM and MOVE16 stay on helpers.
 static inline bool jit_use_compile_fallbacks(void)
 {
     return jit_n_addr_bank_unsafe;
@@ -2558,7 +2556,7 @@ static inline void writemem_special(int address, int source, int offset)
 
 void writebyte(int address, int source)
 {
-    if ((special_mem & S_WRITE) || distrust_byte() || jit_n_addr_unsafe)
+    if ((special_mem & S_WRITE) || distrust_byte())
         writemem_special(address, source, SIZEOF_VOID_P * 5);
     else
         writemem_real(address, source, 1);
@@ -2566,7 +2564,7 @@ void writebyte(int address, int source)
 
 void writeword(int address, int source)
 {
-    if ((special_mem & S_WRITE) || distrust_word() || jit_n_addr_unsafe)
+    if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
     else
         writemem_real(address, source, 2);
@@ -2574,7 +2572,7 @@ void writeword(int address, int source)
 
 void writelong(int address, int source)
 {
-    if ((special_mem & S_WRITE) || distrust_long() || jit_n_addr_unsafe)
+    if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
     else
         writemem_real(address, source, 4);
@@ -2583,7 +2581,7 @@ void writelong(int address, int source)
 // Now the same for clobber variant
 void writeword_clobber(int address, int source)
 {
-    if ((special_mem & S_WRITE) || distrust_word() || jit_n_addr_unsafe)
+    if ((special_mem & S_WRITE) || distrust_word())
         writemem_special(address, source, SIZEOF_VOID_P * 4);
     else
         writemem_real(address, source, 2);
@@ -2592,7 +2590,7 @@ void writeword_clobber(int address, int source)
 
 void writelong_clobber(int address, int source)
 {
-    if ((special_mem & S_WRITE) || distrust_long() || jit_n_addr_unsafe)
+    if ((special_mem & S_WRITE) || distrust_long())
         writemem_special(address, source, SIZEOF_VOID_P * 3);
     else
         writemem_real(address, source, 4);
@@ -2628,7 +2626,7 @@ static inline void readmem_special(int address, int dest, int offset)
 
 void readbyte(int address, int dest)
 {
-    if ((special_mem & S_READ) || distrust_byte() || jit_n_addr_unsafe)
+    if ((special_mem & S_READ) || distrust_byte())
         readmem_special(address, dest, SIZEOF_VOID_P * 2);
     else
         readmem_real(address, dest, 1);
@@ -2636,7 +2634,7 @@ void readbyte(int address, int dest)
 
 void readword(int address, int dest)
 {
-    if ((special_mem & S_READ) || distrust_word() || jit_n_addr_unsafe)
+    if ((special_mem & S_READ) || distrust_word())
         readmem_special(address, dest, SIZEOF_VOID_P * 1);
     else
         readmem_real(address, dest, 2);
@@ -2644,7 +2642,7 @@ void readword(int address, int dest)
 
 void readlong(int address, int dest)
 {
-    if ((special_mem & S_READ) || distrust_long() || jit_n_addr_unsafe)
+    if ((special_mem & S_READ) || distrust_long())
         readmem_special(address, dest, SIZEOF_VOID_P * 0);
     else
         readmem_real(address, dest, 4);
@@ -2666,7 +2664,7 @@ STATIC_INLINE void get_n_addr_real(int address, int dest)
 
 void get_n_addr(int address, int dest)
 {
-    if (special_mem || distrust_addr() || jit_n_addr_unsafe)
+    if (special_mem || distrust_addr())
         get_n_addr_old(address, dest);
     else
         get_n_addr_real(address, dest);
@@ -2676,7 +2674,7 @@ void get_n_addr_jmp(int address, int dest)
 {
     /* For this, we need to get the same address as the rest of UAE
        would --- otherwise we end up translating everything twice */
-    if (special_mem || distrust_addr() || jit_n_addr_unsafe)
+    if (special_mem || distrust_addr())
         get_n_addr_old(address, dest);
     else
         jnf_MEM_GETADR_JMP_OFF(dest, address);
@@ -3583,7 +3581,6 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
         const bool indirect_rtarea_block =
             currprefs.uaeboard > 2 && isinrtarea((uintptr)pc_hist[0].location) != 0;
         bool unsafe_special_mem_block = indirect_rtarea_block;
-        const bool unsafe_memory_helpers = jit_use_memory_helpers();
         const bool unsafe_compile_fallbacks = jit_use_compile_fallbacks();
 
         redo_current_block = 0;
@@ -3660,8 +3657,6 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             if ((op & 0xff00) == 0xf200)	/* arithmetic, FScc, FBcc */
                 has_fpu_gen = true;
 
-            if ((unsafe_compile_fallbacks || unsafe_memory_helpers) && pc_hist[i].specmem)
-                unsafe_special_mem_block = true;
             trace_in_rom = trace_in_rom && isinrom((uintptr)currpcp);
             if ((prop[op].cflow & fl_trap) && !isinrom((uintptr)currpcp)) {
                 ram_trap_any = true;
