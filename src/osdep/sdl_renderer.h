@@ -80,3 +80,8 @@ private:
 };
 
 SDLRenderer* get_sdl_renderer();
+
+// Create an SDL renderer with the driver gfx_api_options asks for, and
+// whether a renderer was created for the current setting.
+SDL_Renderer* create_sdl_renderer_for_prefs(SDL_Window* window);
+bool sdl_renderer_matches_prefs(SDL_Renderer* renderer);

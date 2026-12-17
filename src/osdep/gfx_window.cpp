@@ -856,15 +856,17 @@ static int create_windows(struct AmigaMonitor* mon)
 		}
 
 		// The renderer may be new while the window is not (a backend
-		// change on Android keeps the window): give it its platform
-		// renderer. A no-op when one exists or the backend needs none.
-		if (IRenderer* renderer = get_renderer(mon->monitor_id); renderer && !mon->amiga_renderer) {
+		// change on Android keeps the window), or the window may come
+		// with a renderer of the GUI's: let the renderer check its
+		// platform renderer. A no-op when it fits or none is needed.
+		if (IRenderer* renderer = get_renderer(mon->monitor_id)) {
+			SDL_Renderer* previous = mon->amiga_renderer;
 			if (!renderer->create_platform_renderer(mon)) {
 				write_log(_T("creation of platform renderer failed\n"));
 				close_hwnds(mon, false);
 				return 0;
 			}
-			if (mon->amiga_renderer)
+			if (mon->amiga_renderer && mon->amiga_renderer != previous)
 				DPIHandler::set_render_scale(mon->amiga_renderer);
 		}
 

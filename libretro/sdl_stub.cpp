@@ -986,6 +986,26 @@ SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, const char* name)
 	g_renderer.logical_h = g_renderer.window->h;
 	return &g_renderer;
 }
+// The core never creates a platform renderer (gfx_platform_do_init()), so
+// renderers have no properties here.
+SDL_PropertiesID SDL_GetRendererProperties(SDL_Renderer* renderer)
+{
+	(void)renderer;
+	return 0;
+}
+bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char* name, bool value)
+{
+	(void)props;
+	(void)name;
+	(void)value;
+	return false;
+}
+bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char* name, bool default_value)
+{
+	(void)props;
+	(void)name;
+	return default_value;
+}
 SDL_Window* SDL_GetWindowFromID(SDL_WindowID id)
 {
 	return (g_window.id == id) ? &g_window : nullptr;

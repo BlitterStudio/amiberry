@@ -977,6 +977,10 @@ bool SDL_SetTextureScaleMode(SDL_Texture* texture, SDL_ScaleMode scaleMode);
 
 SDL_Window* SDL_CreateWindow(const char* title, int w, int h, SDL_WindowFlags flags);
 SDL_Renderer* SDL_CreateRenderer(SDL_Window* window, const char* name);
+typedef Uint32 SDL_PropertiesID;
+SDL_PropertiesID SDL_GetRendererProperties(SDL_Renderer* renderer);
+bool SDL_SetBooleanProperty(SDL_PropertiesID props, const char* name, bool value);
+bool SDL_GetBooleanProperty(SDL_PropertiesID props, const char* name, bool default_value);
 SDL_Window* SDL_GetWindowFromID(SDL_WindowID id);
 SDL_WindowID SDL_GetWindowID(SDL_Window* window);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window* window);

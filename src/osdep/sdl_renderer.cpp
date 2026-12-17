@@ -36,6 +36,26 @@ SDLRenderer* get_sdl_renderer()
 	return dynamic_cast<SDLRenderer*>(g_renderer.get());
 }
 
+// Each renderer records whether gfx_api_options asked for the software
+// driver when it was created: a window shared with the GUI hands the
+// emulation a renderer that may date from another setting.
+static constexpr const char* software_requested_property = "amiberry.software_requested";
+
+SDL_Renderer* create_sdl_renderer_for_prefs(SDL_Window* window)
+{
+	const bool software = currprefs.gfx_api_options == 1;
+	SDL_Renderer* renderer = SDL_CreateRenderer(window, software ? "software" : nullptr);
+	if (renderer)
+		SDL_SetBooleanProperty(SDL_GetRendererProperties(renderer), software_requested_property, software);
+	return renderer;
+}
+
+bool sdl_renderer_matches_prefs(SDL_Renderer* renderer)
+{
+	return SDL_GetBooleanProperty(SDL_GetRendererProperties(renderer), software_requested_property, false)
+		== (currprefs.gfx_api_options == 1);
+}
+
 // --- Context lifecycle ---
 
 bool SDLRenderer::init_context(SDL_Window* /*window*/)
@@ -74,10 +94,26 @@ bool SDLRenderer::set_context_attributes(int /*mode*/)
 
 bool SDLRenderer::create_platform_renderer(AmigaMonitor* mon)
 {
+#if !defined(__ANDROID__)
+	// A renderer adopted from the GUI on a shared window may have been
+	// created for another gfx_api_options setting: replace it.
+	if (mon->amiga_renderer && !sdl_renderer_matches_prefs(mon->amiga_renderer))
+	{
+		close_hwnds_cleanup(mon);
+		if (mon->statusline_texture) {
+			SDL_DestroyTexture(mon->statusline_texture);
+			mon->statusline_texture = nullptr;
+		}
+		if (mon->gui_renderer == mon->amiga_renderer)
+			mon->gui_renderer = nullptr;
+		on_screen_joystick_quit();
+		SDL_DestroyRenderer(mon->amiga_renderer);
+		mon->amiga_renderer = nullptr;
+	}
+#endif
 	if (mon->amiga_renderer == nullptr)
 	{
-		const char* driver = (currprefs.gfx_api_options == 1) ? "software" : NULL;
-		mon->amiga_renderer = SDL_CreateRenderer(mon->amiga_window, driver);
+		mon->amiga_renderer = create_sdl_renderer_for_prefs(mon->amiga_window);
 		if (mon->amiga_renderer == nullptr) {
 			write_log("Unable to create a renderer: %s\n", SDL_GetError());
 			return false;
