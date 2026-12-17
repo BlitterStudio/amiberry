@@ -278,6 +278,8 @@ if(ANDROID)
     set(CURL_USE_OPENSSL OFF CACHE BOOL "" FORCE)
     set(CURL_USE_MBEDTLS ON CACHE BOOL "" FORCE)
     set(USE_LIBIDN2 OFF CACHE BOOL "" FORCE)
+    # curl requires libpsl unless told otherwise; the NDK has none.
+    set(CURL_USE_LIBPSL OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(
         curl
         GIT_REPOSITORY https://github.com/curl/curl.git
