@@ -281,7 +281,7 @@ if(ANDROID)
     FetchContent_Declare(
         curl
         GIT_REPOSITORY https://github.com/curl/curl.git
-        GIT_TAG        curl-8_11_1
+        GIT_TAG        curl-8_24_0
     )
 
     # nlohmann-json (header-only)
