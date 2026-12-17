@@ -62,7 +62,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-macOS'
     name: build-macOS-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.arch == 'intel' && 120 || 45 }}
+    timeout-minutes: ${{ matrix.arch == 'intel' && 90 || 45 }}
     permissions:
       contents: read
       actions: write
@@ -105,32 +105,55 @@ jobs:
           test -f "$glib_prefix/lib/libglib-2.0.0.dylib"
 
       - name: Install dependencies (Homebrew)
+        if: matrix.arch == 'apple-silicon'
         run: |
           # `brew bundle` installs formulae concurrently, so sdl3 (which depends on
           # cmake) races the cmake entry for the cmake lock and intermittently fails
           # ("a `brew install --formula sdl3` process has already locked .../cmake").
           # Install the shared build dependency first, then retry the bundle once to
           # ride out any remaining transient lock contention.
-          if [ "${{ matrix.arch }}" = "intel" ]; then
-            # Homebrew no longer builds new Intel bottles. Keep the runner's
-            # installed formulae and show source-build output in the job log.
-            export HOMEBREW_NO_AUTO_UPDATE=1
-            if ! brew list --formula cmake >/dev/null 2>&1; then
-              brew install cmake
-            fi
-            brew bundle --no-upgrade --verbose || { sleep 10; brew bundle --no-upgrade --verbose; }
-          else
-            brew update
-            brew install cmake || true
-            brew bundle || { sleep 10; brew bundle; }
-          fi
+          brew update
+          brew install cmake || true
+          brew bundle || { sleep 10; brew bundle; }
+
+      # Homebrew no longer publishes Intel bottles, and building the
+      # Brewfile's libraries from source takes longer than the job may run.
+      # The Intel slice builds them from source with CMake instead
+      # (MACOS_DEPS_FROM_SOURCE) and links them statically. Homebrew only
+      # adds dylibbundler and NASM, which depend on nothing; the QEMU-UAE
+      # plugin's GLib is the runner's own.
+      - name: Install build tools (Homebrew)
+        if: matrix.arch == 'intel'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install dylibbundler nasm
+
+      # FFmpeg and OpenSSL take most of the Intel build. Each install's
+      # folder name carries its version and options, so the key only has to
+      # change with the recipe and the Xcode in use.
+      - name: Identify the toolchain
+        if: matrix.arch == 'intel'
+        id: toolchain
+        run: echo "id=$( { xcrun --sdk macosx --show-sdk-path; cc --version; } | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache FFmpeg and OpenSSL
+        if: matrix.arch == 'intel'
+        uses: actions/cache@v6
+        with:
+          path: ~/amiberry-macos-deps
+          key: macos-deps-${{ matrix.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/external_libraries.cmake') }}
 
       - name: Download QEMU-UAE plugin
         run: .github/scripts/download-qemu-uae-plugin.sh qemu-uae-macos-universal.zip
 
       - name: Build for macOS (${{ matrix.name }})
         run: |
-          cmake -B build -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN" && cmake --build build -j$(sysctl -n hw.ncpu)
+          if [ "${{ matrix.arch }}" = "intel" ]; then
+            cmake -B build -DMACOS_DEPS_FROM_SOURCE=ON -DAMIBERRY_MACOS_DEPS_DIR="$HOME/amiberry-macos-deps" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN"
+          else
+            cmake -B build -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN"
+          fi
+          cmake --build build -j$(sysctl -n hw.ncpu)
 
       # GPL/LGPL compliance: record which Homebrew libraries this leg's build
       # actually bundled, at the exact keg versions. The merge job turns the
@@ -147,6 +170,7 @@ jobs:
             --app build/Amiberry.app \
             --variant macos \
             --arch "$scan_arch" \
+            --from-source build/third-party-from-source.json \
             --out "third-party-scan-${scan_arch}.json"
 
       - name: Upload third-party scan for the release
@@ -283,29 +307,10 @@ jobs:
             done
           fi
 
-          # Parity check: warn about mismatches between architectures
-          echo "=== Checking dylib parity between x86_64 and arm64 builds ==="
-          had_mismatch=0
-          for stem in "${!arm_stems[@]}"; do
-            arm_name="${arm_stems[$stem]}"
-            x86_name="${x86_stems[$stem]:-}"
-            if [ -z "$x86_name" ]; then
-              echo "  WARNING: $arm_name exists only in arm64 build (no x86_64 equivalent)"
-              had_mismatch=1
-            elif [ "$arm_name" != "$x86_name" ]; then
-              echo "  WARNING: version mismatch for $stem: x86_64=$x86_name vs arm64=$arm_name"
-              had_mismatch=1
-            fi
-          done
-          for stem in "${!x86_stems[@]}"; do
-            if [ -z "${arm_stems[$stem]:-}" ]; then
-              echo "  WARNING: ${x86_stems[$stem]} exists only in x86_64 build (no arm64 equivalent)"
-              had_mismatch=1
-            fi
-          done
-          if [ "$had_mismatch" = "0" ]; then
-            echo "  All dylibs match between architectures"
-          fi
+          # The x86_64 slice links its third-party libraries statically
+          # (MACOS_DEPS_FROM_SOURCE), so most Frameworks dylibs are the arm64
+          # slice's Homebrew libraries and stay arm64-only. Whether each
+          # architecture finds every dylib it loads is checked after the merge.
 
           # Merge Frameworks dylibs using stem-aware matching
           echo "=== Merging Frameworks dylibs ==="
@@ -380,26 +385,6 @@ jobs:
           echo "=== Universal binary info ==="
           lipo -info universal-app/Amiberry.app/Contents/MacOS/Amiberry
           file universal-app/Amiberry.app/Contents/MacOS/Amiberry
-
-          # Verify all Frameworks dylibs are universal
-          echo "=== Verifying Frameworks dylibs ==="
-          non_universal=0
-          for dylib in "$UNI_FW"/*.dylib; do
-            [ -f "$dylib" ] || continue
-            # Skip symlinks — they point to an already-checked universal dylib
-            [ -L "$dylib" ] && continue
-            archs=$(lipo -info "$dylib" 2>/dev/null | sed 's/.*: //')
-            name=$(basename "$dylib")
-            if echo "$archs" | grep -q "x86_64" && echo "$archs" | grep -q "arm64"; then
-              echo "  OK: $name ($archs)"
-            else
-              echo "  WARNING: $name is NOT universal ($archs)"
-              non_universal=1
-            fi
-          done
-          if [ "$non_universal" = "1" ]; then
-            echo "::warning::Some Frameworks dylibs are not universal — the app may crash on one architecture"
-          fi
 
           echo "=== Verifying dylib dependencies resolve ==="
           missing_deps=0

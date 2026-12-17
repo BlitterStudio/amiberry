@@ -48,6 +48,22 @@
       "versioning": "regex:^curl-(?<major>\\d+)_(?<minor>\\d+)_(?<patch>\\d+)$"
     },
     {
+      "description": "FFmpeg release tags: nX.Y or nX.Y.Z (the -dev tags do not match)",
+      "matchDepNames": ["FFmpeg/FFmpeg"],
+      "versioning": "regex:^n(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    },
+    {
+      "description": "OpenSSL tags: openssl-X.Y.Z",
+      "matchDepNames": ["openssl/openssl"],
+      "versioning": "regex:^openssl-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "OpenSSL stays on the 3.5 long-term support line",
+      "matchDepNames": ["openssl/openssl"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
       "description": "Dependencies pinned to a commit have no release to follow",
       "matchManagers": ["custom.regex"],
       "matchCurrentValue": "/^[0-9a-f]{40}$/",
@@ -78,6 +94,13 @@
       "description": "Libraries fetched from GitHub when building dependencies from source (Android, iOS, libretro, Windows fallbacks)",
       "managerFilePatterns": ["/^cmake/Dependencies\\.cmake$/"],
       "matchStrings": ["GIT_REPOSITORY\\s+https://github\\.com/(?<depName>[\\w.-]+/[\\w-]+?)(?:\\.git)?\\s+GIT_TAG\\s+(?<currentValue>\\S+)"],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "FFmpeg and OpenSSL built from source for macOS (MACOS_DEPS_FROM_SOURCE)",
+      "managerFilePatterns": ["/^cmake/macos/external_libraries\\.cmake$/"],
+      "matchStrings": ["set\\(git_repository https://github\\.com/(?<depName>[\\w.-]+/[\\w-]+?)(?:\\.git)?\\)\\s+set\\(git_tag (?<currentValue>\\S+)\\)"],
       "datasourceTemplate": "github-tags"
     },
     {

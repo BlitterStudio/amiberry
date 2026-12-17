@@ -24,7 +24,12 @@ Two phases:
 Which components are archived is not hard-coded: anything whose Homebrew
 licence string contains GPL or LGPL and whose dylibs are found in a bundle is
 archived (libmpeg2, libmpg123, FFmpeg, x264, x265, LAME, libserialport, glib,
-... whichever the runner's brew actually shipped). Components already in the
+... whichever the runner's brew actually shipped). Builds that compile their
+libraries from source and link them statically (MACOS_DEPS_FROM_SOURCE: the
+Intel slice and the Mac App Store build) leave no dylib to find; CMake lists
+their GPL/LGPL ones in build/third-party-from-source.json, which `scan
+--from-source` records and `assemble` fetches at the pinned tag, commit or
+checksummed tarball. Components already in the
 Amiberry repository (external/mt32emu, external/floppybridge, ...) are listed
 in the manifest but not duplicated: the tagged Amiberry source tree is their
 corresponding source. Permissively licensed dependencies are listed for
@@ -33,6 +38,7 @@ transparency; no source offer is owed for them.
 Usage:
   collect-third-party-sources.py scan \
       --app build/Amiberry.app --variant macos --arch arm64 \
+      --from-source build/third-party-from-source.json \
       --out third-party-scan-arm64.json
   collect-third-party-sources.py assemble \
       --scan third-party-scan-x86_64.json --scan third-party-scan-arm64.json \
@@ -279,10 +285,24 @@ def catalogue_gpl_components(catalogue_path: Path, variants: list[str]) -> list[
     return sorted(out, key=lambda c: c["id"] or "")
 
 
+def from_source_components(path: Path) -> list[dict]:
+    """GPL/LGPL libraries the build compiled from source (cmake/ThirdPartySources.cmake)."""
+    if not path.is_file():
+        die(f"from-source component list not found: {path} (written when CMake configures)")
+    components = json.loads(path.read_text()).get("components", [])
+    for comp in components:
+        if not comp.get("id") or not comp.get("version"):
+            die(f"{path}: component without id or version: {comp}")
+        if not (comp.get("git_repository") and comp.get("git_ref")) and not (comp.get("url") and comp.get("sha256")):
+            die(f"{path}: {comp['id']} names neither a git ref nor a checksummed URL")
+    return sorted(components, key=lambda c: c["id"])
+
+
 def cmd_scan(args) -> None:
     app = Path(args.app).resolve()
     if not app.is_dir():
         die(f"app bundle not found: {app}")
+    built = from_source_components(Path(args.from_source)) if args.from_source else []
     prefix = brew_prefix(args.brew)
     info(f"Homebrew prefix: {prefix}")
 
@@ -373,6 +393,7 @@ def cmd_scan(args) -> None:
         "permissive_components": sorted(permissive.values(), key=lambda c: c["formula"]),
         "in_tree_components": sorted(in_tree.values(), key=lambda c: c["component"]),
         "external_plugins": sorted(external.values(), key=lambda c: c["component"]),
+        "source_built_components": built,
         "unresolved_dylibs": sorted(unknown),
     }
     out = Path(args.out)
@@ -388,6 +409,8 @@ def cmd_scan(args) -> None:
         print(f"    in-tree   {c['component']} (source already in the Amiberry repository)")
     for c in scan["external_plugins"]:
         print(f"    external  {c['component']} ({c['source']})")
+    for c in built:
+        print(f"    built     {c['id']} {c['version']} [{c['licence']}] (static, from source)")
     if unknown:
         print(f"    UNACCOUNTED: {unknown}")
 
@@ -733,6 +756,15 @@ def cmd_assemble(args) -> None:
             entry = permissive.setdefault(key, {**comp, "variants": [], "archs": []})
             entry["variants"] = sorted(set(entry["variants"]) | {scan["variant"]})
             entry["archs"] = sorted(set(entry["archs"]) | {scan.get("arch", "")})
+    # Libraries compiled from source and linked statically: same id at the
+    # same version merges across scans.
+    built: dict[tuple[str, str], dict] = {}
+    for scan in scans:
+        for comp in scan.get("source_built_components", []):
+            key = (comp["id"], comp["version"])
+            entry = built.setdefault(key, {**comp, "variants": [], "archs": []})
+            entry["variants"] = sorted(set(entry["variants"]) | {scan["variant"]})
+            entry["archs"] = sorted(set(entry["archs"]) | {scan.get("arch", "")})
 
     # GPL/LGPL components whose source ships inside the Amiberry repository
     # (src/, external/): the tagged source tree is their corresponding source,
@@ -745,6 +777,7 @@ def cmd_assemble(args) -> None:
         "libserialport": "libserialport",
     }
     formula_backed = {FORMULA_TO_CATALOGUE_ID.get(f) for (f, _v) in components}
+    formula_backed |= {cid for (cid, _v) in built}
     vendored = {"mt32emu", "floppybridge", "capsimage"}
     in_tree = []
     own_ids = set()
@@ -827,6 +860,41 @@ def cmd_assemble(args) -> None:
                 "variants": comp["variants"],
                 "archs": comp["archs"],
             })
+        built_components = []
+        for (cid, version) in sorted(built):
+            comp = built[(cid, version)]
+            info(f"{cid} {version} [{comp['licence']}] built from source "
+                 f"({', '.join(comp['variants'])}/{','.join(comp['archs'])})")
+            if comp.get("url"):
+                url = comp["url"]
+                filename = url.rsplit("/", 1)[-1]
+                expected = comp["sha256"].lower()
+            else:
+                m = re.match(r"https://github\.com/([^/]+)/([^/]+?)(?:\.git)?/?$", comp["git_repository"])
+                if not m:
+                    die(f"{cid}: only GitHub repositories can be archived: {comp['git_repository']}")
+                owner, repo = m.groups()
+                url = f"https://github.com/{owner}/{repo}/archive/{comp['git_ref']}.tar.gz"
+                filename = f"{repo}-{comp['git_ref']}.tar.gz"
+                expected = None
+            rel = f"components/{cid}/{version}/{filename}"
+            dest = root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            curl(url, dest, max_bytes=800 * 1024 * 1024, verified_later=bool(expected))
+            actual = verify_download(dest, expected, cid)
+            built_components.append({
+                "component": cid,
+                "version": version,
+                "licence": comp["licence"],
+                "source_url": url,
+                "source_sha256": actual,
+                "source_sha256_status": "verified against the checksum the build pinned"
+                if expected else f"recorded (GitHub archive of {comp['git_ref']}, the ref the build pinned)",
+                "file": rel,
+                "variants": comp["variants"],
+                "archs": comp["archs"],
+            })
+
         source_root = Path(args.source_root)
         own_components = []
         for cid in sorted(own_ids):
@@ -864,6 +932,7 @@ def cmd_assemble(args) -> None:
             "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "variants": variants,
             "gpl_components": manifest_components,
+            "source_built_components": built_components,
             "permissive_components": [
                 {k: c[k] for k in ("formula", "keg_version", "licence", "variants", "archs")}
                 for c in sorted(permissive.values(), key=lambda c: c["formula"])
@@ -892,6 +961,11 @@ def cmd_assemble(args) -> None:
             "homebrew-core file patches, sha256-verified where the formula",
             "declares one) under patches/; inline DATA patches are in the .rb.",
             "",
+            "Libraries that a build compiled from source and linked statically",
+            "(no dylib, no Homebrew formula) are under components/<id>/ as the",
+            "exact release tarball or GitHub archive of the tag or commit the",
+            "build pinned; see source_built_components in manifest.json.",
+            "",
             "Components whose source already ships in the Amiberry repository",
             "(external/) are covered by the tagged Amiberry source tree and are not",
             "duplicated here; see in_tree_components in manifest.json. Binaries",
@@ -903,6 +977,9 @@ def cmd_assemble(args) -> None:
         for c in manifest_components:
             lines.append(f"  {c['file']:<52} {c['formula']} {c['version']} [{c['licence']}] "
                          f"-> {', '.join(c['variants'])}")
+        for c in built_components:
+            lines.append(f"  {c['file']:<52} {c['component']} {c['version']} [{c['licence']}] "
+                         f"-> {', '.join(c['variants'])} ({','.join(c['archs'])}, static)")
         for c in own_components:
             lines.append(f"  {c['file']:<52} {c['component']} {c['version']} (BlitterStudio)")
         (root / "README.txt").write_text("\n".join(lines) + "\n")
@@ -916,7 +993,7 @@ def cmd_assemble(args) -> None:
         print(f"{out} ({out.stat().st_size} bytes)")
         info("manifest summary:")
         print(json.dumps({k: manifest[k] for k in
-                          ("tag", "variants", "gpl_components", "in_tree_components",
+                          ("tag", "variants", "gpl_components", "source_built_components", "in_tree_components",
                            "external_plugins", "unresolved_dylibs")}, indent=2))
     finally:
         if args.work_dir:
@@ -937,6 +1014,9 @@ def main() -> None:
     ps.add_argument("--brew", default="brew")
     ps.add_argument("--allow-unknown", action="store_true",
                     help="record unmapped dylibs instead of failing")
+    ps.add_argument("--from-source", default="",
+                    help="third-party-from-source.json from the build folder: GPL/LGPL "
+                         "libraries linked statically, which leave no dylib to scan")
     ps.set_defaults(func=cmd_scan)
 
     pa = sub.add_parser("assemble", help="download verified sources and build the release archive")
