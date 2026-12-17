@@ -531,6 +531,50 @@ static void test_edge_content_run_is_not_an_interlaced_border()
 	expect_eq(crop.h, 20, "Left edge content must keep the crop height");
 }
 
+// Zool AGA (#2890) sets COLOR00 a few pixels before the end of one scanline,
+// which leaves a 13-hires-pixel stripe in the right border. The same Amiga
+// content must weigh the same in every render mode: one scanline never widens
+// the crop, four scanlines of the same width always do.
+static void test_outside_threshold_counts_amiga_scanlines()
+{
+	constexpr uint32_t stripe_color = 0x00000099u;
+	constexpr int modes[][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 2, 1 } };
+	for (const auto& mode : modes) {
+		const int hres = mode[0];
+		const int vres = mode[1];
+		const int width = 100 << hres;
+		const int height = 60 << vres;
+		const int stripe_x = 80 << hres;
+		const int stripe_w = (13 << hres) / 2;
+		const AmiberryAutoCropRect source{ 10 << hres, 5 << vres, 60 << hres, 40 << vres };
+		const int threshold = amiberry_auto_crop_surface_pixels(16, hres, vres);
+		for (const int lines : { 1, 4 }) {
+			std::vector<uint32_t> pixels(width * height, 0);
+			for (int y = 10 << vres; y < (10 + lines) << vres; y++) {
+				for (int x = stripe_x; x < stripe_x + stripe_w; x++) {
+					pixels[y * width + x] = stripe_color;
+				}
+			}
+
+			AmiberryAutoCropScanState state;
+			AmiberryAutoCropRect crop = source;
+			const bool changed = amiberry_auto_crop_expand_to_visible_content(
+				make_buffer(pixels, width, height), threshold, false, crop, state);
+
+			if (lines == 1) {
+				expect_true(!changed, "One border scanline must not widen the crop");
+				expect_eq(crop.w, source.w, "One border scanline must keep the crop width");
+			} else {
+				expect_true(changed, "Several border scanlines must widen the crop");
+				expect_eq(crop.x + crop.w, stripe_x + stripe_w,
+					"Several border scanlines must widen the crop to their right edge");
+			}
+			expect_eq(crop.x, source.x, "Right border content must keep the crop x origin");
+			expect_eq(crop.h, source.h, "Right border content must keep the crop height");
+		}
+	}
+}
+
 static void test_border_state_changes_reset_preserved_crop()
 {
 	constexpr uint32_t first_color = 0x00112233u;
@@ -1058,6 +1102,7 @@ int main()
 	test_interlaced_border_weave_is_not_content();
 	test_settled_perimeter_carries_the_previous_field_border();
 	test_edge_content_run_is_not_an_interlaced_border();
+	test_outside_threshold_counts_amiga_scanlines();
 	test_border_state_changes_reset_preserved_crop();
 	test_horizontal_edge_jitter_tolerance();
 	test_horizontal_edge_jitter_requires_sprite_source_attribution();
