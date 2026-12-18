@@ -1,6 +1,6 @@
 name: Apple native CI
 
-# Builds the Apple targets that C/C++ CI does not cover:
+# Builds the Apple targets that c-cpp.yml does not cover:
 #   - macOS with the native UI layer (Swift) enabled, and its bridge
 #     tests run inside the app                         (Ninja generator)
 #   - iOS simulator, arm64                            (Xcode generator)

@@ -8,7 +8,9 @@ name: Rerun jobs that never got a runner
 # that annotation is left alone, and so is a rerun that fails again.
 on:
   workflow_run:
-    workflows: ['Apple native CI', 'C/C++ CI']
+    # Names here are filter patterns: '+', '*', '?', '!' and '[' are special
+    # characters, and a name holding them makes the whole trigger fail to parse.
+    workflows: ['Apple native CI', 'Build and release']
     types: [completed]
     branches: [master, 'v*', 'preview-v*']
 
