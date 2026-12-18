@@ -41,15 +41,15 @@ configuration to keep it.
 `WinUAE GDB: listening on 127.0.0.1:<port>` when the server starts.
 
 The standalone application and libretro core build the server when both
-`DEBUGGER` and `GDBSERVER` are defined. Both poll it from `handle_events()`.
+`DEBUGGER` and `GDBSERVER` are defined. Both call `gdb_server_poll()` from
+`handle_events()`, so the server never accesses emulated state from a socket
+thread.
 
 While the server is enabled, the CPU emulation runs on the main thread
-instead of a CPU thread of its own (see `docs/cpu-threading.md`). Enabling it
-at run time restarts the CPU loop that way before the server listens.
+instead of a CPU thread of its own (see [Multi-threaded CPU](cpu-threading.md)).
+Enabling it at run time restarts the CPU loop that way before the server
+listens.
 
-
-`gdb_server_poll()` runs from Amiberry's `handle_events()` loop. It never
-accesses emulated state from a socket thread.
 The server listens on `127.0.0.1` only and accepts one client at a time. It is
 unauthenticated: any local process that connects gets full control of the
 guest. When it is enabled but no client is attached, the only cost is a

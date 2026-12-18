@@ -19,20 +19,20 @@ older firmware can use their existing fallback paths.
 | ZZ9000 SDK crypto offload | OpenSSL 3 `libcrypto` (`USE_ZZ9000_CRYPTO`, default on for supported desktop builds) |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
-genlock video input still uses it when both are enabled. Android, iOS and
-the libretro core build without FFmpeg and libwebp. Windows ARM64 builds
-include libwebp but not FFmpeg, because vcpkg's FFmpeg port does not build
-for `arm64-mingw-dynamic`.
+genlock video input still uses it when both are enabled. Android, iOS, the
+Mac App Store build and the libretro core build without FFmpeg. Windows
+ARM64 builds do not include FFmpeg either, because vcpkg's FFmpeg port does
+not build for `arm64-mingw-dynamic`. Android, iOS and Windows ARM64 include
+libwebp; the libretro core does not.
 
 One-shot MP3 decode (`0x0500`) uses the same mpg123 gate as MP3 streams.
-Android forces `USE_MPG123` off. iOS does not build mpg123
-(`cmake/Dependencies.cmake`). Windows ARM64 forces it off because the
-vcpkg port does not build for `arm64-mingw-dynamic`. The libretro makefile
-does not link mpg123. Those builds do not advertise
-`ZZ9K_CAP_AUDIO_DECODE` (bit 7) on any path, and `0x0500` answers
-`UNSUPPORTED`. The SDK audio path is compiled only when `HAVE_MPG123`,
-`AHI` and not `LIBRETRO` are all set, so linking mpg123 into the libretro
-core would still not serve `0x0500`.
+Android and iOS build mpg123 from source. Windows ARM64 forces
+`USE_MPG123` off because the vcpkg port does not build for
+`arm64-mingw-dynamic`, and the libretro makefile does not link mpg123.
+Those builds do not advertise `ZZ9K_CAP_AUDIO_DECODE` (bit 7) on any path,
+and `0x0500` answers `UNSUPPORTED`. The SDK audio path is compiled only
+when `HAVE_MPG123`, `AHI` and not `LIBRETRO` are all set, so linking
+mpg123 into the libretro core would still not serve `0x0500`.
 
 ## Discovery and memory
 

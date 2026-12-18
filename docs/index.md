@@ -26,8 +26,8 @@
   </div>
 
   <p class="hero-description">
-    Built on the WinUAE core, Amiberry delivers full Amiga compatibility across ARM, x86, RISC-V, and LoongArch64 hardware.
-    From a Raspberry Pi to a desktop workstation, from Linux to Android, FreeBSD to Haiku — the Amiga runs everywhere.
+    Amiberry is an Amiga emulator based on the WinUAE emulation core. It runs on 64-bit ARM, x86-64, RISC-V and LoongArch64 hosts, from a Raspberry Pi to a desktop workstation,
+    on Linux, macOS, Windows, Android, iOS, FreeBSD and Haiku.
   </p>
 
   <div class="hero-cta">
@@ -39,18 +39,18 @@
 <div class="highlight-grid">
   <div class="highlight-card">
     <div class="highlight-icon">⚡</div>
-    <h3>Blazing Fast</h3>
-    <p>Custom JIT compiler for ARM64 and x86-64 delivers maximum emulation speed</p>
+    <h3>Fast</h3>
+    <p>JIT compilers for ARM64 and x86-64 hosts</p>
   </div>
   <div class="highlight-card">
     <div class="highlight-icon">🎯</div>
-    <h3>Highly Compatible</h3>
-    <p>Industry-standard WinUAE emulation core with proven accuracy</p>
+    <h3>Compatible</h3>
+    <p>Based on the WinUAE emulation core</p>
   </div>
   <div class="highlight-card">
     <div class="highlight-icon">🌍</div>
-    <h3>Truly Multi-Platform</h3>
-    <p>Linux, macOS, Windows, Android, FreeBSD, and Haiku on ARM, x86, and RISC-V</p>
+    <h3>Multi-Platform</h3>
+    <p>Linux, macOS, Windows, Android, iOS, FreeBSD and Haiku on 64-bit hosts</p>
   </div>
 </div>
 
@@ -58,42 +58,40 @@
 
 ## Features
 
-Everything you need for the ultimate Amiga experience.
-
 <div class="feature-grid">
   <div class="feature-card">
     <div class="feature-icon">⚡</div>
     <div class="feature-content">
       <h4>JIT Compiler</h4>
-      <p>Custom just-in-time compilation for ARM64 and x86-64 — maximum speed on modern hardware</p>
+      <p>JIT compilers for ARM64 and x86-64. On multi-core hosts, 68020-68060 configurations at the fastest CPU speed run the Amiga CPU on its own thread.</p>
     </div>
   </div>
   <div class="feature-card">
     <div class="feature-icon">🎮</div>
     <div class="feature-content">
       <h4>WHDLoad Support</h4>
-      <p>Launch WHDLoad titles directly with automatic configuration — no manual setup required</p>
+      <p>Start a WHDLoad archive directly; the game database supplies the hardware settings</p>
     </div>
   </div>
   <div class="feature-card">
     <div class="feature-icon">🖼️</div>
     <div class="feature-content">
       <h4>Custom Bezels</h4>
-      <p>Apply CRT monitor frames and overlay effects with full shader support</p>
+      <p>CRT monitor frames and overlays, usable together with shaders</p>
     </div>
   </div>
   <div class="feature-card">
     <div class="feature-icon">🎛️</div>
     <div class="feature-content">
-      <h4>RetroArch Ready</h4>
-      <p>Seamless controller mapping for RetroArch setups out of the box</p>
+      <h4>RetroArch</h4>
+      <p>Controller mappings from RetroArch configuration files, and a libretro core</p>
     </div>
   </div>
   <div class="feature-card">
     <div class="feature-icon">🖥️</div>
     <div class="feature-content">
-      <h4>Modern GUI</h4>
-      <p>Clean, responsive interface navigable by mouse or gamepad</p>
+      <h4>Interface</h4>
+      <p>Dear ImGui on the desktop, usable with a mouse or a gamepad. Android and iOS have native apps.</p>
     </div>
   </div>
   <div class="feature-card">
@@ -106,15 +104,15 @@ Everything you need for the ultimate Amiga experience.
   <div class="feature-card">
     <div class="feature-icon">🔄</div>
     <div class="feature-content">
-      <h4>Auto-Update</h4>
-      <p>Built-in update checker with SHA256-verified downloads</p>
+      <h4>Update Checker</h4>
+      <p>Checks for new releases and verifies downloads by SHA-256</p>
     </div>
   </div>
   <div class="feature-card">
     <div class="feature-icon">✨</div>
     <div class="feature-content">
       <h4>Shader Support</h4>
-      <p>Built-in shaders plus support for external GLSL shaders for the perfect retro look</p>
+      <p>Built-in shaders, plus external GLSL shaders and <code>.glslp</code> presets</p>
     </div>
   </div>
 </div>
@@ -122,8 +120,6 @@ Everything you need for the ultimate Amiga experience.
 ---
 
 ## Get Amiberry
-
-Choose your platform and start emulating in minutes.
 
 <div class="platform-grid">
   <div class="platform-card linux">
@@ -163,40 +159,36 @@ sudo dnf install amiberry    # Fedora, AlmaLinux/Rocky Linux/RHEL 10</code></pre
       <li><strong>Portable ZIP</strong> — extract the <code>*-portable.zip</code> archive and run <code>Amiberry.exe</code>; it already includes the <code>amiberry.portable</code> marker</li>
     </ul>
     <p class="platform-alt">
-      Running ARM64 in a VM (VMware Fusion / Parallels / Hyper-V)?  Drop <code>opengl32.dll</code> from <a href="https://github.com/mmozeiko/build-mesa/releases"><code>mesa-llvmpipe-arm64</code></a> next to <code>Amiberry.exe</code> so the GUI can start — guest VMs typically lack an OpenGL ICD.
+      Running ARM64 in a VM (VMware Fusion, Parallels, Hyper-V)? These guests usually have no OpenGL driver. Put <code>opengl32.dll</code> from <a href="https://github.com/mmozeiko/build-mesa/releases"><code>mesa-llvmpipe-arm64</code></a> next to <code>Amiberry.exe</code> so the GUI can start.
     </p>
     <p class="platform-alt">
-      An <a href="#experimental-windows-11-native-ui">experimental Windows 11 WinUI 3 frontend</a> is available separately for x64 and ARM64. Default Windows releases still use Dear ImGui.
+      <strong>Windows 11 native interface (experimental):</strong> a WinUI 3 interface for x64 and ARM64 is built as separate, unsigned test packages by the <a href="https://github.com/BlitterStudio/amiberry/actions/workflows/windows-native.yml">Windows native CI workflow</a>. Release downloads keep the Dear ImGui interface. See <a href="https://github.com/BlitterStudio/amiberry/wiki/Windows-Native-UI">Windows Native UI</a>.
     </p>
   </div>
 
   <div class="platform-card android">
     <h3>🤖 Android</h3>
-    <p>AArch64 &amp; x86_64 with full ARM64 JIT support for maximum performance.</p>
-    <p>Currently in Closed Testing on Google Play for <a href="https://ko-fi.com/midwan">Ko-fi</a> members. Open Testing is planned after the next release, followed by a public paid release.</p>
+    <p>Builds for AArch64 (with the ARM64 JIT) and x86_64.</p>
+    <p>In closed testing on <a href="https://play.google.com/store/apps/details?id=com.blitterstudio.amiberry">Google Play</a> for <a href="https://ko-fi.com/midwan">Ko-fi</a> members, who receive a 100% discount code that also covers the final release. Open testing follows the next release, then a paid public release.</p>
     <p class="platform-alt">
       See the <a href="https://github.com/BlitterStudio/amiberry/wiki/Android">Android guide</a> for details, or the <a href="https://github.com/BlitterStudio/amiberry/wiki/Compile-from-source#android">build instructions</a> to build it yourself.
     </p>
   </div>
+
+  <div class="platform-card macos">
+    <h3>iPhone and iPad</h3>
+    <p>In testing on TestFlight, available only to monthly <a href="https://ko-fi.com/midwan">Ko-fi</a> members. It will be published on the App Store once it is ready.</p>
+  </div>
+
+  <div class="platform-card">
+    <h3>FreeBSD and Haiku</h3>
+    <p>FreeBSD: <code>pkg install amiberry</code>. Each release also ships FreeBSD 14 and 15 packages (amd64 and aarch64), which can be newer than the ports tree.</p>
+    <p>Haiku: each release ships an x86_64 <code>.hpkg</code>; install it with <code>pkgman install</code>.</p>
+    <p class="platform-alt">
+      Download the packages from <a href="https://github.com/BlitterStudio/amiberry/releases/latest">Releases</a>.
+    </p>
+  </div>
 </div>
-
-### Experimental Windows 11 native UI
-
-The optional WinUI 3 frontend targets **Windows 11, build 22000 or newer**, on x64 and ARM64. It is experimental and disabled by default. [Windows native CI](https://github.com/BlitterStudio/amiberry/actions/workflows/windows-native.yml) provides separate unsigned artifacts; these do not replace the standard Windows releases or their CI.
-
-Extract the complete portable package and run `Amiberry.exe`. Keep `native-ui/` beside it: this contains `Amiberry.Windows.exe` and its self-contained **.NET 10 and Windows App SDK runtimes**. No separate runtime installation is needed. The core launches and connects the frontend; do not launch the frontend directly. Portable packages keep writable data beside the emulator using `amiberry.portable`, as usual.
-
-To build, use Windows 11 with **.NET SDK 10** on `PATH`, plus the existing Windows llvm-mingw, vcpkg, CMake and Ninja setup (`LLVM_MINGW_ROOT` and `VCPKG_ROOT`):
-
-```powershell
-cmake --preset windows-native-release
-cmake --build --preset windows-native-release
-cmake --install out/build/windows-native-release --prefix out/install/windows-native-release
-```
-
-For ARM64, substitute `windows-arm64-native-release`. Debug presets are `windows-native-debug` and `windows-arm64-native-debug`. These inherit the existing Windows presets and set `AMIBERRY_NATIVE_WINDOWS_UI=ON`. The Windows-only option defaults to `OFF`; enabling it excludes ImGui and requires `USE_VULKAN=OFF` (the default). The normal presets and releases remain unchanged.
-
-The UI project is `windows/Amiberry.Windows/Amiberry.Windows.csproj`. CMake publishes it for the core's architecture (`win-x64` or `win-arm64`) to `out/build/<preset>/native-ui/`. Run `out/build/<preset>/Amiberry.exe` for development, or `out/install/<preset>/Amiberry.exe` after installation; the complete UI directory is copied with the core. Use separate build directories for native and default frontends.
 
 ---
 
@@ -207,8 +199,6 @@ Windows release binaries are signed with a Certum open source code signing certi
 ---
 
 ## Documentation
-
-Guides, tutorials, and references to help you get the most out of Amiberry.
 
 <div class="resource-grid">
   <a href="https://github.com/BlitterStudio/amiberry/wiki/Quick-start-guide" class="resource-link">
@@ -331,7 +321,7 @@ Join the conversation, get help, and contribute to the project.
 
 ### Contributing
 
-Contributions are welcome — bug reports, feature suggestions, and pull requests all help make Amiberry better.
+Bug reports, feature suggestions and pull requests are welcome. See the [contribution guidelines](https://github.com/BlitterStudio/amiberry/blob/master/.github/CONTRIBUTING.md).
 
 1. Fork the repository
 2. Create your feature branch: `git checkout -b feature/my-feature`

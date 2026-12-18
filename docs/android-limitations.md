@@ -6,14 +6,15 @@ The Android version is currently in Closed Testing on Google Play, available onl
 
 ## Disabled Features
 
-These build options are forced off for Android in `CMakeLists.txt`:
+These build options are forced off for Android in `cmake/PlatformFeatures.cmake` and `CMakeLists.txt`:
 
-- **CD32 Full Motion Video** — the MPEG decoder (`USE_LIBMPEG2`) is not built.
-- **MP3 decoding** — `USE_MPG123` is off, so MP3 audio tracks in CUE images and the ZZ9000 MP3/MHI decoders are unavailable.
-- **Genlock video, camera input, and ZZ9000 FFmpeg/WebP codecs** — `USE_VIDEOGRAB`, `USE_FFMPEG`, and `USE_WEBP` are off.
-- **uaenet** — the pcap and TAP backends are not available. The built-in SLIRP stack and `bsdsocket.library` emulation are still included.
-- **PowerPC** — `USE_PPC` and the QEMU-UAE plugin loader (`USE_QEMU_PPC`) are off.
-- **IPC socket and GPIO LEDs** — `USE_IPC_SOCKET` and `USE_GPIOD` are off.
+- **Genlock video, camera input, and the ZZ9000 FFmpeg codecs**: `USE_VIDEOGRAB` and `USE_FFMPEG` are off, so ZZ9000 FLAC and Ogg Vorbis streams and MPEG-2, WebM and Matroska media sessions are unavailable.
+- **ZZ9000 crypto offload**: `USE_ZZ9000_CRYPTO` is off.
+- **uaenet**: the pcap and TAP backends are not available. The built-in SLIRP stack and `bsdsocket.library` emulation are still included.
+- **PowerPC**: `USE_PPC` and the QEMU-UAE plugin loader (`USE_QEMU_PPC`) are off.
+- **IPC socket and GPIO LEDs**: `USE_IPC_SOCKET` and `USE_GPIOD` are off.
+
+CD32 Full Motion Video (libmpeg2), MP3 decoding (mpg123) and WebP decoding are built.
 
 MIDI is built with PortMidi's null backend, so no host MIDI devices are available. Portable mode and the built-in updater are not offered on Android; updates come through Google Play.
 
@@ -43,7 +44,7 @@ On phones and tablets, **On-screen controls** follows **Port assignments** on th
 Options for host windows, devices, serial ports, MIDI and PowerPC do not apply on Android and are not shown.
 
 ### FPU Signaling NaN Detection
-Hardware-based signaling NaN (SNAN) detection is disabled. This is a platform-independent limitation but particularly affects Android due to the ARM64 FPU behavior.
+The host FPU core does not detect signaling NaNs (SNAN) on any platform. It runs when **FPU core** is **Host** (`fpu_core=host`), or **Automatic** while the JIT and its FPU support (`compfpu=true`) are on. Select **Exact (80-bit)** (`fpu_core=exact`) for software that needs SNAN detection.
 
 ## Architecture Support
 
