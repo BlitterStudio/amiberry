@@ -36,16 +36,23 @@ static void RenderCustomFieldsPopup()
             &whdload_prefs.selected_slave.custom5
         };
 
+        ImGui::TextUnformatted("Fields the slave does not describe take a number;");
+        ImGui::TextUnformatted("the game's readme lists what they do. 0 leaves them unset.");
+        ImGui::Separator();
+
         for (int i = 0; i < 5; ++i) {
             whdload_custom* field = fields[i];
-            if (field->type == 0) continue; // None/Invalid? Assuming 0 is default/none if check needed.
-            // Actually ShowCustomFields just loops. If vectors are empty it does nothing.
-            
-            // Guisan logic loops `custom_number` times.
-            
             ImGui::PushID(i);
-            
+
             switch (field->type) {
+                case none:
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::Text("Custom%d:", i + 1);
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(BUTTON_WIDTH * 2);
+                    ImGui::InputInt("##Value", &field->value, 0, 0);
+                    AmigaBevel(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), true);
+                    break;
                 case bit_type:
                     ImGui::Text("Custom%d:", i + 1);
                     for (size_t j = 0; j < field->label_bit_pairs.size(); ++j) {
