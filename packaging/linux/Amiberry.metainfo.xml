@@ -67,9 +67,11 @@
         </screenshot>
     </screenshots>
     <releases>
-        <release version="8.6.0" date="2026-11-16">
+        <release version="8.6.0" date="2026-12-18">
             <description>
-                <p>On multi-core hosts, 68020 to 68060 configurations set to the fastest CPU speed run the CPU on its own thread. A new Exact FPU core emulates 80-bit precision and works with the ARM64 JIT, 68020 cycle-exact timing matches a real A1200, and FPU instructions take their real time in cycle-exact mode. x86 bridgeboards and PC graphics chips run on 86Box instead of PCem, images can be copied between the Amiga and host clipboards, and a global screenshot key names screenshots after the WHDLoad game. Fixes from WinUAE and the amitorture test suite cover the CPU, MMU, FPU, JIT, ECS superhires, Picasso96 split screens, sound boards, the AHI driver, MIDI, bsdsocket multicast and non-ASCII directory hard drives. 32-bit hosts are no longer supported.</p>
+                <p>On multi-core hosts, 68020 to 68060 configurations set to the fastest CPU speed run the CPU on its own thread. A new Exact FPU core emulates 80-bit precision and works with the ARM64 JIT, 68020 cycle-exact timing matches a real A1200, and FPU instructions take their real time in cycle-exact mode. The interpreter, the x86-64 JIT and cycle-exact AGA rendering are faster.</p>
+                <p>New hardware includes the A4092 SCSI controller, PCMCIA card insertion and ejection, and x86 bridgeboards and PC graphics chips on 86Box instead of PCem. Images can be copied between the Amiga and host clipboards, text is typed and pasted correctly on non-US Amiga keymaps, and a global screenshot key names screenshots after the WHDLoad game. The GDB server can be set up in the Miscellaneous panel, active FTP through SLIRP is available as an option, and ZZ9000 emulation matches firmware 3.0.0-rc1, including archive and crypto offload.</p>
+                <p>Fixes from WinUAE and the amitorture test suite cover the CPU, MMU, FPU, JIT, ECS superhires, Picasso96, sound boards, the AHI driver, MIDI, bsdsocket, A2090 DMA and non-ASCII directory hard drives. 32-bit hosts are no longer supported.</p>
             </description>
         </release>
         <release version="8.5.0" date="2026-10-27">

@@ -116,12 +116,16 @@ cmake --install "_static_deps/build-sdl3-image"
 %{_mandir}/man1/amiberry.1*
 
 %changelog
-* Mon Nov 16 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.0-1
+* Fri Dec 18 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.0-1
 - Release v8.6.0
 - The CPU runs on its own thread on multi-core hosts for 68020-68060 configurations at the fastest speed
 - Exact 80-bit FPU core with ARM64 JIT support; A1200-accurate 68020 cycle-exact timing; FPU timing in cycle-exact mode
-- x86 bridgeboards and PC graphics chips use 86Box instead of PCem; image sharing through the clipboard
-- WinUAE and amitorture fixes for the CPU, MMU, FPU, JIT, chipset, Picasso96, sound boards, AHI, MIDI and bsdsocket
+- Faster interpreter, x86-64 JIT and cycle-exact AGA rendering
+- A4092 SCSI controller, PCMCIA insert and eject, x86 bridgeboards and PC graphics chips on 86Box instead of PCem
+- Image sharing through the clipboard; typing and pasting on non-US Amiga keymaps; global screenshot key
+- GDB server settings in the Miscellaneous panel; optional active FTP through SLIRP; ZZ9000 firmware 3.0.0-rc1 features
+- WinUAE and amitorture fixes for the CPU, MMU, FPU, JIT, chipset, Picasso96, sound boards, AHI, MIDI, bsdsocket and A2090 DMA
+- AlmaLinux 10 packages and source RPMs
 - 32-bit hosts are no longer supported
 
 * Tue Oct 27 2026 Dimitris Panokostas <midwan@gmail.com> - 8.5.0-1
