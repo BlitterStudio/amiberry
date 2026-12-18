@@ -1,4 +1,4 @@
-name: C/C++ CI
+name: C and C++ CI
 
 on:
   workflow_dispatch:

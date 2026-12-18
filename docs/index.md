@@ -12,7 +12,7 @@
 
   <div class="hero-badges">
     <a href="https://github.com/BlitterStudio/amiberry/actions/workflows/c-cpp.yml">
-      <img src="https://github.com/BlitterStudio/amiberry/actions/workflows/c-cpp.yml/badge.svg" alt="C/C++ CI"/>
+      <img src="https://github.com/BlitterStudio/amiberry/actions/workflows/c-cpp.yml/badge.svg" alt="C and C++ CI"/>
     </a>
     <a href="https://nightly.link/BlitterStudio/amiberry/workflows/c-cpp.yml/master">
       <img src="https://img.shields.io/badge/Dev%20Builds-nightly.link-orange" alt="Development Builds"/>
