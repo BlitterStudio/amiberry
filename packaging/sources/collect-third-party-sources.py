@@ -468,6 +468,22 @@ def formula_version(rb_text: str) -> str | None:
     m = re.search(r'^\s*version "([^"]+)"', rb_text, re.MULTILINE)
     return m.group(1) if m else None
 
+
+def version_from_source(url: str, tag: str | None) -> str:
+    """The version brew derives for the common source forms: a release
+    archive named <name>-<version>.<ext>, or a git tag such as v1.2.3.
+    Empty when neither applies, so the formula cannot match a keg."""
+    m = re.search(r'(?:^|[-_])v?(\d+(?:\.\d+)+)\.(?:tar(?:\.\w+)?|tgz|tbz2?|txz|zip)$',
+                  url.rsplit("/", 1)[-1])
+    if m:
+        return m.group(1)
+    if tag:
+        m = re.fullmatch(r'(?:[A-Za-z_-]*?)v?(\d+(?:\.\d+)+)', tag)
+        if m:
+            return m.group(1)
+    return ""
+
+
 def fetch_formula_rb(formula: str, keg_version: str, formulae_dir: Path,
                      origin_dir: Path, token: str | None, brew: str) -> Path:
     """Download the homebrew-core formula file for exactly keg_version.
@@ -601,17 +617,22 @@ def parse_formula_via_regex(rb_path: Path) -> dict:
         m = re.search(pattern, text, re.MULTILINE)
         return m.group(1) if m else None
 
-    url = first(r'^  url "([^"]+)"$')
-    tag = first(r'^    tag "([^"]+)"$')
-    revision = first(r'^    revision "([^"]+)"$')
+    # Both the old `tag "x"` lines and today's `url "...",` followed by
+    # `tag: "x"` / `revision: "x"` continuation lines.
+    url = first(r'^  url "([^"]+)",?$')
+    tag = first(r'^ {4,}tag:? "([^"]+)",?$')
+    revision = first(r'^ {4,}revision:? "([^"]+)",?$')
     checksum = first(r'^  sha256 "([0-9a-f]{64})"$')
     licence = first(r'^  license "([^"]+)"$')
     if not url:
         die(f"could not parse a stable url from {rb_path}")
     pkg_rev = text_pkg_revision(text)
+    # brew derives an implicit version from the url; do the same for the
+    # common forms, or a formula without a `version` stanza never matches.
+    version = formula_version(text) or version_from_source(url, tag)
     return {"url": url, "checksum": checksum, "tag": tag, "revision": revision,
             "pkg_revision": pkg_rev if pkg_rev is not None else 0,
-            "license": licence or "", "version": formula_version(text) or "", "parser": "regex"}
+            "license": licence or "", "version": version, "parser": "regex"}
 
 
 def parse_formula(rb_path: Path, brew: str) -> dict:
