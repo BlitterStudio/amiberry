@@ -11,7 +11,7 @@ Amiberry is based on the WinUAE emulation core. It runs on 64-bit ARM, x86-64, R
 
 ## Sponsors
 
-A huge thank you to the companies and individuals who support Amiberry development.
+Thank you to the companies and individuals who support Amiberry development.
 
 ### Certified Partners
 
@@ -29,28 +29,28 @@ A huge thank you to the companies and individuals who support Amiberry developme
 
 ---
 
-## Commercial Use & Sponsorship
+## Commercial use and sponsorship
 
 Amiberry is free and open source under the [GPL v3 license](LICENSE).
 You are welcome to use, modify, and redistribute it under those terms.
 
 **If you are shipping a commercial product, paid subscription service, or
 hardware bundle that includes Amiberry**, we ask that you support the project
-financially. Amiberry is maintained by a single developer — the features and
-platforms your product depends on exist because of community and corporate support.
+financially. One developer maintains Amiberry, and the features and platforms
+your product depends on exist because of community and corporate support.
 
-### Corporate Sponsorship Tiers
+### Corporate sponsorship tiers
 
 | Tier | Monthly | Benefits |
 |------|---------|----------|
-| 🥉 Supporter | €50/mo | Named on website, listed in release notes |
-| 🥈 Partner | €150/mo | Logo on website + README, early release access, priority issue responses |
-| 🥇 Certified Partner | €300/mo | Everything above + "Amiberry Certified Partner" badge for your product/marketing |
+| Supporter | €50/mo | Named on website, listed in release notes |
+| Partner | €150/mo | Logo on website and README, early release access, priority issue responses |
+| Certified Partner | €300/mo | Everything above, plus an "Amiberry Certified Partner" badge for your product and marketing |
 
-👉 [Become a corporate sponsor on Ko-Fi](https://ko-fi.com/midwan)
-📧 For custom arrangements, contact: **midwan@gmail.com**
+[Become a corporate sponsor on Ko-fi](https://ko-fi.com/midwan).
+For other arrangements, email **midwan@gmail.com**.
 
-*Individual supporters keep this project alive too —
+*Individual supporters keep this project alive too, and
 [any contribution is appreciated](https://ko-fi.com/midwan).*
 
 > **[Visit amiberry.com](https://amiberry.com)** for the full documentation site.
@@ -68,7 +68,7 @@ platforms your product depends on exist because of community and corporate suppo
 - **Update checker** that verifies downloads by SHA-256.
 - **RetroArch:** controller mappings from RetroArch configuration files, and a libretro core.
 
-## Quick Install
+## Install
 
 ### Linux
 
@@ -80,7 +80,7 @@ sudo dnf install amiberry    # Fedora, AlmaLinux/Rocky Linux/RHEL 10
 
 See the [Linux package guide](https://amiberry.com/linux-packages) for supported releases and manual setup.
 
-Also available via [PPA](https://launchpad.net/~midwan-a/+archive/ubuntu/amiberry) · [COPR](https://copr.fedorainfracloud.org/coprs/midwan/amiberry/) · [Flatpak](https://flathub.org/apps/com.blitterstudio.amiberry) · [AUR](https://aur.archlinux.org/packages/amiberry) · [.deb/.rpm](https://github.com/BlitterStudio/amiberry/releases/latest).
+Also available from [PPA](https://launchpad.net/~midwan-a/+archive/ubuntu/amiberry) · [COPR](https://copr.fedorainfracloud.org/coprs/midwan/amiberry/) · [Flatpak](https://flathub.org/apps/com.blitterstudio.amiberry) · [AUR](https://aur.archlinux.org/packages/amiberry) · [.deb/.rpm](https://github.com/BlitterStudio/amiberry/releases/latest).
 
 **AppImage (no installation):** each release includes `Amiberry-<version>-x86_64.AppImage` for Intel/AMD and `Amiberry-<version>-aarch64.AppImage` for 64-bit ARM. Download the one for your CPU from [Releases](https://github.com/BlitterStudio/amiberry/releases/latest), then:
 
@@ -107,13 +107,14 @@ Download the [installer or portable ZIP](https://github.com/BlitterStudio/amiber
 
 ### Android
 
-In closed testing on [Google Play](https://play.google.com/store/apps/details?id=com.blitterstudio.amiberry) for [Ko-fi](https://ko-fi.com/midwan) members, who receive a 100% discount code that also covers the final release. Open testing follows the next release, then a paid public release. Builds are for AArch64 (with the ARM64 JIT) and x86_64. See the [Android wiki page](https://github.com/BlitterStudio/amiberry/wiki/Android).
+The Android app is in closed testing on [Google Play](https://play.google.com/store/apps/details?id=com.blitterstudio.amiberry) for [Ko-fi](https://ko-fi.com/midwan) members, who receive a 100% discount code that also covers the final release. Open testing follows the next release, then a paid public release. Builds are for AArch64 (with the ARM64 JIT) and x86_64. See the [Android wiki page](https://github.com/BlitterStudio/amiberry/wiki/Android).
 
 ### iPhone and iPad
 
-In testing on TestFlight, available only to monthly [Ko-fi](https://ko-fi.com/midwan) members. It will be published on the App Store once it is ready.
+The iPhone and iPad app is in testing on TestFlight, available only to monthly [Ko-fi](https://ko-fi.com/midwan) members. It will be published on the App Store once it is ready.
 
 ### FreeBSD
+
 Install from the FreeBSD package repository:
 
 ```bash
@@ -128,7 +129,7 @@ pkg install ./amiberry-v8.6.0-freebsd15-amd64.pkg
 
 These packages are built against the `quarterly` package branch, which is the default on FreeBSD. If your system uses `latest`, a dependency may have moved to a newer library version; use the ports package in that case.
 
-Or if you prefer to install from Source then
+To build it from the ports tree instead:
 
 ```bash
 git clone --depth 1 https://github.com/freebsd/freebsd-ports /usr/ports
@@ -146,16 +147,16 @@ pkgman install ./amiberry-v8.6.0-haiku-x86_64.hpkg
 
 The package installs the binary into `/boot/system/bin`, its data into `/boot/system/data/amiberry`, and a Deskbar entry under Applications. Its dependencies (SDL3, FFmpeg and others) come from HaikuPorts. HaikuPorts has no Amiberry recipe, so the release package is the only supported way to install it.
 
-## Code Signing
+## Code signing
 
 Windows release binaries are signed with a Certum open source code signing certificate. See the [Code signing policy](https://amiberry.com/code-signing-policy) for signing scope, roles, and privacy notes.
 
 ## Documentation
 
-- **[Getting Started](https://github.com/BlitterStudio/amiberry/wiki/Quick-start-guide)** — Quick start guide
-- **[Full Wiki](https://github.com/BlitterStudio/amiberry/wiki)** — Complete documentation
-- **[Build from Source](https://github.com/BlitterStudio/amiberry/wiki/Compile-from-source)** — Compile for your platform
-- **[Troubleshooting](https://github.com/BlitterStudio/amiberry/wiki/Troubleshooting)** — Common issues and solutions
+- [Quick start guide](https://github.com/BlitterStudio/amiberry/wiki/Quick-start-guide)
+- [Wiki](https://github.com/BlitterStudio/amiberry/wiki) with the full documentation
+- [Compile from source](https://github.com/BlitterStudio/amiberry/wiki/Compile-from-source)
+- [Troubleshooting](https://github.com/BlitterStudio/amiberry/wiki/Troubleshooting)
 
 ### RetroArch
 
@@ -166,7 +167,7 @@ and `joyport1mode=cd32joy` for a CD32 pad on the joystick port. Selecting
 **Joystick** in RetroArch gives a standard joystick instead.
 See the [Libretro Core](https://github.com/BlitterStudio/amiberry/wiki/Libretro-Core) page for the core options.
 
-## Building from Source
+## Building from source
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
