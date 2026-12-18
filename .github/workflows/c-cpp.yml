@@ -1517,9 +1517,9 @@ jobs:
   build-windows:
     if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows'
     runs-on: windows-2025
-    # Cold-cache runs (vcpkg + llvm-mingw downloads) finish in ~24 min,
-    # warm-cache runs in ~10-15 min — see build-windows-arm64 for comparison.
-    timeout-minutes: 60
+    # A run that rebuilds every vcpkg package (the first run on a new
+    # runner image) takes about 55 min, a cached run 10-15 min.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: write
@@ -1574,6 +1574,7 @@ jobs:
           "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
+        id: vcpkg
         shell: pwsh
         run: |
           if (-not (Test-Path "C:/vcpkg/.git")) {
@@ -1581,9 +1582,12 @@ jobs:
           }
           & C:/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $commit = git -C C:/vcpkg rev-parse --short=12 HEAD
+          "cache-id=$env:ImageVersion-$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v6
+      - name: Restore vcpkg installed packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: out/build/windows-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
@@ -1591,8 +1595,14 @@ jobs:
           # with binaries linked by the new toolchain (the original
           # x64-mingw-dynamic + 20250910 cache showed up as
           # "undefined symbol: clock_gettime64" link errors).
-          key: ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}
+          # vcpkg's package hashes also depend on the runner image and the
+          # C:/vcpkg port tree it ships, so both are part of the key.
+          # Without them, a new image restores the old cache as an exact
+          # hit, vcpkg rebuilds every package, and the rebuild is never
+          # saved.
+          key: ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}-${{ steps.vcpkg.outputs.cache-id }}
           restore-keys: |
+            ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}-
             ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
       - name: Download QEMU-UAE plugin
@@ -1609,6 +1619,15 @@ jobs:
             exit 1
           fi
           echo "AMIBERRY_PRODUCT_VERSION=$PRODUCT_VERSION" >> "$GITHUB_ENV"
+
+      # Saved straight after configure, so a later failure or timeout does
+      # not throw away a full vcpkg rebuild.
+      - name: Save vcpkg installed packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/build/windows-release/vcpkg_installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         shell: bash
@@ -1888,10 +1907,9 @@ jobs:
   build-windows-arm64:
     if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows-arm64'
     runs-on: windows-11-arm
-    # Cold-cache runs finish in ~24 min, warm-cache runs in ~8 min. The
-    # extra time vs. x64 mostly comes from the InnoSetup-via-Chocolatey
-    # install path (windows-11-arm doesn't preinstall ISCC).
-    timeout-minutes: 60
+    # A run that rebuilds every vcpkg package (the first run on a new
+    # runner image) takes about 50 min, a cached run about 8 min.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: write
@@ -1944,6 +1962,7 @@ jobs:
           "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
+        id: vcpkg
         shell: pwsh
         run: |
           if (-not (Test-Path "C:/vcpkg/.git")) {
@@ -1951,16 +1970,22 @@ jobs:
           }
           & C:/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $commit = git -C C:/vcpkg rev-parse --short=12 HEAD
+          "cache-id=$env:ImageVersion-$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v6
+      - name: Restore vcpkg installed packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: out/build/windows-arm64-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
           # cache (avoids ABI mismatches between deps built with one
-          # toolchain and binaries linked with another).
-          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}
+          # toolchain and binaries linked with another). The runner image
+          # and vcpkg commit are in the key for the reason given in
+          # build-windows.
+          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}-${{ steps.vcpkg.outputs.cache-id }}
           restore-keys: |
+            ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}-
             ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
       - name: Download QEMU-UAE plugin
@@ -1977,6 +2002,14 @@ jobs:
             exit 1
           fi
           echo "AMIBERRY_PRODUCT_VERSION=$PRODUCT_VERSION" >> "$GITHUB_ENV"
+
+      # See build-windows: saved before the build so a later failure keeps it.
+      - name: Save vcpkg installed packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/build/windows-arm64-release/vcpkg_installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         shell: bash

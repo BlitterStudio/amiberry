@@ -71,7 +71,9 @@ jobs:
   build-windows-native:
     needs: select-targets
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    # A run that rebuilds every vcpkg package (the first run on a new
+    # runner image) takes about 55 minutes; a cached run takes 12-17.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -121,6 +123,7 @@ jobs:
           "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
+        id: vcpkg
         shell: pwsh
         run: |
           if (-not (Test-Path 'C:/vcpkg/.git')) {
@@ -130,13 +133,21 @@ jobs:
           & C:/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           if ($LASTEXITCODE -ne 0) { throw 'vcpkg bootstrap failed.' }
           'VCPKG_ROOT=C:/vcpkg' | Out-File -FilePath $env:GITHUB_ENV -Append
+          $commit = git -C C:/vcpkg rev-parse --short=12 HEAD
+          "cache-id=$env:ImageVersion-$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v6
+      # vcpkg's package hashes also depend on the runner image and the
+      # C:/vcpkg port tree it ships, so both are part of the key. Without
+      # them, a new image restores the old cache as an exact hit, vcpkg
+      # rebuilds every package, and the rebuild is never saved.
+      - name: Restore vcpkg installed packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: out/build/${{ matrix.preset }}/vcpkg_installed
-          key: ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', matrix.toolchain, 'cmake/vcpkg/**') }}
+          key: ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', matrix.toolchain, 'cmake/vcpkg/**') }}-${{ steps.vcpkg.outputs.cache-id }}
           restore-keys: |
+            ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', matrix.toolchain, 'cmake/vcpkg/**') }}-
             ${{ runner.os }}-${{ matrix.arch }}-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
       - name: Download QEMU-UAE plugin
@@ -151,6 +162,15 @@ jobs:
           set -euo pipefail
           cmake --preset '${{ matrix.preset }}' -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN" -DQEMU_UAE_PLUGIN_DIR="$QEMU_UAE_PLUGIN_DIR"
           test -s 'out/build/${{ matrix.preset }}/amiberry-product-version.txt'
+
+      # Saved straight after configure, so a later failure or timeout does
+      # not throw away a full vcpkg rebuild.
+      - name: Save vcpkg installed packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/build/${{ matrix.preset }}/vcpkg_installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build core and publish WinUI
         shell: bash
