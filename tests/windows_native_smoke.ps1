@@ -17,13 +17,37 @@ public static class AmiberrySmokeDesktop {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsZoomed(System.IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsIconic(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(System.IntPtr window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(System.IntPtr window, out Rect rect);
     [DllImport("user32.dll")] private static extern bool ShowWindow(System.IntPtr window, int command);
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(System.IntPtr window, System.IntPtr insertAfter, int x, int y, int width, int height, uint flags);
-    public static void ResizeWindow(System.IntPtr window, int width, int height) {
-        if (IsZoomed(window) || IsIconic(window)) ShowWindow(window, 9);
+    // Returns the window state before and straight after the resize, and the foreground window at the time, for the
+    // failure diagnostics of the layout check that follows (ARM CI has left the window at its old size).
+    public static string ResizeWindow(System.IntPtr window, int width, int height) {
+        string before = WindowState(window), foreground = Describe(GetForegroundWindow());
+        bool restored = IsZoomed(window) || IsIconic(window);
+        if (restored) ShowWindow(window, 9);
         if (!SetWindowPos(window, System.IntPtr.Zero, 0, 0, width, height, 0x0016))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return string.Format("resize to {0}x{1}: restored first={2}, foreground {3}\n  before: {4}\n  after:  {5}",
+            width, height, restored, foreground, before, WindowState(window));
+    }
+    // Win32's view of a window: outer and visible rectangles, show state, enabled, and DWM cloaking (-1: unknown).
+    public static string WindowState(System.IntPtr window) {
+        Rect rect;
+        string outer = GetWindowRect(window, out rect)
+            ? string.Format("{0},{1} {2}x{3}", rect.Left, rect.Top, rect.Right - rect.Left, rect.Bottom - rect.Top) : "unavailable";
+        int[] frame = GetVisibleFrame(window);
+        string visible = frame != null
+            ? string.Format("{0},{1} {2}x{3}", frame[0], frame[1], frame[2] - frame[0], frame[3] - frame[1]) : "unavailable";
+        int cloaked;
+        if (DwmGetWindowAttribute(window, 14, out cloaked, sizeof(int)) != 0) cloaked = -1;
+        return string.Format("rect={0} frame={1} zoomed={2} iconic={3} visible={4} enabled={5} cloaked={6}",
+            outer, visible, IsZoomed(window), IsIconic(window), IsWindowVisible(window), IsWindowEnabled(window), cloaked);
+    }
+    public static string Describe(System.IntPtr window) {
+        return string.Format("hwnd=0x{0:X} pid={1} class={2}", window.ToInt64(), ProcessId(window), ClassName(window));
     }
     [DllImport("user32.dll")] public static extern System.IntPtr GetWindow(System.IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
@@ -31,6 +55,8 @@ public static class AmiberrySmokeDesktop {
     private struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(System.IntPtr window, int attribute, out Rect value, int size);
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(System.IntPtr window, int attribute, out int value, int size);
     // DWMWA_EXTENDED_FRAME_BOUNDS: the visible frame, without the invisible resize margins.
     public static int[] GetVisibleFrame(System.IntPtr window) {
         Rect frame;
@@ -143,7 +169,7 @@ function Wait-For([scriptblock]$Condition, [string]$Description, [int]$Seconds =
         try {
             if ($ScreenshotPath) {
                 $failureImage = Join-Path (Split-Path ([IO.Path]::GetFullPath($ScreenshotPath))) ([IO.Path]::GetFileNameWithoutExtension($ScreenshotPath) + '-failure.png')
-                Save-WindowImage $failureImage
+                $diagnostic += @(Save-WindowImage $failureImage -BestEffort)
             }
         } catch { $diagnostic += $_.Exception.Message }
         if ($Detail) { try { $diagnostic += & $Detail } catch { $diagnostic += "detail failed: $($_.Exception.Message)" } }
@@ -205,11 +231,18 @@ function Set-SearchText([string]$Text) {
     $edit.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
 }
 
-function Save-WindowImage([string]$Path) {
+# -BestEffort (failure images) captures the screen even when the window refuses focus, and returns why.
+function Save-WindowImage([string]$Path, [switch]$BestEffort) {
     if (-not $Path) { return }
     # A native picker owned by the editor disables it; failure diagnostics
     # still need an image in that state.
-    if ($script:Window.Current.IsEnabled) { $script:Window.SetFocus() }
+    if ($script:Window.Current.IsEnabled) {
+        try { $script:Window.SetFocus() }
+        catch {
+            if (-not $BestEffort) { throw }
+            "failure image taken without focus: $($_.Exception.Message)"
+        }
+    }
     # The window's UIA provider can briefly lack WindowPattern while it starts (ARM CI); the sleep and
     # DwmFlush below still fence the frame.
     $windowPattern = $null
@@ -320,10 +353,15 @@ function Get-OwnedWindowDiagnostic {
     $ours = @($uiProcess.Id)
     if ($core) { $ours += $core.Id }
     $bounds = $script:Window.Current.BoundingRectangle
-    $lines = @("main editor enabled: $($script:Window.Current.IsEnabled)",
-        "main editor bounds: $($bounds.X),$($bounds.Y) $($bounds.Width)x$($bounds.Height); primary display $([AmiberrySmokeDesktop]::GetSystemMetrics(0))x$([AmiberrySmokeDesktop]::GetSystemMetrics(1))")
+    $lines = @("main editor enabled: $($script:Window.Current.IsEnabled); keyboard focusable: $($script:Window.Current.IsKeyboardFocusable); offscreen: $($script:Window.Current.IsOffscreen)",
+        "main editor bounds: $($bounds.X),$($bounds.Y) $($bounds.Width)x$($bounds.Height); primary display $([AmiberrySmokeDesktop]::GetSystemMetrics(0))x$([AmiberrySmokeDesktop]::GetSystemMetrics(1))",
+        "main editor window: $([AmiberrySmokeDesktop]::WindowState($uiHandle))")
     $foreground = [AmiberrySmokeDesktop]::GetForegroundWindow()
-    $lines += ('foreground: hwnd=0x{0:X} pid={1} class={2}' -f [int64]$foreground, [AmiberrySmokeDesktop]::ProcessId($foreground), [AmiberrySmokeDesktop]::ClassName($foreground))
+    $lines += "foreground: $([AmiberrySmokeDesktop]::Describe($foreground)) $([AmiberrySmokeDesktop]::WindowState($foreground)) title=$([AmiberrySmokeDesktop]::Title($foreground))"
+    try {
+        $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+        $lines += "focused element: pid=$($focused.Current.ProcessId) $($focused.Current.ControlType.ProgrammaticName) id=$($focused.Current.AutomationId) name=$($focused.Current.Name)"
+    } catch { $lines += "focused element unavailable: $($_.Exception.Message)" }
     foreach ($handle in [AmiberrySmokeDesktop]::TopLevelWindows()) {
         $owner = [AmiberrySmokeDesktop]::GetWindow($handle, 4)
         $visible = [AmiberrySmokeDesktop]::IsWindowVisible($handle)
@@ -549,22 +587,40 @@ try {
     Save-WindowImage $ScreenshotPath
 
     $desktopBounds = $script:Window.Current.BoundingRectangle
-    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, 700, [int][Math]::Min(880, $desktopBounds.Height))
+    $resize = [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, 700, [int][Math]::Min(880, $desktopBounds.Height))
+    # Which part of the check failed, and what the resize did: ARM CI has left the window at its old width.
+    $narrowDetail = {
+        $bounds = $script:Window.Current.BoundingRectangle
+        $cpu = Find-Control 'Setting_cpu_model'
+        $start = Find-Control 'MachineStartButton'
+        $resize
+        "UIA window: $($bounds.X),$($bounds.Y) $($bounds.Width)x$($bounds.Height) (needs width <= 710)"
+        foreach ($item in @(@('CPU model', $cpu), @('Start button', $start))) {
+            if ($item[1]) {
+                $rect = $item[1].Current.BoundingRectangle
+                "$($item[0]): $($rect.X),$($rect.Y) $($rect.Width)x$($rect.Height), right edge $($rect.Right) (needs <= $($bounds.Right)), offscreen $($item[1].Current.IsOffscreen)"
+            } else { "$($item[0]): not found" }
+        }
+    }
     Wait-For {
         $bounds = $script:Window.Current.BoundingRectangle
         $cpu = (Find-Control 'Setting_cpu_model').Current.BoundingRectangle
         $start = (Find-Control 'MachineStartButton').Current.BoundingRectangle
         $bounds.Width -le 710 -and $cpu.Width -gt 0 -and $cpu.Right -le $bounds.Right -and
             $start.Width -gt 0 -and $start.Right -le $bounds.Right
-    } 'narrow window keeps settings and primary action usable' | Out-Null
+    } 'narrow window keeps settings and primary action usable' -Detail $narrowDetail | Out-Null
     if ($ScreenshotPath) { Save-WindowImage (Join-Path $imageDirectory "$imageStem-narrow.png") }
     # Return to the size the window had before narrowing. A fixed target is unreachable on a
     # hosted runner whose display is smaller than the app's default window.
-    [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, [int]$desktopBounds.Width, [int]$desktopBounds.Height)
+    $resize = [AmiberrySmokeDesktop]::ResizeWindow($uiHandle, [int]$desktopBounds.Width, [int]$desktopBounds.Height)
     Wait-For {
         $cpu = Find-Control 'Setting_cpu_model'
         $script:Window.Current.BoundingRectangle.Width -ge $desktopBounds.Width - 10 -and $cpu -and -not $cpu.Current.IsOffscreen
-    } 'restored desktop layout' | Out-Null
+    } 'restored desktop layout' -Detail {
+        $resize
+        $bounds = $script:Window.Current.BoundingRectangle
+        "UIA window: $($bounds.X),$($bounds.Y) $($bounds.Width)x$($bounds.Height) (needs width >= $($desktopBounds.Width - 10))"
+    } | Out-Null
 
     # Exercise a real storage dialog error: the input must survive backend
     # rejection, and cancelling must leave the machine's mounts unchanged.
@@ -717,7 +773,8 @@ try {
     try { if ($script:Window) { Get-OwnedWindowDiagnostic | ForEach-Object { Write-Host $_ } } } catch { Write-Host "window diagnostics failed: $($_.Exception.Message)" }
     try {
         if ($ScreenshotPath -and $script:Window) {
-            Save-WindowImage (Join-Path (Split-Path ([IO.Path]::GetFullPath($ScreenshotPath))) ([IO.Path]::GetFileNameWithoutExtension($ScreenshotPath) + '-failure.png'))
+            Save-WindowImage (Join-Path (Split-Path ([IO.Path]::GetFullPath($ScreenshotPath))) ([IO.Path]::GetFileNameWithoutExtension($ScreenshotPath) + '-failure.png')) -BestEffort |
+                ForEach-Object { Write-Host $_ }
         }
     } catch { Write-Host "failure image failed: $($_.Exception.Message)" }
     throw
