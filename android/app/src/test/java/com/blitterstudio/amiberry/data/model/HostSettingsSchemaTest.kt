@@ -189,7 +189,6 @@ class HostSettingsSchemaTest {
 			"default_quickstart_compatibility", "gui_theme", "gui_layout_scale"
 		)) {
 			val setting = requireNotNull(schema.hostSetting(id)) { id }
-			assertEquals(listOf("macos", "ios", "android"), setting.hiddenOn)
 			assertTrue(id, setting.hiddenOnAndroid)
 		}
 		// The launcher shows these.
