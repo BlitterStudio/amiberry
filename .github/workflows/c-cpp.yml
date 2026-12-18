@@ -1,4 +1,4 @@
-name: C and C++ CI
+name: Build and release
 
 on:
   workflow_dispatch:

@@ -10,7 +10,7 @@ on:
   workflow_run:
     # Names here are filter patterns: '+', '*', '?', '!' and '[' are special
     # characters, and a name holding them makes the whole trigger fail to parse.
-    workflows: ['Apple native CI', 'C and C++ CI']
+    workflows: ['Apple native CI', 'Build and release']
     types: [completed]
     branches: [master, 'v*', 'preview-v*']
 
