@@ -288,16 +288,16 @@ struct OverviewPage: View {
 	}
 }
 
-/// The iOS app's last session, saved as it went to the background.
+/// The iOS app's last successful autosave.
 struct AutosaveSection: View {
 	let model: SettingsWindowModel
 
 	var body: some View {
 		if let autosave = model.autosave {
 			Section {
-				Button("Resume Last Session") { model.resumeAutosave(autosave.path) }
+				Button("Resume Autosave") { model.resumeAutosave(autosave.path) }
 			} footer: {
-				Text("Saved \(autosave.date.formatted(date: .abbreviated, time: .shortened)), when Amiberry last went to the background.")
+				Text("Last successful autosave: \(autosave.date.formatted(date: .abbreviated, time: .shortened))")
 			}
 		}
 	}
@@ -958,11 +958,18 @@ struct MountSections: View {
 	/// The new hardfile's entry, edited once the create sheet has gone:
 	/// SwiftUI presents one sheet at a time.
 	@State private var createdEntry: String?
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	@State private var pickingExternalHardfile = false
+	#endif
 
 	var body: some View {
 		Section {
 			Button("Add Hardfile\u{2026}") { addHardfile() }
 			Menu("Other Drive Options") {
+				#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+				Button("Attach Original Hardfile (Trial)\u{2026}") { pickingExternalHardfile = true }
+					.disabled(pickingExternalHardfile)
+				#endif
 				Button("Add Folder\u{2026}") { addFolder() }
 				Button("Add Archive\u{2026}") { addArchive() }
 				Button("Add CD Drive") { add(kind: "cd") }
@@ -1000,6 +1007,23 @@ struct MountSections: View {
 				createdEntry = entry
 			}
 		}
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.disabled(pickingExternalHardfile)
+		.task(id: pickingExternalHardfile) {
+			guard pickingExternalHardfile else { return }
+			defer { pickingExternalHardfile = false }
+			guard let path = await FilePanels.chooseExternalHardfile(), !Task.isCancelled else { return }
+			let rdbBlockSize = await Task.detached(priority: .userInitiated) {
+				SettingsSession.probeExternalHardfile(at: path)
+			}.value
+			guard !Task.isCancelled else { return }
+			guard let rdbBlockSize else {
+				model.notice = "Could not read the original hardfile. Check it in Files, or use Add Hardfile to attach a copy."
+				return
+			}
+			editNewMount(model.store.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize))
+		}
+		#endif
 	}
 
 	private func addFolder() {
@@ -1026,7 +1050,11 @@ struct MountSections: View {
 	}
 
 	private func add(kind: String, path: String = "") {
-		guard let entry = model.store.defaultMount(kind: kind, path: path) else {
+		editNewMount(model.store.defaultMount(kind: kind, path: path))
+	}
+
+	private func editNewMount(_ entry: String?) {
+		guard let entry else {
 			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
 			return
 		}
@@ -1094,6 +1122,9 @@ private struct MountPropertiesSheet: View {
 	@State private var values: [String: String] = [:]
 	@State private var message: String?
 	@State private var invalidFields: Set<String> = []
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	@State private var locatingExternalHardfile = false
+	#endif
 
 	init(model: SettingsWindowModel, edit: MountEdit) {
 		self.model = model
@@ -1103,6 +1134,7 @@ private struct MountPropertiesSheet: View {
 
 	private var store: SettingsStore { model.store }
 	private var kind: String { field("kind") }
+	private var mountWritable: Bool { field("read_only") != "true" }
 	private var controllers: [MountController] { store.mountControllers(for: kind) }
 
 	var body: some View {
@@ -1125,8 +1157,11 @@ private struct MountPropertiesSheet: View {
 				}
 				if kind == "dir" || kind == "hdf" {
 					Toggle("Read/Write", isOn: Binding(
-						get: { field("read_only") != "true" },
+						get: { mountWritable },
 						set: { setField("read_only", to: $0 ? "false" : "true") }))
+						#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+						.disabled(locatingExternalHardfile)
+						#endif
 					Toggle("Bootable", isOn: Binding(
 						get: { field("boot_priority") != "-128" },
 						set: { setField("boot_priority", to: $0 ? "0" : "-128") }))
@@ -1146,26 +1181,52 @@ private struct MountPropertiesSheet: View {
 				Button("Cancel", role: .cancel) { dismiss() }
 				Button("OK") { save() }
 					.keyboardShortcut(.defaultAction)
+					#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+					.disabled(locatingExternalHardfile)
+					#endif
 			}
 		}
 		.padding(20)
 		.frame(minWidth: 380)
 		.onAppear { loadFields() }
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.task(id: locatingExternalHardfile) {
+			guard locatingExternalHardfile else { return }
+			defer { locatingExternalHardfile = false }
+			_ = await FilePanels.chooseExternalHardfile(replacing: (path: field("path"), writable: mountWritable))
+		}
+		#endif
 	}
 
 	@ViewBuilder private var pathFields: some View {
 		if kind != "cd" {
-			HStack {
-				TextField("Path", text: fieldBinding("path"))
-				if kind == "dir" {
-					Button("Choose\u{2026}") { chooseFolder() }
-					Button("Archive\u{2026}") { choose(.archive) }
-				} else if kind == "hdf" {
-					Button("Choose\u{2026}") { choose(.hardfile) }
-				} else {
-					Button("Choose Folder\u{2026}") { chooseFolder() }
-					Button("Choose Image\u{2026}") { choose(.tapeImage) }
-				}
+			#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+			if kind == "hdf", ExternalHardfiles.isReference(field("path")) {
+				LabeledContent("External hardfile", value: ExternalHardfiles.displayName(field("path")))
+				Button("Locate Original\u{2026}") { locatingExternalHardfile = true }
+					.disabled(locatingExternalHardfile)
+				Button("Choose a Different Hardfile\u{2026}") { choose(.hardfile) }
+					.disabled(locatingExternalHardfile)
+			} else {
+				localPathFields
+			}
+			#else
+			localPathFields
+			#endif
+		}
+	}
+
+	private var localPathFields: some View {
+		HStack {
+			TextField("Path", text: fieldBinding("path"))
+			if kind == "dir" {
+				Button("Choose\u{2026}") { chooseFolder() }
+				Button("Archive\u{2026}") { choose(.archive) }
+			} else if kind == "hdf" {
+				Button("Choose\u{2026}") { choose(.hardfile) }
+			} else {
+				Button("Choose Folder\u{2026}") { chooseFolder() }
+				Button("Choose Image\u{2026}") { choose(.tapeImage) }
 			}
 		}
 	}

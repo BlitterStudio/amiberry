@@ -271,6 +271,11 @@ autosave_result write_autosave()
 	// share savestate_fname): after it.
 	if (savestate_state != 0)
 		return autosave_result::later;
+	if (const auto* reason = savestate_external_hdf_error()) {
+		write_log("Autosave skipped: %s\n", reason);
+		native_host_message_deferred(reason);
+		return autosave_result::done;
+	}
 	const std::string path = native_host_autosave_path();
 	if (path.empty())
 		return autosave_result::done;

@@ -1009,8 +1009,8 @@ struct LibraryView: View {
 		if let autosave = model.autosave {
 			HStack {
 				VStack(alignment: .leading) {
-					Text("Resume your last session").font(.headline)
-					Text("Saved \(autosave.date.formatted(date: .abbreviated, time: .shortened)), when Amiberry last went to the background.")
+					Text("Last successful autosave").font(.headline)
+					Text("Saved \(autosave.date.formatted(date: .abbreviated, time: .shortened))")
 						.font(.callout)
 						.foregroundStyle(.secondary)
 				}

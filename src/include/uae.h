@@ -34,8 +34,10 @@ extern int sleep_resolution;
 #define UAE_RESET 2
 #define UAE_RESET_KEYBOARD 3
 #define UAE_RESET_HARD 4
+#define UAE_RESET_RESTORE 5
 
 extern void uae_reset (int, int);
+extern void uae_reset_for_restore();
 extern void uae_quit (void);
 extern void target_shutdown(void);
 extern void uae_restart(struct uae_prefs*, int, const TCHAR*);
