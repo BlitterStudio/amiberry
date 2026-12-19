@@ -51,6 +51,13 @@ static constexpr uae_u16 ZZ_GAMMA_IDENTITY = 100;
 static constexpr uae_u16 ZZ_CONFIG_VIDEO_OVERLAY = 11;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA = 35;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA_BOOT = 40;
+// Runtime keys 42-44 hold the firmware build id as three words, most
+// significant first; key 45 is 1 for a build from a modified tree. Report
+// the v3.0.0-rc2 build (3712cca5d9d7) whose register ABI Amiberry follows.
+// ZZTop treats a 3.0.0 card without a build id as a pre-release build.
+static constexpr uae_u16 ZZ_CONFIG_BUILD_ID_HI = 42;
+static constexpr uae_u16 ZZ_CONFIG_BUILD_DIRTY = 45;
+static constexpr uae_u16 ZZ_FIRMWARE_BUILD_ID[] = {0x3712, 0xcca5, 0xd9d7};
 static constexpr auto ZZ_VBLANK_PERIOD = std::chrono::milliseconds(20);
 
 enum zz9000_color_mode {
@@ -435,6 +442,15 @@ static void zz_gd_write_u32(zz9000_state *data, uae_u32 offset, uae_u32 value)
 	uae_u8 *p = zz_gfxdata_ptr(data, offset, 4);
 	if (p)
 		zz_write_be32(p, value);
+}
+
+// The card compares the split line with the output lines of the picture.
+// A line at or below the end of the picture never interrupts, so the
+// firmware treats it as no split, also for hiding the video overlay.
+static int zz_split_line(const zz9000_state *data)
+{
+	return data->split_position > 0 && data->split_position < data->height ?
+		data->split_position : 0;
 }
 
 static int zz_bytes_per_pixel(int color_mode)
@@ -1256,7 +1272,7 @@ static void zz_handle_overlay(zz9000_state *data)
 		overlay.variant >= 5 ||
 		!data->width || !data->height || !data->pan_width ||
 		data->scale_mode != 0 || data->color_mode == ZZ_COLOR_CLUT ||
-		(!data->z3 && (data->split_position != 0 || data->scanout_rgb4444)) ||
+		(!data->z3 && (zz_split_line(data) != 0 || data->scanout_rgb4444)) ||
 		overlay.source_pitch < ((overlay.source_width + 1) / 2) * 4 ||
 		overlay.source_offset < source_begin || overlay.source_offset >= source_end ||
 		source_size > source_end - overlay.source_offset) {
@@ -2455,9 +2471,14 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 				return data->gamma;
 			if (data->config_key == ZZ_CONFIG_GAMMA_BOOT)
 				return ZZ_GAMMA_IDENTITY;
+			if (data->config_key >= ZZ_CONFIG_BUILD_ID_HI && data->config_key < ZZ_CONFIG_BUILD_DIRTY)
+				return ZZ_FIRMWARE_BUILD_ID[data->config_key - ZZ_CONFIG_BUILD_ID_HI];
+			if (data->config_key == ZZ_CONFIG_BUILD_DIRTY)
+				return 0;
 			[[fallthrough]];
 		case ZZ_REG_CONFIG_PRESENT:
-			if (data->config_key == ZZ_CONFIG_GAMMA || data->config_key == ZZ_CONFIG_GAMMA_BOOT)
+			if (data->config_key == ZZ_CONFIG_GAMMA || data->config_key == ZZ_CONFIG_GAMMA_BOOT ||
+				(data->config_key >= ZZ_CONFIG_BUILD_ID_HI && data->config_key <= ZZ_CONFIG_BUILD_DIRTY))
 				return 1;
 			// Bit 0 of key 39 is RGB 4-4-4-4. Key 41 reports masked
 			// planar blits (ABI 1); only Zorro III maps the DMA mailbox.
@@ -2609,7 +2630,7 @@ static void zz_composite_overlay_row(zz9000_state *data, uae_u8 *row, int screen
 {
 	auto &overlay = data->overlay;
 	if (!overlay.configured || !overlay.active || !data->overlay_feature ||
-		overlay.mode_stale || data->split_position != 0 ||
+		overlay.mode_stale || zz_split_line(data) != 0 ||
 		data->scale_mode != 0 || data->color_mode == ZZ_COLOR_CLUT ||
 		overlay.destination_width <= 0 || overlay.destination_height <= 0)
 		return;
@@ -2792,10 +2813,11 @@ static bool zz9000_vsync(void *userdata, gfxboard_mode *mode)
 	uae_u8 *line = data->line_buffer.data();
 	const uae_u32 source_pitch = data->pan_width * bpp;
 	bool secondary_palette_active = false;
+	const int split_line = zz_split_line(data);
 	for (int y = 0; y < data->height; ++y) {
-		const bool split = data->split_position > 0 && y >= data->split_position;
+		const bool split = split_line > 0 && y >= split_line;
 		const uae_u32 source_base = split ? data->split_offset : data->pan_offset;
-		const int source_y = split ? y - data->split_position : y;
+		const int source_y = split ? y - split_line : y;
 		if (split && data->secondary_palette_feature && !secondary_palette_active &&
 			data->color_mode == ZZ_COLOR_CLUT) {
 			zz_activate_palette(data, data->secondary_palette);

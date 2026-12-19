@@ -1,5 +1,5 @@
 /*
- * ZZ9000AX SDK direct-ring leases (zz9000-firmware v3.0.0-rc1).
+ * ZZ9000AX SDK direct-ring leases (zz9000-firmware v3.0.0-rc2).
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "sysconfig.h"
@@ -59,10 +59,11 @@ uint32_t next_generation(uint32_t generation)
 	return ++generation ? generation : 1;
 }
 
+// fabric_rate_known: rates whose 20 ms period is a whole number of frames.
 bool known_rate(uint32_t rate)
 {
-	return rate == 8000 || rate == 12000 || rate == 24000 ||
-		rate == 32000 || rate == 44100 || rate == 48000;
+	return rate == 8000 || rate == 12000 || rate == 16000 || rate == 22050 ||
+		rate == 24000 || rate == 32000 || rate == 44100 || rate == 48000;
 }
 
 uint32_t age_ms(uint64_t elapsed_us)

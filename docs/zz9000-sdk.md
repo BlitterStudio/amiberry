@@ -2,7 +2,7 @@
 
 The emulated ZZ9000 exposes the SDK v2 mailbox discovery registers and a
 polling completion ring. Amiberry targets the
-[v3.0.0-rc1 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc1/sdk)
+[v3.0.0-rc2 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc2/sdk)
 and advertises only the services it implements. Guest clients that support
 older firmware can use their existing fallback paths.
 
@@ -150,7 +150,8 @@ On native AHI builds, `FABRIC_STATE_GET` (`0x0512`), `RING_ACQUIRE`
 III has two 61,440-byte rings. Zorro II has one 46,080-byte ring after the
 driver acknowledges the generation-2 layout; a request for a second slot
 returns `BAD_REQUEST`. Each grant has two 64-byte control lines. Both boards
-accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or 48 kHz source-rate stereo PCM.
+accept 48 kHz bypass or 8, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz source-rate
+stereo PCM.
 Source-rate leases accept either S16 byte order. A released, revoked, or
 reset lease cannot consume new data from the old generation. An
 `IDLE_PAUSED` lease keeps its grant without a heartbeat while the producer
