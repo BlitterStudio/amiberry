@@ -79,7 +79,7 @@ static MiscListItem misc_items[] = {
 	 &changed_prefs.clipboard_sharing, nullptr, 0, 0, MISC_NORMAL},
 
 	{"Allow native code",
-	 "Allow execution of native code (JIT compiler required)",
+	 "Let Amiga programs run host code through the emulator's native code interface",
 	 &changed_prefs.native_code, nullptr, 0, 0, MISC_NORMAL},
 
 	{"Native on-screen display",

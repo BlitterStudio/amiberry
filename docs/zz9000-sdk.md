@@ -2,7 +2,7 @@
 
 The emulated ZZ9000 exposes the SDK v2 mailbox discovery registers and a
 polling completion ring. Amiberry targets the
-[v3.0.0-rc1 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc1/sdk)
+[v3.0.0-rc2 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc2/sdk)
 and advertises only the services it implements. Guest clients that support
 older firmware can use their existing fallback paths.
 
@@ -19,20 +19,20 @@ older firmware can use their existing fallback paths.
 | ZZ9000 SDK crypto offload | OpenSSL 3 `libcrypto` (`USE_ZZ9000_CRYPTO`, default on for supported desktop builds) |
 
 FFmpeg 5.1 or newer is required. It is no longer tied to `USE_VIDEOGRAB`;
-genlock video input still uses it when both are enabled. Android, iOS and
-the libretro core build without FFmpeg and libwebp. Windows ARM64 builds
-include libwebp but not FFmpeg, because vcpkg's FFmpeg port does not build
-for `arm64-mingw-dynamic`.
+genlock video input still uses it when both are enabled. Android, iOS, the
+Mac App Store build and the libretro core build without FFmpeg. Windows
+ARM64 builds do not include FFmpeg either, because vcpkg's FFmpeg port does
+not build for `arm64-mingw-dynamic`. Android, iOS and Windows ARM64 include
+libwebp; the libretro core does not.
 
 One-shot MP3 decode (`0x0500`) uses the same mpg123 gate as MP3 streams.
-Android forces `USE_MPG123` off. iOS does not build mpg123
-(`cmake/Dependencies.cmake`). Windows ARM64 forces it off because the
-vcpkg port does not build for `arm64-mingw-dynamic`. The libretro makefile
-does not link mpg123. Those builds do not advertise
-`ZZ9K_CAP_AUDIO_DECODE` (bit 7) on any path, and `0x0500` answers
-`UNSUPPORTED`. The SDK audio path is compiled only when `HAVE_MPG123`,
-`AHI` and not `LIBRETRO` are all set, so linking mpg123 into the libretro
-core would still not serve `0x0500`.
+Android and iOS build mpg123 from source. Windows ARM64 forces
+`USE_MPG123` off because the vcpkg port does not build for
+`arm64-mingw-dynamic`, and the libretro makefile does not link mpg123.
+Those builds do not advertise `ZZ9K_CAP_AUDIO_DECODE` (bit 7) on any path,
+and `0x0500` answers `UNSUPPORTED`. The SDK audio path is compiled only
+when `HAVE_MPG123`, `AHI` and not `LIBRETRO` are all set, so linking
+mpg123 into the libretro core would still not serve `0x0500`.
 
 ## Discovery and memory
 
@@ -150,7 +150,8 @@ On native AHI builds, `FABRIC_STATE_GET` (`0x0512`), `RING_ACQUIRE`
 III has two 61,440-byte rings. Zorro II has one 46,080-byte ring after the
 driver acknowledges the generation-2 layout; a request for a second slot
 returns `BAD_REQUEST`. Each grant has two 64-byte control lines. Both boards
-accept 48 kHz bypass or 8, 12, 24, 32, 44.1 or 48 kHz source-rate stereo PCM.
+accept 48 kHz bypass or 8, 12, 16, 22.05, 24, 32, 44.1 or 48 kHz source-rate
+stereo PCM.
 Source-rate leases accept either S16 byte order. A released, revoked, or
 reset lease cannot consume new data from the old generation. An
 `IDLE_PAUSED` lease keeps its grant without a heartbeat while the producer

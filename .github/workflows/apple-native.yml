@@ -1,6 +1,6 @@
 name: Apple native CI
 
-# Builds the Apple targets that C/C++ CI does not cover:
+# Builds the Apple targets that c-cpp.yml does not cover:
 #   - macOS with the native UI layer (Swift) enabled, and its bridge
 #     tests run inside the app                         (Ninja generator)
 #   - iOS simulator, arm64                            (Xcode generator)
@@ -27,6 +27,10 @@ name: Apple native CI
 #       -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGN_IDENTITY=""
 #     cmake --build build-ios-dev --config Release
 
+# Hosted macOS runners are scarce (the organisation gets 5 at a time, and
+# GitHub's arm64 pool cancels queued jobs when it runs short), so changes no
+# Apple build reads do not run this workflow: the other platforms' sources,
+# packaging and CI, and PowerShell. Tag pushes ignore the filters.
 on:
   workflow_dispatch:
   push:
@@ -41,10 +45,52 @@ on:
       - '.github/FUNDING.yml'
       - '.github/CODE_OF_CONDUCT.md'
       - '.github/CONTRIBUTING.md'
+      - 'android/**'
+      - 'windows/**'
+      - 'libretro/**'
+      - 'debian/**'
+      - 'packaging/windows/**'
+      - 'packaging/linux/**'
+      - 'packaging/flatpak/**'
+      - 'packaging/appimage/**'
+      - 'packaging/rpm/**'
+      - '**.ps1'
+      - '.github/scripts/freebsd-*'
+      - '.github/scripts/haiku-*'
+      - '.github/scripts/*launchpad*'
+      - '.github/workflows/c-cpp.yml'
+      - '.github/workflows/windows-native.yml'
+      - '.github/workflows/freebsd.yml'
+      - '.github/workflows/haiku.yml'
+      - '.github/workflows/ppa-upload.yml'
+      - '.github/workflows/update-repos.yml'
+      - '.github/workflows/settings-apply.yml'
+      - '.github/workflows/rerun-unacquired-jobs.yml'
   pull_request:
     paths-ignore:
       - '**.md'
       - 'wiki/**'
+      - 'android/**'
+      - 'windows/**'
+      - 'libretro/**'
+      - 'debian/**'
+      - 'packaging/windows/**'
+      - 'packaging/linux/**'
+      - 'packaging/flatpak/**'
+      - 'packaging/appimage/**'
+      - 'packaging/rpm/**'
+      - '**.ps1'
+      - '.github/scripts/freebsd-*'
+      - '.github/scripts/haiku-*'
+      - '.github/scripts/*launchpad*'
+      - '.github/workflows/c-cpp.yml'
+      - '.github/workflows/windows-native.yml'
+      - '.github/workflows/freebsd.yml'
+      - '.github/workflows/haiku.yml'
+      - '.github/workflows/ppa-upload.yml'
+      - '.github/workflows/update-repos.yml'
+      - '.github/workflows/settings-apply.yml'
+      - '.github/workflows/rerun-unacquired-jobs.yml'
 
 # Cancel older in-progress runs for the same branch/PR ref.
 # This reduces wasted CI minutes when multiple pushes happen quickly.

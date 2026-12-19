@@ -1,0 +1,53 @@
+name: Rerun jobs that never got a runner
+
+# GitHub's hosted macOS arm64 pool has been short of machines since November
+# 2026. A queued job can be cancelled before any step runs, with the
+# annotation "The job was not acquired by Runner of type hosted even after
+# multiple attempts", and the run then fails although nothing in it broke.
+# This reruns the failed jobs of such a run once. A run with no job carrying
+# that annotation is left alone, and so is a rerun that fails again.
+on:
+  workflow_run:
+    # Names here are filter patterns: '+', '*', '?', '!' and '[' are special
+    # characters, and a name holding them makes the whole trigger fail to parse.
+    workflows: ['Apple native CI', 'Build and release']
+    types: [completed]
+    branches: [master, 'v*', 'preview-v*']
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Rerun the failed jobs if a job never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          # Cancelled before any step ran: no runner, or a cancel while queued.
+          # The annotation tells the two apart.
+          candidates=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | "\(.id)\t\(.name)"')
+          unacquired=0
+          while IFS=$'\t' read -r job name; do
+            [ -n "$job" ] || continue
+            # A job's id is its check run's id; the annotations are on the check run.
+            hits=$(gh api "repos/$GITHUB_REPOSITORY/check-runs/$job/annotations" \
+              --jq '[.[] | select(.message | contains("was not acquired by Runner"))] | length')
+            if [ "$hits" -gt 0 ]; then
+              echo "No runner: $name"
+              unacquired=$((unacquired + 1))
+            fi
+          done <<< "$candidates"
+          if [ "$unacquired" -eq 0 ]; then
+            echo "Every job got a runner; the failure is the run's own."
+            exit 0
+          fi
+          gh run rerun "$RUN_ID" --failed --repo "$GITHUB_REPOSITORY"
+          echo "Reran the failed jobs of run $RUN_ID."

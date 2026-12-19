@@ -67,6 +67,19 @@ holds the worker's next hardware access, or the reply to the write that
 started the blit, until the blitter is done. Track loaders that start a blit
 and use its result without waiting for the blitter depend on this.
 
+The worker keeps its own copy of INTENA's master bit (INTEN). AmigaOS clears
+and sets it for every `Disable()` and `Enable()`, hundreds of thousands of
+times a second. The worker does not send an exact `Disable()` write
+(`$4000`) to the main thread, and sends an exact `Enable()` write (`$C000`)
+only when the chipset has INTEN clear. While its copy is clear, the worker
+masks interrupt levels 1 to 6 itself. The chipset is brought up to date
+before anything can see the difference: an INTENAR read, any other INTENA
+write, STOP, a pause, a reset and the end of the thread.
+
+Device threads (the filesystem, `uaehf.device` and others) that raise a UAE
+interrupt wake the main thread, also while it waits in the frame limiter, so
+a filesystem reply does not wait for the limiter's sleep to end.
+
 Host CPU use: the worker runs the CPU as fast as it can, as single-threaded
 "fastest possible" emulation does, and the chipset runs on a second core.
 The main thread polls while the worker uses the hardware and sleeps in the
@@ -235,6 +248,9 @@ hardware bus errors, with threaded/non-threaded interpreter and JIT controls:
 
 ```sh
 python3 tests/cpu_thread_live_test.py build/amiberry
+AMIBERRY_BIN="$PWD/build/amiberry" sh tests/test_cpu_thread_mmu_handoff.sh
 ```
 
 The live matrix requires a standalone JIT-enabled build with IPC support.
+The MMU handoff test runs a 68030 MMU program while the CPU moves between
+the threads and checks that it keeps running at the right logical PC.

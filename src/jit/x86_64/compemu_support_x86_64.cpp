@@ -554,7 +554,6 @@ void *jit_vm_acquire(uae_u32 size, int options)
 // %%% BRIAN KING WAS HERE %%%
 extern bool canbang;
 extern int jit_n_addr_unsafe;
-extern int jit_n_addr_high_natmem;
 
 #include "../compemu_prefs.cpp"
 
@@ -5680,9 +5679,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 
 		liveflags[blocklen]=FLAG_ALL; /* All flags needed afterwards */
 		const bool unsafe_memory_helpers = jit_use_memory_helpers();
-		const bool high_natmem_rom_block =
-			jit_n_addr_high_natmem && isinrom((uintptr)pc_hist[0].location) != 0;
-		bool unsafe_special_mem_block = high_natmem_rom_block;
+		bool unsafe_special_mem_block = false;
 		bool has_fpu_gen = false;
 		i=blocklen;
 		while (i--) {
