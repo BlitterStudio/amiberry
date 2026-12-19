@@ -355,7 +355,7 @@ function Get-OwnedWindowDiagnostic {
     $bounds = $script:Window.Current.BoundingRectangle
     $lines = @("main editor enabled: $($script:Window.Current.IsEnabled); keyboard focusable: $($script:Window.Current.IsKeyboardFocusable); offscreen: $($script:Window.Current.IsOffscreen)",
         "main editor bounds: $($bounds.X),$($bounds.Y) $($bounds.Width)x$($bounds.Height); primary display $([AmiberrySmokeDesktop]::GetSystemMetrics(0))x$([AmiberrySmokeDesktop]::GetSystemMetrics(1))",
-        "main editor window: $([AmiberrySmokeDesktop]::WindowState($uiHandle))")
+        "main editor window: $([AmiberrySmokeDesktop]::Describe($uiHandle)) $([AmiberrySmokeDesktop]::WindowState($uiHandle))")
     $foreground = [AmiberrySmokeDesktop]::GetForegroundWindow()
     $lines += "foreground: $([AmiberrySmokeDesktop]::Describe($foreground)) $([AmiberrySmokeDesktop]::WindowState($foreground)) title=$([AmiberrySmokeDesktop]::Title($foreground))"
     try {
@@ -481,12 +481,25 @@ try {
             Where-Object { $_.Name -eq 'Amiberry.Windows.exe' } | Select-Object -First 1
     } 'native WinUI child process'
     $uiProcess = [Diagnostics.Process]::GetProcessById([int]$ui.ProcessId)
+    # Among the process's UIA children of the desktop, take the WinUI top-level window. ARM CI has listed the
+    # content's hidden InputSiteWindowClass child window there too: UIA gives it the content's bounds and finds
+    # every control through it, but resizing it leaves the real window as it was. An element made with FromHandle
+    # as soon as Win32 shows the window is no substitute: CI found it unable to take focus for screenshots.
+    $skippedWindows = @{}
     $script:Window = Wait-For {
         if ($uiProcess.HasExited) { throw "Native WinUI exited before opening the Library (code $($uiProcess.ExitCode)); inspect the Windows Application error log." }
         $condition = [System.Windows.Automation.PropertyCondition]::new(
             [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$ui.ProcessId)
-        [System.Windows.Automation.AutomationElement]::RootElement.FindFirst(
-            [System.Windows.Automation.TreeScope]::Children, $condition)
+        foreach ($candidate in [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+                [System.Windows.Automation.TreeScope]::Children, $condition)) {
+            $handle = [IntPtr]$candidate.Current.NativeWindowHandle
+            if ([AmiberrySmokeDesktop]::ClassName($handle) -eq 'WinUIDesktopWin32WindowClass' -and
+                [AmiberrySmokeDesktop]::GetWindow($handle, 4) -eq [IntPtr]::Zero) { return $candidate }
+            if (-not $skippedWindows.ContainsKey($handle)) {
+                $skippedWindows[$handle] = $true
+                Write-Host "skipped UIA desktop child that is not the main window: $([AmiberrySmokeDesktop]::Describe($handle))"
+            }
+        }
     } 'native Library window'
     $uiHandle = [IntPtr]$script:Window.Current.NativeWindowHandle
     Wait-For { Find-Control 'NewMachineButton' } 'Library actions' | Out-Null
