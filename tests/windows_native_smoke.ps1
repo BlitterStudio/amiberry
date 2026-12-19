@@ -411,6 +411,24 @@ function Wait-MainWindowHidden {
     Wait-For { -not [AmiberrySmokeDesktop]::IsWindowVisible($uiHandle) } 'main UI hidden while emulation owns the screen' | Out-Null
 }
 
+# The core saves a machine atomically: it writes a temp file and swaps it in with ReplaceFileW. While the swap holds
+# the file, File.ReadAllText (FileShare.Read only) fails with a sharing violation, and a reader holding the file
+# without FileShare.Delete can make the swap itself fail. Share everything, and retry a sharing violation briefly.
+function Read-MachineFile([string]$Path) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(5)
+    while ($true) {
+        try {
+            $stream = [IO.FileStream]::new($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
+                ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+            try { return [IO.StreamReader]::new($stream).ReadToEnd() } finally { $stream.Dispose() }
+        } catch {
+            # ERROR_SHARING_VIOLATION (32) and ERROR_LOCK_VIOLATION (33).
+            if (($_.Exception.GetBaseException().HResult -band 0xFFFF) -notin 32, 33 -or [DateTime]::UtcNow -ge $deadline) { throw }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
 function Save-TestMachine([string]$Path) {
     Invoke-Control 'MachineSaveButton'
     $dialog = Wait-NativePicker 'Save'
@@ -419,6 +437,8 @@ function Save-TestMachine([string]$Path) {
     # ARM CI showed the file name UIA reports after SetValue is not what the dialog saves (it returned its own
     # suggestion), so type the name as a user would: only into this dialog's focused file name field.
     $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
+    $typingStarted = [Diagnostics.Stopwatch]::StartNew()
+    $attempts = [ref]0
     Wait-For {
         if ([AmiberrySmokeDesktop]::GetForegroundWindow() -ne $dialogHandle) {
             [AmiberrySmokeDesktop]::SetForegroundWindow($dialogHandle) | Out-Null
@@ -428,11 +448,28 @@ function Save-TestMachine([string]$Path) {
             [System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId -ne '1001') {
             return $false
         }
+        $attempts.Value++
         [AmiberrySmokeDesktop]::SelectAll()
         [AmiberrySmokeDesktop]::TypeText($Path)
-        Start-Sleep -Milliseconds 400
-        $value.Current.Value -eq $Path
-    } 'picker file name holding the typed path' | Out-Null
+        # The field runs path autocomplete for every character, which takes seconds on ARM CI. Retyping while
+        # keys are still queued puts the new text behind the old and never converges, so type again only when
+        # the dialog lost focus or the text stopped changing (keys went elsewhere).
+        $last = $null
+        $unchangedSince = [DateTime]::UtcNow
+        while ($true) {
+            Start-Sleep -Milliseconds 200
+            $current = $value.Current.Value
+            if ($current -eq $Path) { return $true }
+            if ([AmiberrySmokeDesktop]::GetForegroundWindow() -ne $dialogHandle) { return $false }
+            if ($current -ne $last) { $last = $current; $unchangedSince = [DateTime]::UtcNow }
+            elseif (([DateTime]::UtcNow - $unchangedSince).TotalSeconds -ge 3) { return $false }
+        }
+    } 'picker file name holding the typed path' -Detail {
+        "file name field: '$($value.Current.Value)'"
+        "expected:        '$Path'"
+        "typing attempts: $($attempts.Value)"
+    } | Out-Null
+    Write-Host "Save picker file name typed in $($typingStarted.ElapsedMilliseconds) ms ($($attempts.Value) attempt(s))"
     $typed = $value.Current.Value
     (Get-PickerControl $dialog '1').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     # Say what the picker saw and where any saved file landed: the UI reports a
@@ -440,7 +477,7 @@ function Save-TestMachine([string]$Path) {
     $saveDetail = {
         $lines = @("expected: $Path", "picker file name after SetValue: $typed", "expected exists: $(Test-Path -LiteralPath $Path)")
         if (Test-Path -LiteralPath $Path) {
-            $text = [IO.File]::ReadAllText($Path)
+            $text = Read-MachineFile $Path
             $lines += "expected length: $($text.Length); cpu lines: " + (($text -split "`n" | Where-Object { $_ -match 'cpu' } | Select-Object -First 6) -join ' | ')
         }
         foreach ($file in @(Get-ChildItem -LiteralPath $scratch -Recurse -Depth 4 -Filter '*.uae' -File -ErrorAction SilentlyContinue | Select-Object -First 20)) {
@@ -452,7 +489,7 @@ function Save-TestMachine([string]$Path) {
         }
         $lines
     }
-    Wait-For { (Test-Path -LiteralPath $Path) -and [IO.File]::ReadAllText($Path).Contains('cpu_model=68000') } 'machine actually saved through the native picker' -Detail $saveDetail | Out-Null
+    Wait-For { (Test-Path -LiteralPath $Path) -and (Read-MachineFile $Path).Contains('cpu_model=68000') } 'machine actually saved through the native picker' -Detail $saveDetail | Out-Null
     Wait-NativePickerClosed 'Save'
     Wait-For { Find-Control 'MachineStartButton' } 'saved editor after native Save' | Out-Null
     # The header shows the saved machine's identity in place, not the stale unsaved one.
@@ -694,7 +731,7 @@ try {
         $button = Find-Control 'MachineSaveButton'
         if ($button -and $button.Current.IsEnabled) { return $button }
     } 'Save As available for a clean saved machine'
-    $beforeSaveAs = [IO.File]::ReadAllText($savedMachine)
+    $beforeSaveAs = Read-MachineFile $savedMachine
     $filesBeforeSaveAs = @(Get-ChildItem -LiteralPath $configurationDirectory -Filter '*.uae' | ForEach-Object Name | Sort-Object)
     $saveButton.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
     Invoke-NamedMenuItem ('Save As' + [char]0x2026)
@@ -704,12 +741,12 @@ try {
     (Get-PickerControl $dialog '2').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Wait-NativePickerClosed 'clean Save As cancel'
     Wait-For { (Find-Control 'MachineStartButton') -and (Find-Control 'MachineSaveButton').Current.IsEnabled } 'saved editor after cancelling Save As' | Out-Null
-    if ([IO.File]::ReadAllText($savedMachine) -ne $beforeSaveAs) { throw 'Cancelled Save As changed the saved machine.' }
+    if ((Read-MachineFile $savedMachine) -ne $beforeSaveAs) { throw 'Cancelled Save As changed the saved machine.' }
     $filesAfterSaveAs = @(Get-ChildItem -LiteralPath $configurationDirectory -Filter '*.uae' | ForEach-Object Name | Sort-Object)
     if (($filesAfterSaveAs -join '|') -ne ($filesBeforeSaveAs -join '|')) { throw 'Cancelled Save As created or removed a machine file.' }
     Invoke-Control 'PART_BackButton'
     Wait-For { Find-Control 'MachineMore_UX smoke' } 'saved Library after editor Back' | Out-Null
-    $beforeRename = [IO.File]::ReadAllText($savedMachine)
+    $beforeRename = Read-MachineFile $savedMachine
     Invoke-Control 'MachineMore_UX smoke'
     Invoke-NamedMenuItem ('Rename' + [char]0x2026)
     Set-ControlText 'RenameMachineName' 'bad/name'
@@ -721,7 +758,7 @@ try {
             $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'bad/name'
     } 'rename validation retains editable input' | Out-Null
     Close-ContentDialog 'rename dialog'
-    if ([IO.File]::ReadAllText($savedMachine) -ne $beforeRename) { throw 'Rejected rename changed the saved machine.' }
+    if ((Read-MachineFile $savedMachine) -ne $beforeRename) { throw 'Rejected rename changed the saved machine.' }
     Invoke-Control 'MachinePlay_UX smoke'
     Wait-MainWindowHidden
     Open-EmulatorSettings
@@ -741,17 +778,17 @@ try {
     Select-Control 'Page_hardware'
     (Wait-For { Find-Control 'Setting_ntsc' } 'NTSC setting on the running machine').GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     Wait-EditorStatus 'Unsaved changes' 'edit reported unsaved' | Out-Null
-    $fileBeforeResume = [IO.File]::ReadAllText($savedMachine)
+    $fileBeforeResume = Read-MachineFile $savedMachine
     Resume-Emulation
     Open-EmulatorSettings
     Wait-EditorStatus 'Unsaved changes' 'F12 reopen still reports edits that never reached the configuration file' | Out-Null
-    if ([IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume) { throw 'Resuming without saving changed the saved machine file.' }
+    if ((Read-MachineFile $savedMachine) -ne $fileBeforeResume) { throw 'Resuming without saving changed the saved machine file.' }
     Invoke-Control 'PART_BackButton'
     Wait-For { Find-Control 'SecondaryButton' } 'Save machine changes prompt on leaving the reopened editor' | Out-Null
     Close-ContentDialog 'save changes dialog'
     Wait-EditorStatus 'Unsaved changes' 'cancelled leave keeps the unsaved state' | Out-Null
     Invoke-Control 'MachineSaveButton'
-    Wait-For { [IO.File]::ReadAllText($savedMachine) -ne $fileBeforeResume } 'edit persisted to the saved machine file' | Out-Null
+    Wait-For { (Read-MachineFile $savedMachine) -ne $fileBeforeResume } 'edit persisted to the saved machine file' | Out-Null
     Wait-EditorStatus 'All changes saved' 'saving clears the unsaved state' | Out-Null
     Resume-Emulation
     Open-EmulatorSettings
