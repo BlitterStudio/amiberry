@@ -576,7 +576,7 @@ struct whdload_custom
 	/**
 	 * \brief The type of the custom field: None, Boolean, Bit or List
 	 */
-	custom_type type;
+	custom_type type = none;
 	/**
 	 * \brief Caption for this custom field function. Used in the label which describes what this option does
 	 */
