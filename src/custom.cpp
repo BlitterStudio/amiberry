@@ -238,6 +238,7 @@ static bool linetoggle;
 static int next_lineno;
 int linear_vpos, linear_vpos_vb_start, linear_vpos_vb_end, linear_hpos, linear_vpos_prev[3], linear_hpos_prev[3];
 static int linear_vb_offset;
+static int vertical_display_offset;
 #ifdef DEBUGGER
 static int linear_vpos_vsync;
 #endif
@@ -4578,13 +4579,39 @@ static void cursorsprite(struct sprite *s)
 #endif
 }
 
+static int display_vpos_origin()
+{
+	int origin = currprefs.cs_hvcsync >= HVSYNC_SYNCPOS ? LINES_AFTER_VSYNC : linear_vb_offset;
+	if (ntscpixelspal) {
+		origin += VBLANK_STOP_PAL - VBLANK_STOP_NTSC;
+	}
+	return origin;
+}
+
+int set_vertical_display_centering(int mode, int height)
+{
+	const int row_scale = line_is_doubled() ? 2 : 1;
+	const int visible_lines = height / row_scale;
+	int offset = 0;
+	if (mode && visible_lines > 0 && plffirstline_total >= 0 && plffirstline_total <= plflastline_total) {
+		const int picture_lines = plflastline_total - plffirstline_total + 1;
+		if (mode == 1 || picture_lines <= visible_lines) {
+			const int top = mode == 1 ? 0 : (visible_lines - picture_lines) / 2;
+			offset = display_vpos_origin() + top - plffirstline_total;
+		}
+	}
+	if (vertical_display_offset != offset) {
+		vertical_display_offset = offset;
+		// A cached scanline at the old destination no longer covers this row.
+		displayresetcnt++;
+	}
+	return offset * row_scale;
+}
+
 static int calculate_linetype(int vp)
 {
-	int off = currprefs.cs_hvcsync >= HVSYNC_SYNCPOS ? LINES_AFTER_VSYNC : linear_vb_offset;
-	if (ntscpixelspal) {
-		off += VBLANK_STOP_PAL - VBLANK_STOP_NTSC;
-	}
-	int lineno = vp - off;
+	// Move whole beam lines before doubling and selecting the interlace field.
+	int lineno = vp - display_vpos_origin() + vertical_display_offset;
 	nextline_how = nln_normal;
 	if (doflickerfix_active()) {
 		lineno *= 2;

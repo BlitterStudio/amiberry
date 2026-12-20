@@ -344,6 +344,8 @@ extern uae_u32 magic_sprite_mask;
 
 void custom_end_drawing(void);
 void resetfulllinestate(void);
+// Latch the vertical destination shift and return it in native buffer rows.
+int set_vertical_display_centering(int mode, int height);
 
 extern int current_linear_vpos, current_linear_hpos;
 extern uae_u8 agnus_hpos;
