@@ -2796,7 +2796,9 @@ void auto_crop_image()
 #ifdef LIBRETRO
 		apply_auto_crop_policy(surface, crop_rect, hres, vres, is_ntsc, crop_state, reset_policy);
 #else
-		// The native crop was clamped and checked for visible content above.
+		const auto limited = amiberry_gfx_limit_auto_crop_zoom(
+			{ crop_rect.x, crop_rect.y, crop_rect.w, crop_rect.h }, surface_w, surface_h);
+		crop_rect = { limited.x, limited.y, limited.w, limited.h };
 #endif
 		cx = crop_rect.x;
 		cy = crop_rect.y;

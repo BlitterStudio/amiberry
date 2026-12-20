@@ -1,6 +1,8 @@
 #ifndef AMIBERRY_GFX_GEOMETRY_H
 #define AMIBERRY_GFX_GEOMETRY_H
 
+#include <algorithm>
+
 struct AmiberryGfxRect
 {
 	int x;
@@ -242,6 +244,27 @@ static inline AmiberryGfxRect amiberry_gfx_scale_crop_rect(
 	const int scaled_bottom = amiberry_gfx_scale_crop_edge(
 		bottom, source_vres, target_vres, true);
 	return { x, y, scaled_right - x, scaled_bottom - y };
+}
+
+// Limit AutoCrop zoom without changing the measured content or input origin.
+static inline AmiberryGfxRect amiberry_gfx_limit_auto_crop_zoom(
+	AmiberryGfxRect rect, const int frame_width, const int frame_height)
+{
+	if (rect.w <= 0 || rect.h <= 0 || frame_width <= 0 || frame_height <= 0) {
+		return rect;
+	}
+
+	const int min_width = frame_width * 33 / 100;
+	const int min_height = frame_height * 33 / 100;
+	if (rect.w < min_width) {
+		rect.x = std::clamp(rect.x - (min_width - rect.w) / 2, 0, frame_width - min_width);
+		rect.w = min_width;
+	}
+	if (rect.h < min_height) {
+		rect.y = std::clamp(rect.y - (min_height - rect.h) / 2, 0, frame_height - min_height);
+		rect.h = min_height;
+	}
+	return rect;
 }
 
 static inline bool amiberry_gfx_should_use_cached_crop(
