@@ -42,6 +42,24 @@ def function(text, signature):
     return text[start:text.index("\n}", start) + 2]
 
 
+def denise_write_batch():
+    header = source("src/include/drawing.h")
+    capacity = re.search(r"^constexpr int DENISE_FAST_WRITE_BATCH_SIZE\b.*$", header, re.M)[0]
+    return capacity + "\n" + function(header, "struct denise_reg_write {") + ";\n"
+
+
+def staged_denise_writes(custom):
+    return "\n".join((
+        re.search(r"^static int denise_fast_write_count;$", custom, re.M)[0],
+        re.search(r"^static struct denise_reg_write denise_fast_writes\[.*$", custom, re.M)[0],
+        re.search(r"^static std::vector<struct denise_reg_write> denise_fast_write_spill;$", custom, re.M)[0],
+        function(custom, "void custom_clear_denise_write_batch("),
+        function(custom, "static inline void stage_denise_reg_write("),
+        function(custom, "static void flush_denise_write_batch("),
+        function(custom, "static void next_denise_rga("),
+    )) + "\n"
+
+
 def denise_cck(text):
     helpers = "\n".join(function(text, sig) for sig in (
         "static inline bool denise_nontrigger_bpldat(",
@@ -1722,8 +1740,7 @@ int denise_brdstrt_lores = -1, denise_brdstop_lores = -1;
 int denise_phbstrt_lores = -1, denise_phbstop_lores = -1, denise_strlong_lores = -1;
 void (*lts)(), (*replacement_lts)();
 bool change_on_event;
-int pipeline_calls, pipeline_hash, event_calls;
-std::vector<int> pipeline_trace;
+int pipeline_hash, event_calls;
 static void span_event(int kind, int cnt);
 """, 1)
         setup = setup.replace(
@@ -1760,11 +1777,6 @@ static void span_event(int kind, int cnt) {
     denise_colors.acolors[0x13] ^= 0x10203u + cnt;
     if (change_on_event)
         select_lts();
-}
-static void flush_fast_rga(uae_u32 linecnt) {
-    assert(linecnt == 7);
-    ++pipeline_calls;
-    pipeline_trace.push_back(denise_cck);
 }
 static void expand_drga(denise_rga *rd) {
     pipeline_hash = (pipeline_hash * 31 + rd->rga) & 0x7fffff;
@@ -1865,8 +1877,7 @@ std::vector<uae_u64> run_span(const SpanCase& c, bool candidate) {
     denise_pixtotal = -2; // The first complete CCK must latch its start.
     reselect_at = -1;
     lol = c.strlong;
-    pipeline_calls = pipeline_hash = event_calls = 0;
-    pipeline_trace.clear();
+    pipeline_hash = event_calls = 0;
     drop_cck = c.drop; restore_cck = c.restore; change_cck = c.change;
     change_on_event = c.change_event;
     std::fill_n(denise_hevent_cnt, DENISE_HEVENT_POSITIONS, false);
@@ -1917,8 +1928,6 @@ std::vector<uae_u64> run_span(const SpanCase& c, bool candidate) {
     }
     drive();
     assert(denise_cck == c.end);
-    if (!c.expire && !c.change_event && c.change < 0)
-        assert(pipeline_calls == c.end - c.first);
     assert(event_calls == (c.event_half >= 0 ? 1 : 0) + (c.restore_event ? 1 : 0));
 
     std::vector<uae_u64> observed = {
@@ -1935,13 +1944,12 @@ std::vector<uae_u64> run_span(const SpanCase& c, bool candidate) {
     for (const auto& s : dspr)
         observed.insert(observed.end(), {uae_u64(s.shift), uae_u64(s.pix),
             uae_u64(s.armeds), s.dataas64, s.databs64});
-    for (int v : {pipeline_calls, event_calls, denise_cck, denise_cycle_half,
+    for (int v : {event_calls, denise_cck, denise_cycle_half,
         denise_hcounter, denise_hcounter_cmp, denise_hcounter_next, denise_hcounter_new,
         denise_pixtotal, internal_pixel_cnt, internal_pixel_start_cnt, denise_spr_nearestcnt,
         bplshiftcnt[0], bplshiftcnt[1], int(loaded_pix), denise_spr_nr_armeds, reselect_at,
         bplmode, bplcon1_denise, autoscale_picture_firstpixel, autoscale_picture_lastpixel})
         observed.push_back(static_cast<uae_u64>(v));
-    for (int v : pipeline_trace) observed.push_back(v);
     return observed;
 }
 
@@ -2994,45 +3002,105 @@ int main() {
 }
 """)
 
-    def test_custom_aga_write_width_and_full_queue_fallback(self):
+    def test_custom_aga_write_width_across_batch_boundary(self):
         text = source("src/custom.cpp")
         put = function(text, "static int REGPARAM2 custom_wput_1(")
         start = put.index("\tif (!(noget & 0x8000)")
         end = put.index("\n\treturn ret;", start)
-        run_cpp(r"""
+        run_cpp("#include <algorithm>\n" + denise_write_batch() + r"""
 struct { uae_u16 chipset_latch_rw = 0xabcd; } regs;
 struct { bool cpu_memory_cycle_exact; } currprefs;
-bool aga_mode = true, full;
+bool aga_mode = true;
 int custom_fastmode, fetchmode_fmode_bpl, fetchmode_fmode_spr;
+int rga_denise_cycle, rga_denise_cycle_start;
+int rga_denise_cycle_count_start, rga_denise_cycle_count_end;
 uae_u32 rga_denise_cycle_line = 42;
-uae_u64 queued, fallback;
-bool denise_update_reg_queued(uae_u16, uae_u64 value, uae_u32) {
-    queued = value; return !full;
+std::vector<denise_reg_write> writes, timed;
+void denise_update_regs_queue(const denise_reg_write *batch, int count) {
+    assert(count > 0 && count <= 32);
+    writes.insert(writes.end(), batch, batch + count);
 }
-void denise_update_reg_queue(uae_u16, uae_u64 value, uae_u32) { fallback = value; }
-void custom_wput_dma64(int, uaecptr, uae_u32, int) { assert(false); }
-void write_drga(int, uaecptr, uae_u32) { assert(false); }
-""" + function(text, "static uae_u64 wordto64convert(") + r"""
-void submit(uaecptr addr, uae_u32 value, int c, int noget) {
+void write_drga(int reg, uaecptr, uae_u32 v) { timed.push_back({v, uae_u16(reg), false}); }
+void write_drga_dat_bpl64(int reg, uaecptr, uae_u64 v) { timed.push_back({v, uae_u16(reg), true}); }
+void write_drga_dat_spr_wide(int reg, uaecptr, uae_u64 v) { timed.push_back({v, uae_u16(reg), true}); }
+
+constexpr int ev_sync = 0, CYCLE_UNIT = 512;
+struct { int active = 1, oldcycles; } eventtab[1];
+bool custom_disabled;
+int currcycle_cck;
+uae_u16 prev_strobe = 0x3c;
+uae_u16 get_strobe_reg(int) { return 0x3c; }
+int get_cycles() { return CYCLE_UNIT; }
+void INTREQ_INT(int, int) {}
+void custom_trigger_start() {}
+void do_imm_dmal() {}
+void start_sync_imm_handler() {}
+void write_log(const char *) {}
+""" + staged_denise_writes(text) + "\n".join(function(text, sig) for sig in (
+            "static int get_reg_chip(", "static uae_u64 wordto64convert(",
+            "static void custom_wput_dma64(", "static void sync_imm_evhandler(")) + r"""
+void submit(uaecptr addr, uae_u32 value, int noget = 0) {
+    int c = get_reg_chip(addr);
 """ + put[start:end] + r"""
 }
+void expect(const denise_reg_write &write, uae_u16 reg, uae_u64 value, bool wide) {
+    assert(write.reg == reg && write.value == value && write.wide == wide);
+}
 int main() {
-    for (int mode = 0; mode <= 3; ++mode) for (bool queue_full : {false, true}) {
-        fetchmode_fmode_bpl = fetchmode_fmode_spr = mode;
-        full = queue_full;
-        for (int type : {0x12, 0x22}) {
-            uae_u64 expected = mode == 0 ? 0x1234000012340000 :
-                               mode == 1 ? 0x1234123412341234 : 0xabcd123412341234;
-            queued = fallback = 0;
-            submit(type == 0x12 ? 0x110 : 0x144, 0x1234, type, 0);
-            assert(queued == expected);
-            assert(fallback == (queue_full ? expected : 0));
-        }
+    const uae_u64 converted[] = {0x1234000012340000ULL, 0x1234123412341234ULL,
+        0xabcd123412341234ULL, 0xabcd123412341234ULL};
+    for (int mode = 0; mode < 4; ++mode) for (bool wide_tail : {false, true}) {
+        fetchmode_fmode_bpl = mode;
+        fetchmode_fmode_spr = (mode + 1) % 4;
+        writes.clear();
+        submit(0x110, 0x1234);
+        for (int i = 1; i < 31; ++i) submit(0x180, i);
+        submit(0x144, 0x1234);
+        assert(writes.empty());
+        submit(wide_tail ? 0x144 : 0x140, 0x1234);
+        assert(writes.empty());
+        next_denise_rga();
+        assert(writes.size() == 33);
+        expect(writes[0], 0x110, converted[mode], true);
+        for (int i = 1; i < 31; ++i) expect(writes[i], 0x180, i, false);
+        expect(writes[31], 0x144, converted[(mode + 1) % 4], true);
+        expect(writes[32], wide_tail ? 0x144 : 0x140,
+            wide_tail ? converted[(mode + 1) % 4] : 0x1234, wide_tail);
+        submit(0x180, 0xabc);
+        next_denise_rga();
+        assert(writes.size() == 34);
+        expect(writes[33], 0x180, 0xabc, false);
     }
+
+    writes.clear();
+    currprefs.cpu_memory_cycle_exact = true;
+    fetchmode_fmode_bpl = 0;
+    submit(0x110, 0x1234);
     aga_mode = false;
-    full = false;
-    submit(0x144, 0x1234, 0x22, 0);
-    assert(queued == 0x1234);
+    submit(0x144, 0x1234);
+    assert(timed.size() == 2);
+    expect(timed[0], 0x110, converted[0], true);
+    expect(timed[1], 0x144, 0x1234, false);
+    custom_fastmode = 1;
+    submit(0x144, 0x5678, 0x8000); // Copper already uses timed RGA.
+    submit(0x144, 0x1234);
+    next_denise_rga();
+    assert(writes.size() == 1);
+    expect(writes[0], 0x144, 0x1234, false);
+
+    // RTG has no native line packet. Every recurring tick must apply its writes
+    // even if native drawing stays disabled for many lines.
+    currprefs.cpu_memory_cycle_exact = false;
+    custom_fastmode = 0;
+    for (int line = 0; line < 5; ++line) {
+        custom_disabled = line < 4;
+        writes.clear();
+        for (int i = 0; i < 40; ++i) submit(0x180, line * 40 + i);
+        assert(writes.empty());
+        sync_imm_evhandler();
+        assert(writes.size() == 40);
+        for (int i = 0; i < 40; ++i) expect(writes[i], 0x180, line * 40 + i, false);
+    }
 }
 """)
 
@@ -3135,12 +3203,11 @@ int main() {
 }
 """)
 
-    def test_denise_cck_data_registers_preserve_phases_and_debugger(self):
-        drawing = source("src/drawing.cpp")
+    def _denise_register_fixture(self, drawing):
         registers = source("src/include/custom.h")
         packet = function(registers, "struct denise_rga\n") + ";\n"
         flags = "\n".join(re.findall(r"^#define DENISE_RGA_FLAG_.*$", registers, re.M))
-        run_cpp(r"""
+        return r"""
 #include <algorithm>
 #define DEBUGGER
 #define DENISE_RGA_SLOT_MASK 15
@@ -3170,13 +3237,15 @@ int bplcon2_denise, bplcon3_denise, aga_unalign0, aga_unalign1, bpl1dat_unalign;
 int spr_unalign_reg[2];
 uae_u16 spr_unalign_val[2];
 uae_u64 spr_unalign_val64[2];
-struct denise_spr { uae_u64 datab64_delayed, dataa64_delayed; } dspr[8];
-struct { int gfx_overscanmode; } currprefs;
+struct denise_spr { uae_u64 datab64_delayed, dataa64_delayed; int num, armeds; } dspr[8];
+struct { int gfx_overscanmode; bool display_calibration; } currprefs;
 int delayed_fmode, bpldat_fmode, denise_bplfmode, denise_diwstrt, denise_diwstop;
 int denise_diwhigh2, denise_diwhigh, reswitch_unalign, hbstrt_denise_reg, hbstop_denise_reg;
 std::vector<uae_u64> effects;
+uae_u16 colors[32];
 void effect(int kind, uae_u64 value = 0) { effects.insert(effects.end(), {uae_u64(kind), value}); }
 void update_color(int i, int v, int c2, int c3) {
+    colors[i] = v;
     effect(1, i); effect(2, uae_u32(v)); effect(3, c2); effect(4, c3);
 }
 void sprwrite(int r, uae_u32 v) { effect(5, r); effect(6, v); }
@@ -3201,22 +3270,19 @@ void expand_clxcon(uae_u32 v) { effect(26, v); }
 void expand_clxcon2(uae_u32 v) { effect(27, v); }
 void update_hblank() { effect(28); }
 void expand_bplcon4_spr(uae_u32 v) { effect(29, v); }
-int inject_index;
-void flush_fast_rga(uae_u32 line) {
-    effect(30, line); effect(31, denise_hcounter_new); effect(32, bplxdat_64[1]);
-    rga_denise[inject_index].v64 ^= 0xa5a50000deadbeefULL;
-}
 """ + "\n".join(function(drawing, sig) for sig in (
             "static void expand_drga_early2x(", "static void expand_drga_early(",
-            "static void expand_drga_blanken(", "static void expand_drga(")) +
-            "\n" + denise_cck(drawing) + r"""
+            "static void expand_drga_blanken(", "static void expand_drga(")) + "\n"
+
+    def test_denise_cck_data_registers_preserve_phases_and_debugger(self):
+        drawing = source("src/drawing.cpp")
+        run_cpp(self._denise_register_fixture(drawing) + denise_cck(drawing) + r"""
 // Frozen CCK order: no data-register predicate or optimized helper is shared.
 void reference_cck(int linecnt, int startpos, int i) {
     const int idx1 = (i + startpos - 1) & DENISE_RGA_SLOT_MASK;
     const int idx0 = (i + startpos) & DENISE_RGA_SLOT_MASK;
     const int idxp = (i + startpos + 1) & DENISE_RGA_SLOT_MASK;
     denise_hcounter_new = (denise_hcounter + 2) & 511;
-    flush_fast_rga(linecnt);
     auto *rd = &rga_denise[idx1];
     if (rd->line == linecnt) expand_drga(rd);
     rd = &rga_denise[idx0];
@@ -3292,7 +3358,6 @@ std::vector<uae_u64> run(int mode, int reg, int phase, bool aga, bool ecs,
     packet.rga = reg; packet.line = line; packet.flags = flags;
     packet.v64 = 0x1122334455667788ULL;
     rga_denise[start & 15].dr = debug_record ? &records[1] : nullptr;
-    inject_index = (start - 1) & 15;
     if (mode == 2) do_denise_cck<true>(7, start, 0);
     else if (mode == 1) do_denise_cck(7, start, 0);
     else reference_cck(7, start, 0);
@@ -3350,100 +3415,164 @@ int main() {
 """)
 
     def test_denise_fast_queue_order_width_and_publication(self):
-        text = source("src/drawing.cpp")
-        registers = source("src/include/custom.h")
-        start = registers.index("struct denise_rga\n")
-        end = registers.index("\n};", start) + 3
-        queue_start = text.index("struct denise_rga_queue\n")
-        queue_end = text.index("\n};", queue_start) + 3
-        indices = text.index("static std::atomic<int> rga_denise_fast_read")
-        indices_end = text.index(";", text.index("static struct denise_rga rga_denise_fast", indices)) + 1
-        run_cpp(r"""
-#define NOINLINE __attribute__((noinline))
+        drawing = source("src/drawing.cpp")
+        custom = source("src/custom.cpp")
+        run_cpp(self._denise_register_fixture(drawing) + denise_write_batch() + r"""
 using nln_how = int;
 struct linestate;
-""" + registers[start:end] + "\n" + text[queue_start:queue_end] + "\n" +
-                text[indices:indices_end] + r"""
-bool aga_mode = true, threaded;
-int spr_unalign_reg[2];
-uae_u16 spr_unalign_val[2];
-uae_u64 spr_unalign_val64[2];
-int aga_unalign0, aga_unalign1, reswitch_unalign;
+""" + function(drawing, "struct denise_rga_queue\n") + ";\n" + r"""
+constexpr int DENISE_RGA_SLOT_CHUNKS_MASK = 7, MAX_RGA_OVERLAPPING_CYCLES = 5, MAX_SPRITES = 8;
 int vpos, linear_vpos_start, linear_vpos_vb_start, linear_vpos_vb_end;
-constexpr int DENISE_RGA_SLOT_CHUNKS_MASK = 7;
-int rga_queue_write;
-denise_rga_queue rga_queue[8];
-std::vector<uae_u64> applied;
-uae_u64 sprite;
-void sprwrite(int, uae_u16 v) { sprite = v; }
-void sprwrite_64(int, uae_u64 v) { sprite = v; }
-void expand_drga_early2x(denise_rga *r) {
-    if (aga_mode && r->rga == 0x144) {
-        spr_unalign_reg[1] = r->rga;
-        spr_unalign_val64[1] = r->v64;
-    }
-}
-void expand_drga_early(denise_rga *r) {
-    if (r->rga == 0x140) {
-        spr_unalign_reg[0] = r->rga;
-        spr_unalign_val[0] = r->v;
-    }
-}
-void expand_drga(denise_rga *r) {
-    assert(spr_unalign_reg[0] == 0 && spr_unalign_reg[1] == 0);
-    if (r->rga == 0x144) assert(sprite == r->v64);
-    applied.push_back(r->v64);
-}
+int rga_queue_read, rga_queue_write, denise_thread_state;
+denise_rga_queue rga_queue[8], temp_line, *this_line;
+bool threaded, thread_debug_lock = true;
+int read_sem, write_sem;
+int rga_denise_cycle, rga_denise_cycle_start;
+int rga_denise_cycle_count_start, rga_denise_cycle_count_end;
+uae_u32 rga_denise_cycle_line;
+int rga_slot_first_offset, rga_slot_in_offset, rga_slot_out_offset;
+struct { int state; } cop_state;
+
+int bplmode, bplmode_new, fmode_denise, bplcon4_denise_xor_val, bplcon4_denise_xor_val2;
+uae_u64 sprite_data;
+void sprwrite_64(int, uae_u64 v) { sprite_data = v; }
+void matchsprites2_aga(int) {}
+void expand_fmode(int mode) { fmode_denise = mode; }
 void update_bplcon1() {}
-void do_aga_unaligned0() {}
-void do_aga_unaligned1(int) {}
-void do_ecs_unaligned1() {}
-void do_ecs_unaligned() {}
 void check_lts_request() {}
+
+int chunky_out[1], dpf_chunky_out[1], denise_cycle_half;
+int denise_res, denise_planes, bplcon0_denise, bplcon1_denise, bplcon4_denise;
+int clxcon_bpl_enable, clxcon_bpl_match, clxcon_bpl_enable_o, clxcon_bpl_match_o;
+int denise_xposmask, sbasecol[2], sbasecol2[2], dprspt_xpos[8];
+int denise_spr_nr_armed, denise_spr_nr_armeds, bplcon4_denise_sbase;
+int last_bpl_pix, decode_specials, decode_specials_debug, debug_dma, sprite_pixdata;
+uae_u16 bplcoltable[256], sprcoltable[256], sprbplcoltable[256];
+denise_spr *dprspt[8], *dprspts[8];
+bool denise_strlong, denise_strlong_fast, strlong_emulation, denise_ecsshres;
+bool denise_spr_may_have_zero_phase, denise_bplfmode64, denise_sprfmode64;
+bool denise_blank_active, denise_hblank, denise_phblank, denise_vblank;
+bool denise_vblank_ocs_prev, denise_hblank_active, denise_blank_active2;
+bool denise_blank_enabled, extblank, debug_special_hvsync, debug_special_csync;
+void update_sprres_set() {}
+void expand_colmask() {}
+void sethresolution() {}
+
+void draw_denise_line(int, int, uae_u32, int, int, int, int, int, int, int, int,
+    bool, int, bool, uae_s8, bool, linestate *) { assert(false); }
+void draw_denise_bitplane_line_fast(int, int, linestate *) { assert(false); }
+void draw_denise_border_line_fast(int, bool, int, linestate *) { assert(false); }
+void denise_handle_quick_strobe(uae_u16, int, int) { assert(false); }
+void draw_denise_vsync(int) { assert(false); }
+void denise_store_registers() { assert(false); }
+void denise_restore_registers() { assert(false); }
+void uae_sem_wait(int *) { assert(false); }
+void uae_sem_post(int *) {}
+void atomic_inc(int *value) { ++*value; }
+void write_log(const char *) { assert(false); }
 bool multithread_denise_active() { return threaded; }
-bool waitqueue_nolock() { return true; }
-void addtowritequeue() {}
-void updatelinedata(int) {}
-""" + "\n".join(function(text, signature) for signature in (
-            "static void flush_sprite_writes(", "static NOINLINE void flush_fast_rga_pending(",
-            "static void flush_fast_rga(",
-            "static void denise_update_reg(", "bool denise_update_reg_queued(",
-            "void denise_update_reg_queue(")) + r"""
-int main() {
-    const uae_u64 wide = 0x1122334455667788;
-    for (int i = 0; i < DENISE_RGA_SLOT_FAST_TOTAL - 1; ++i)
-        assert(denise_update_reg_queued(0x144, wide + i, 42));
-    assert(!denise_update_reg_queued(0x144, wide, 42));
-    flush_fast_rga(42);
-    assert(applied.empty());
-    flush_fast_rga(43);
-    assert(applied.size() == DENISE_RGA_SLOT_FAST_TOTAL - 1);
-    for (unsigned i = 0; i < applied.size(); ++i) assert(applied[i] == wide + i);
-    applied.clear();
-    assert(denise_update_reg_queued(0x140, 123, 43));
-    denise_update_reg(0x144, wide, 44);
-    assert(applied.size() == 2 && applied[0] == 123 && applied[1] == wide);
-    threaded = true;
-    denise_update_reg_queue(0x144, wide, 45);
-    assert(rga_queue[0].val == wide);
-    threaded = false;
-    denise_update_reg_queue(0x144, wide, 45);
-    assert(applied.back() == wide);
-    applied.clear();
-    constexpr unsigned count = 100000;
-    std::thread producer([] {
-        for (unsigned i = 0; i < count; ++i) {
-            uae_u64 value = (uae_u64(i) << 32) | i;
-            while (!denise_update_reg_queued(0x144, value, i)) std::this_thread::yield();
-        }
-    });
-    while (applied.size() < count) {
-        flush_fast_rga(0x7fffffff);
-        std::this_thread::yield();
+bool waitqueue_nolock() {
+    assert(((rga_queue_write + 1) & DENISE_RGA_SLOT_CHUNKS_MASK) !=
+        (rga_queue_read & DENISE_RGA_SLOT_CHUNKS_MASK));
+    return true;
+}
+bool waitqueue(int) { return waitqueue_nolock(); }
+""" + "\n".join(function(drawing, sig) for sig in (
+            "static void flush_sprite_writes(", "static void do_aga_unaligned0(",
+            "static void do_aga_unaligned1(", "static void do_ecs_unaligned(",
+            "static void do_ecs_unaligned1(", "static void denise_update_reg(",
+            "static void denise_update_regs(", "static void quick_denise_rga(",
+            "static void update_overlapped_cycles(", "static void read_denise_line_queue(",
+            "static void updatelinedata(", "static void addtowritequeue(",
+            "void quick_denise_rga_queue(", "void denise_update_regs_queue(",
+            "void denise_update_reg_queue(")) + "\n" +
+                staged_denise_writes(custom) + r"""
+void drain() {
+    while (rga_queue_read != rga_queue_write) read_denise_line_queue();
+}
+void custom_end_drawing() { drain(); }
+""" + function(drawing, "void denise_reset(") + "\n" +
+                function(custom, "void restore_custom_start(") + r"""
+std::vector<uae_u64> color_writes() {
+    std::vector<uae_u64> out;
+    for (size_t i = 0; i < effects.size(); i += 2)
+        if (effects[i] == 2) out.push_back(effects[i + 1]);
+    return out;
+}
+constexpr int color_count = 34;  // 68 writes span two full packets and a partial one.
+void stage_line(uae_u16 color, uae_u64 sprite, uae_u64 plane) {
+    for (int i = 0; i < color_count; ++i) {
+        stage_denise_reg_write(0x180, color + i, false);
+        if (i & 1) stage_denise_reg_write(0x112, plane + i, true);
+        else stage_denise_reg_write(0x144, sprite + i, true);
     }
-    producer.join();
-    for (unsigned i = 0; i < count; ++i)
-        assert(applied[i] == ((uae_u64(i) << 32) | i));
+}
+int main() {
+    constexpr uae_u64 sprite = 0x1122334455667788ULL, plane = 0x8899aabbccddeeffULL;
+    for (bool worker : {false, true}) {
+        threaded = worker;
+        aga_mode = true;
+        aga_delayed_color_idx = -1;
+        rga_denise_cycle_line = 42;
+        rga_queue_read = rga_queue_write = 0;
+        effects.clear();
+
+        // The older Copper COLOR00 is still in the timed ring, not Denise's work queue.
+        rga_denise[0].line = 42;
+        rga_denise[0].rga = 0x180;
+        rga_denise[0].v = 0x123;
+        rga_denise[1].line = 42;
+        rga_denise[1].rga = 0x114;
+        rga_denise[1].v64 = plane + 2;
+        stage_line(0x400, sprite, plane);
+        drain();
+        assert(color_writes().empty()); // Even overflow must wait for the timed packet.
+        quick_denise_rga_queue(42, 0, 1);
+        next_denise_rga();
+
+        rga_denise[2].line = 43;
+        rga_denise[2].rga = 0x180;
+        rga_denise[2].v = 0x789;
+        quick_denise_rga_queue(43, 2, 2);
+        // Reuse both producer buffers before a worker consumes the first line.
+        stage_line(0xa00, sprite + 100, plane + 100);
+        drain();
+        std::vector<uae_u64> expected = {0x123};
+        for (int i = 0; i < color_count; ++i) expected.push_back(0x400 + i);
+        expected.push_back(0x789);
+        assert(color_writes() == expected);
+        assert(colors[0] == 0x789 && sprite_data == sprite + 32);
+        assert(bplxdat_64[1] == plane + 33 && bplxdat_64[2] == plane + 2);
+
+        effects.clear();
+        next_denise_rga();
+        drain();
+        expected.clear();
+        for (int i = 0; i < color_count; ++i) expected.push_back(0xa00 + i);
+        assert(color_writes() == expected);
+        assert(colors[0] == 0xa21 && sprite_data == sprite + 132 && bplxdat_64[1] == plane + 133);
+
+        // The next two writes wrap to the slot with the first 32-write packet.
+        // An immediate write in that slot must not replay the other 31 entries.
+        denise_update_reg_queue(0x182, 0x123);
+        drain();
+        effects.clear();
+        denise_update_reg_queue(0x180, 0xdef);
+        drain();
+        assert((color_writes() == std::vector<uae_u64>{0xdef}));
+        assert(colors[0] == 0xdef && sprite_data == sprite + 132 && bplxdat_64[1] == plane + 133);
+
+        for (bool restore : {false, true}) {
+            effects.clear();
+            stage_line(0xb00, sprite, plane);
+            if (restore) restore_custom_start(); else denise_reset(false);
+            denise_update_reg_queue(0x180, 0x321);
+            next_denise_rga();
+            drain();
+            assert((color_writes() == std::vector<uae_u64>{0x321}));
+            assert(colors[0] == 0x321);
+        }
+    }
 }
 """)
 

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <vector>
 
 #include "options.h"
 #include "uae.h"
@@ -146,6 +147,16 @@ static struct scandoubled_data scandb[MAX_SCANDOUBLED_LINES + 1];
 
 static evt_t blitter_dma_change_cycle, copper_dma_change_cycle, sprite_dma_change_cycle_on, sprite_dma_change_cycle_off;
 static bool copper_dma_change_cycle_pending;
+
+static int denise_fast_write_count;
+static struct denise_reg_write denise_fast_writes[DENISE_FAST_WRITE_BATCH_SIZE];
+static std::vector<struct denise_reg_write> denise_fast_write_spill;
+
+void custom_clear_denise_write_batch(void)
+{
+	denise_fast_write_count = 0;
+	denise_fast_write_spill.clear();
+}
 
 static void pipelined_custom_write(evfunc2 func, uae_u16 v, uae_u16 cck)
 {
@@ -1220,28 +1231,28 @@ static void set_chipset_mode(bool imm)
 		}
 	}
 	if (imm || bplcon0 != bplcon0_saved) {
-		denise_update_reg_queue(0x100, bplcon0, rga_denise_cycle_line);
+		denise_update_reg_queue(0x100, bplcon0);
 	}
 	if (imm || bplcon1 != bplcon1_saved) {
-		denise_update_reg_queue(0x102, bplcon1, rga_denise_cycle_line);
+		denise_update_reg_queue(0x102, bplcon1);
 	}
 	if (imm || bplcon2 != bplcon2_saved) {
-		denise_update_reg_queue(0x104, bplcon2, rga_denise_cycle_line);
+		denise_update_reg_queue(0x104, bplcon2);
 	}
 	if (imm || bplcon3 != bplcon3_saved) {
-		denise_update_reg_queue(0x106, bplcon3, rga_denise_cycle_line);
+		denise_update_reg_queue(0x106, bplcon3);
 	}
 	if (imm || bplcon4 != bplcon4_saved) {
-		denise_update_reg_queue(0x10c, bplcon4, rga_denise_cycle_line);
+		denise_update_reg_queue(0x10c, bplcon4);
 	}
 	if (imm) {
-		denise_update_reg_queue(0x8e, diwstrt, rga_denise_cycle_line);
+		denise_update_reg_queue(0x8e, diwstrt);
 		if (diwhigh_written) {
-			denise_update_reg_queue(0x1e4, diwhigh, rga_denise_cycle_line);
+			denise_update_reg_queue(0x1e4, diwhigh);
 		}
 	}
 	if (imm || fmode != fmode_saved) {
-		denise_update_reg_queue(0x1fc, fmode, rga_denise_cycle_line);
+		denise_update_reg_queue(0x1fc, fmode);
 		setup_fmodes(bplcon0);
 		setup_fmodes_delayed(fmode);
 	}
@@ -7882,6 +7893,16 @@ static int custom_wput_agnus(int addr, uae_u32 value, int noget)
 	return 0;
 }
 
+static inline void stage_denise_reg_write(uae_u16 reg, uae_u64 value, bool wide)
+{
+	if (denise_fast_write_count < DENISE_FAST_WRITE_BATCH_SIZE) {
+		denise_fast_writes[denise_fast_write_count++] = {value, reg, wide};
+	} else {
+		// The timed Copper writes for this line aren't in Denise's FIFO yet.
+		denise_fast_write_spill.push_back({value, reg, wide});
+	}
+}
+
 static int REGPARAM2 custom_wput_1(uaecptr addr, uae_u32 value, int noget)
 {
 	int hpos = agnus_hpos;
@@ -7907,22 +7928,16 @@ static int REGPARAM2 custom_wput_1(uaecptr addr, uae_u32 value, int noget)
 		ret = custom_wput_agnus(addr, value, noget);
 	}
 	if (!(noget & 0x8000) && (c & 2)) {
-		uae_u64 v = value;
 		if (!currprefs.cpu_memory_cycle_exact || custom_fastmode > 0) {
-			if (aga_mode && (c & 0x30)) {
-				v = wordto64convert((c & 0x10) ? fetchmode_fmode_bpl : fetchmode_fmode_spr, value);
-			}
-			// fast CPU RGA pipeline, allow multiple register writes per CCK
-			if (!denise_update_reg_queued(addr, v, rga_denise_cycle_line)) {
-				// if full: direct write
-				denise_update_reg_queue(addr, v, rga_denise_cycle_line);
-			}
+			const bool wide = aga_mode && (c & 0x30);
+			const uae_u64 v = wide ? wordto64convert((c & 0x10) ? fetchmode_fmode_bpl : fetchmode_fmode_spr, value) : value;
+			stage_denise_reg_write(addr, v, wide);
 		} else {
 			int reg = addr & 0x1fe;
 			if (aga_mode) {
-				custom_wput_dma64(reg, 0, v, c);
+				custom_wput_dma64(reg, 0, value, c);
 			} else {
-				write_drga(reg, 0, v);
+				write_drga(reg, 0, value);
 			}
 		}
 	}
@@ -8037,6 +8052,9 @@ uae_u8 *restore_custom(uae_u8 *src)
 	int dskpt;
 	int i;
 
+	// Rewind calls this without restore_custom_start().
+	draw_denise_line_queue_flush();
+	custom_clear_denise_write_batch();
 	audio_reset();
 
 	custom_state_flags = RL;
@@ -8207,22 +8225,22 @@ uae_u8 *restore_custom(uae_u8 *src)
 
 	bitplane_dma_change(dmacon);
 	calcvdiw();
-	denise_update_reg_queue(0x100, bplcon0, rga_denise_cycle_line);
-	denise_update_reg_queue(0x102, bplcon1, rga_denise_cycle_line);
-	denise_update_reg_queue(0x104, bplcon2, rga_denise_cycle_line);
-	denise_update_reg_queue(0x106, bplcon3, rga_denise_cycle_line);
-	denise_update_reg_queue(0x10c, bplcon4, rga_denise_cycle_line);
-	denise_update_reg_queue(0x1e4, diwhigh, rga_denise_cycle_line);
-	denise_update_reg_queue(0x08e, diwstrt, rga_denise_cycle_line);
-	denise_update_reg_queue(0x090, diwstop, rga_denise_cycle_line);
+	denise_update_reg_queue(0x100, bplcon0);
+	denise_update_reg_queue(0x102, bplcon1);
+	denise_update_reg_queue(0x104, bplcon2);
+	denise_update_reg_queue(0x106, bplcon3);
+	denise_update_reg_queue(0x10c, bplcon4);
+	denise_update_reg_queue(0x1e4, diwhigh);
+	denise_update_reg_queue(0x08e, diwstrt);
+	denise_update_reg_queue(0x090, diwstop);
 	if (diwhigh_written) {
-		denise_update_reg_queue(0x1e4, diwhigh, rga_denise_cycle_line);
+		denise_update_reg_queue(0x1e4, diwhigh);
 	}
-	denise_update_reg_queue(0x1fc, fmode, rga_denise_cycle_line);
-	denise_update_reg_queue(0x098, clxcon, rga_denise_cycle_line);
-	denise_update_reg_queue(0x10e, clxcon2, rga_denise_cycle_line);
-	denise_update_reg_queue(0x1c4, hbstrt, rga_denise_cycle_line);
-	denise_update_reg_queue(0x1c6, hbstop, rga_denise_cycle_line);
+	denise_update_reg_queue(0x1fc, fmode);
+	denise_update_reg_queue(0x098, clxcon);
+	denise_update_reg_queue(0x10e, clxcon2);
+	denise_update_reg_queue(0x1c4, hbstrt);
+	denise_update_reg_queue(0x1c6, hbstop);
 	draw_denise_line_queue_flush();
 	docols(&denise_colors);
 	docols(&agnus_colors);
@@ -10676,6 +10694,18 @@ static void do_scandouble(bool store)
 	}
 }
 
+static void flush_denise_write_batch(void)
+{
+	if (denise_fast_write_count) {
+		denise_update_regs_queue(denise_fast_writes, denise_fast_write_count);
+		for (size_t i = 0; i < denise_fast_write_spill.size(); i += DENISE_FAST_WRITE_BATCH_SIZE) {
+			const int count = std::min(denise_fast_write_spill.size() - i, size_t(DENISE_FAST_WRITE_BATCH_SIZE));
+			denise_update_regs_queue(denise_fast_write_spill.data() + i, count);
+		}
+		custom_clear_denise_write_batch();
+	}
+}
+
 static void next_denise_rga(void)
 {
 	rga_denise_cycle_start = rga_denise_cycle;
@@ -10690,6 +10720,7 @@ static void next_denise_rga(void)
 		rga->line++;
 	}
 #endif
+	flush_denise_write_batch();
 	rga_denise_cycle_line++;
 }
 
@@ -11114,12 +11145,16 @@ static void do_draw_line(void)
 
 	start_draw_denise();
 
-	if (custom_fastmode_exit > 0) {
+	if (custom_fastmode_exit == 1) {
 		custom_fastmode_exit = 0;
 		quick_denise_rga_queue(rga_denise_cycle_line, rga_denise_cycle_start, rga_denise_cycle);
 		next_denise_rga();
 		decide_line_end();
 		return;
+	}
+	if (custom_fastmode_exit == 2) {
+		decide_line_end();
+		custom_fastmode_exit = 0;
 	}
 	if (custom_fastmode_exit < 0) {
 		custom_fastmode_exit = 0;
@@ -11176,12 +11211,11 @@ static void do_draw_line(void)
 				if (!l->drawmode && sd->scandoubled_bpl_ptr_active[lof_display] > 0) {
 					sd->scandoubled_bpl_ptr_active[lof_display]--;
 				}
-
 			}
 		}
-
 		next_denise_rga();
-
+	} else {
+		flush_denise_write_batch();
 	}
 
 	decide_line_end();
@@ -11635,9 +11669,7 @@ static void custom_trigger_start(void)
 		}
 	}
 
-	if (!eventtab[ev_sync].active) {
-		custom_fastmode = 0;
-	} else {
+	if (eventtab[ev_sync].active) {
 		if (!custom_disabled) {
 			add_vsync_linecnt();
 			check_vsyncs_fast();
@@ -12788,8 +12820,8 @@ static void sync_equalline_handler(void)
 		check_bpl_vdiw();
 		do_imm_dmal();
 	} else {
+		custom_fastmode_exit = custom_fastmode == 1 ? 2 : 1;
 		custom_fastmode = -1;
-		custom_fastmode_exit = 1;
 		str = quick_strobe();
 		denise_handle_quick_strobe_queue(str, display_hstart_fastmode, rga_denise_cycle);
 	}
@@ -12798,6 +12830,8 @@ static void sync_equalline_handler(void)
 // horizontal sync callback when in RTG mode + fast cpu
 static void sync_imm_evhandler(void)
 {
+	// RTG skips native line drawing, but fast CPU writes still retire every line.
+	flush_denise_write_batch();
 	if (!custom_disabled) {
 		eventtab[ev_sync].active = 0;
 		write_log("Chipset emulation active\n");
