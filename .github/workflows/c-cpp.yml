@@ -572,38 +572,30 @@ jobs:
           mkdir -p "$STAGING/.background"
           cp packaging/dmg/AppDMGBackground.tiff "$STAGING/.background/background.tiff"
 
+          # Disk image services and Spotlight can briefly hold the image busy.
+          hdiutil_retry() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if hdiutil "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -lt 5 ]; then
+                sleep $((attempt * 5))
+              fi
+            done
+            echo "hdiutil $1 failed after 5 attempts" >&2
+            return 1
+          }
+
           # Create a writable DMG, apply Finder layout/background, then compress.
-          # A runner's disk image services can briefly refuse a new image with
-          # "Resource busy", so retry the create with backoff.
           RW_DMG="${DMG_NAME}-rw.dmg"
-          for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "Amiberry" \
-              -srcfolder "$STAGING" \
-              -ov -format UDRW \
-              "$RW_DMG"; then
-              break
-            fi
-            if [ "$attempt" -eq 5 ]; then
-              echo "::error::hdiutil create failed after $attempt attempts"
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+          hdiutil_retry create -volname "Amiberry" -srcfolder "$STAGING" \
+            -ov -format UDRW "$RW_DMG"
 
           DEVICE=""
 
-          # Spotlight/QuickLook or diskimages-helper can still hold the
-          # freshly-scripted volume open ("Resource busy", hdiutil exit 16),
-          # so retry with backoff and force-detach only as a last resort.
           detach_dmg() {
-            local dev="$1" i
-            for i in 1 2 3 4 5; do
-              if hdiutil detach "$dev"; then
-                return 0
-              fi
-              sleep $((i * 5))
-            done
-            hdiutil detach -force "$dev"
+            hdiutil_retry detach "$1" || hdiutil detach -force "$1"
           }
 
           cleanup() {
@@ -624,7 +616,7 @@ jobs:
           DEVICE=""
           trap - EXIT
 
-          hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "${DMG_NAME}.dmg"
+          hdiutil_retry convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "${DMG_NAME}.dmg"
           rm -f "$RW_DMG"
           rm -rf "$STAGING"
 
