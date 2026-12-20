@@ -332,7 +332,7 @@ uae_u8* current_compile_p = NULL;
 static uae_u8* max_compile_start;
 uae_u8* compiled_code = NULL;
 static uae_s32 reg_alloc_run;
-const int POPALLSPACE_SIZE = 2048; /* That should be enough space */
+const int POPALLSPACE_SIZE = 4096; /* That should be enough space */
 uae_u8* popallspace = NULL;
 
 /* On ARM64, popallspace and JIT cache are allocated as one contiguous
@@ -356,6 +356,7 @@ static void* popall_exec_nostats_setpc = NULL;
 static void* popall_execute_normal_setpc = NULL;
 static void* popall_check_checksum_setpc = NULL;
 static void* popall_execute_exception = NULL;
+static void* popall_indirect_jmp = NULL;
 static void* popall_fpu_mode_recompile = NULL;
 bool jit_fpu_exact_block;
 bool jit_fpu_single_block;
@@ -789,6 +790,7 @@ STATIC_INLINE void write_jmp_target(uae_u32 *jmpaddr, uintptr a);
  * it faults (EXC_BAD_ACCESS code=2) the instant it runs the freshly compiled
  * block. thread_local keeps each thread's window depth and W^X state coherent. */
 static thread_local int jit_write_window_depth = 0;
+static uae_u8* jit_active_emit_start = nullptr;
 
 STATIC_INLINE void jit_begin_write_window(void)
 {
@@ -1416,24 +1418,22 @@ static void make_flags_live_internal(void)
         live.flags_in_flags, live.flags_on_stack);
 }
 
+static inline void set_status(int r, int status);
+static inline void disassociate(int r);
+
 static void flags_to_stack(void)
 {
-    if (live.flags_on_stack == VALID) {
-        flags_carry_inverted = false;
+    if (live.flags_on_stack == VALID)
         return;
-    }
     if (!live.flags_are_important) {
         live.flags_on_stack = VALID;
-        flags_carry_inverted = false;
         return;
     }
     Dif(live.flags_in_flags != VALID)
         jit_abort("flags_to_stack != VALID");
-    else {
-        int tmp = writereg(FLAGTMP);
-        raw_flags_to_reg(tmp);
-        unlock2(tmp);
-    }
+    disassociate(FLAGTMP);
+    raw_flags_to_stack();
+    set_status(FLAGTMP, INMEM);
     live.flags_on_stack = VALID;
 }
 
@@ -1442,6 +1442,7 @@ STATIC_INLINE void clobber_flags(void)
     if (live.flags_in_flags == VALID && live.flags_on_stack != VALID)
         flags_to_stack();
     live.flags_in_flags = TRASH;
+    flags_carry_inverted = false;
 }
 
 /* Prepare for leaving the compiled stuff */
@@ -2105,6 +2106,30 @@ static void flush_all(void)
         f_evict(FS1);
 }
 
+/* Flush all dirty/const guest registers to memory without evicting
+   callee-saved registers. Used before I/O memory bank calls, which may
+   enter do_cycles/vsync_handler/save_state and read regs[]/FP regs. */
+static void sync_guest_regs_for_io(void)
+{
+    for (int i = 0; i <= FLAGTMP; i++) {
+        if (i == PC_P)
+            continue;
+        if (live.state[i].status == DIRTY) {
+            tomem(i);
+        } else if (isconst(i)) {
+            writeback_const(i);
+        }
+    }
+#ifdef USE_JIT_FPU
+    for (int i = 0; i < 8; i++) {
+        if (live.fate[i].status == DIRTY) {
+            compemu_raw_fmov_mr_drop((uintptr)live.fate[i].mem, live.fate[i].realreg);
+            live.fate[i].status = CLEAN;
+        }
+    }
+#endif
+}
+
 /* Constant 68k registers (moveq, lea) live only in the compiler's state:
  * store them, as flush() does, before a helper that reads or writes the 68k
  * registers in memory. Uses REG_WORK1/2 only. */
@@ -2131,7 +2156,7 @@ static void prepare_for_call_2(void)
 {
     int i;
     for (i = 0; i < N_REGS; i++) {
-        if (live.nat[i].nholds > 0) // in aarch64: first 18 regs not call saved
+        if (!call_saved[i] && live.nat[i].nholds > 0)
             free_nreg(i);
     }
 
@@ -2142,6 +2167,23 @@ static void prepare_for_call_2(void)
 #endif
     live.flags_in_flags = TRASH;  /* Note: We assume we already rescued the
                                      flags at the very start of the call_r functions! */
+}
+
+/* Flush and disassociate all cached registers (including callee-saved
+   X19-X26) before helpers that read or mutate guest regs[] in memory. */
+static void flush_all_regs_for_guest_helper(void)
+{
+    for (int i = 0; i < N_REGS; i++) {
+        if (live.nat[i].nholds > 0)
+            free_nreg(i);
+    }
+#ifdef USE_JIT_FPU
+    for (int i = 6; i <= 7; i++) {
+        if (live.fat[i].nholds > 0)
+            f_free_nreg(i);
+    }
+#endif
+    live.flags_in_flags = TRASH;
 }
 #endif
 
@@ -2421,11 +2463,81 @@ static void flush(int save_regs)
  * earlier instruction and a stale instruction address, and register values
  * the block had changed were lost. The normal path continues with the
  * allocator state from before the write-back. */
+struct jit_exc_stub_t {
+    uae_u32* branch_exc;
+    bigstate live;
+    uae_u32 m68k_pc_offset;
+    uae_u8* comp_pc_p;
+    bool flags_carry_inverted;
+    uae_u32 cycles;
+    uae_u32 insn_pc;
+};
+static const int MAX_JIT_EXC_STUBS = 128;
+static jit_exc_stub_t jit_exc_stubs[MAX_JIT_EXC_STUBS];
+static int jit_exc_stub_count = 0;
+
+static void emit_deferred_except_stubs(void)
+{
+    if (jit_exc_stub_count == 0)
+        return;
+
+    const bigstate saved_live = live;
+    const uae_u32 saved_pc_offset = m68k_pc_offset;
+    uae_u8* const saved_comp_pc_p = comp_pc_p;
+    const bool saved_carry_inverted = flags_carry_inverted;
+
+    for (int i = 0; i < jit_exc_stub_count; i++) {
+        const jit_exc_stub_t& s = jit_exc_stubs[i];
+        write_jmp_target(s.branch_exc, (uintptr)get_target());
+        live = s.live;
+        m68k_pc_offset = s.m68k_pc_offset;
+        comp_pc_p = s.comp_pc_p;
+        flags_carry_inverted = s.flags_carry_inverted;
+
+        /* On a division-by-zero exception, the handler may inspect CCR even if
+         * fallthrough code did not need flags (dont_care_flags() ran after the
+         * opcode). Force flags_to_stack() to save live host NZCV before exit. */
+        if (live.flags_in_flags == VALID)
+            live.flags_are_important = 1;
+        flush(1);                               // registers, flags, PC_P = next instruction
+        if (isconst(PC_P))
+            compemu_raw_mov_l_mi((uintptr)&regs.pc_p, live.state[PC_P].val);
+        compemu_raw_mov_l_mi((uintptr)&regs.instruction_pc, s.insn_pc);
+        LOAD_U32(REG_PAR1, s.cycles);
+        uae_u32* branch_pop = (uae_u32*)get_target();
+        B_i(0);
+        write_jmp_target(branch_pop, (uintptr)popall_execute_exception);
+    }
+
+    live = saved_live;
+    m68k_pc_offset = saved_pc_offset;
+    comp_pc_p = saved_comp_pc_p;
+    flags_carry_inverted = saved_carry_inverted;
+    jit_exc_stub_count = 0;
+}
+
 static void compemu_handle_except_sync(uae_u32 cycles, uae_u32 insn_pc)
 {
-    clobber_flags();
+    /* Fast path (LDR + CBNZ/CBZ) does not touch NZCV, so keep host flags
+     * live across the check; flush(1) on the rare exception path saves them
+     * via flush_flags() before writing back registers and exiting. */
     uintptr idx = (uintptr)(&regs.jit_exception) - (uintptr)(&regs);
     LDR_wXi(REG_WORK1, R_REGSTRUCT, idx);
+
+    if (jit_exc_stub_count < MAX_JIT_EXC_STUBS &&
+        (uintptr)get_target() + (uintptr)(jit_exc_stub_count + 1) * 256 < (uintptr)MAX_COMPILE_PTR) {
+        jit_exc_stub_t& s = jit_exc_stubs[jit_exc_stub_count++];
+        s.branch_exc = (uae_u32*)get_target();
+        CBNZ_wi(REG_WORK1, 0);                  // exception (rare): deferred stub
+        s.live = live;
+        s.m68k_pc_offset = m68k_pc_offset;
+        s.comp_pc_p = comp_pc_p;
+        s.flags_carry_inverted = flags_carry_inverted;
+        s.cycles = cycles;
+        s.insn_pc = insn_pc;
+        return;
+    }
+
     uae_u32* branch_none = (uae_u32*)get_target();
     CBZ_wi(REG_WORK1, 0);                   // no exception: next instruction
 
@@ -2434,6 +2546,8 @@ static void compemu_handle_except_sync(uae_u32 cycles, uae_u32 insn_pc)
     uae_u8* const saved_comp_pc_p = comp_pc_p;
     const bool saved_carry_inverted = flags_carry_inverted;
 
+    if (live.flags_in_flags == VALID)
+        live.flags_are_important = 1;
     flush(1);                               // registers, flags, PC_P = next instruction
     if (isconst(PC_P))
         compemu_raw_mov_l_mi((uintptr)&regs.pc_p, live.state[PC_P].val);
@@ -2480,7 +2594,7 @@ static void freescratch(void)
 {
     int i;
     for (i = 0; i < N_REGS; i++) {
-        if (live.nat[i].locked && i > 5 && i < 18) {
+        if (live.nat[i].locked && i > 5 && i != 18) {
             jit_log("Warning! %d is locked", i);
         }
     }
@@ -2509,6 +2623,98 @@ void register_branch(uintptr not_taken, uintptr taken, uae_u8 cond)
 void register_possible_exception(void)
 {
     may_raise_exception = true;
+}
+
+static bool jit_bsr_hint_valid;
+static uae_u32 jit_bsr_ret_m68k;
+static uintptr jit_bsr_ret_pcp;
+static bool jit_rts_fast_valid;
+static uae_u32 jit_rts_fast_m68k;
+static uintptr jit_rts_fast_pcp;
+static bool jit_is_last_insn;
+static bool jit_had_uncompiled_insn;
+static uae_u32 jit_post_trace_pc;
+static uintptr jit_post_trace_pcp;
+static uintptr jit_post_trace_pc_oldp;
+static uae_u32 jit_post_trace_spcflags;
+static bool jit_jsr_ras_valid;
+static uae_u32 jit_jsr_ras_ret_m68k;
+static uintptr jit_jsr_ras_ret_pcp;
+static bool jit_rts_ras_valid;
+
+void register_bsr_ret_hint(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len)
+{
+    if (!canbang || special_mem || distrust_addr() || !currprefs.comp_constjump) {
+        jit_bsr_hint_valid = false;
+        return;
+    }
+    if (((ret_m68k - insn_len) >> 16) != (ret_m68k >> 16)) {
+        jit_bsr_hint_valid = false;
+        return;
+    }
+    if (!valid_address(ret_m68k, 2) || (uintptr)get_real_address(ret_m68k) != ret_pcp) {
+        jit_bsr_hint_valid = false;
+        return;
+    }
+    jit_bsr_hint_valid = true;
+    jit_bsr_ret_m68k = ret_m68k;
+    jit_bsr_ret_pcp = ret_pcp;
+}
+
+bool try_register_rts_fast(void)
+{
+    if (!jit_bsr_hint_valid || !jit_is_last_insn || !canbang || special_mem
+        || distrust_addr() || !currprefs.comp_constjump || next_pc_p != 0)
+        return false;
+    jit_rts_fast_valid = true;
+    jit_rts_fast_m68k = jit_bsr_ret_m68k;
+    jit_rts_fast_pcp = jit_bsr_ret_pcp;
+    return true;
+}
+
+bool try_register_jsr_fast(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len)
+{
+    if (!jit_is_last_insn || jit_had_uncompiled_insn || !canbang || special_mem
+        || distrust_addr() || !currprefs.comp_constjump || next_pc_p != 0)
+        return false;
+    if (jit_post_trace_spcflags != 0 || (jit_post_trace_pc & 1) != 0)
+        return false;
+    if (jit_post_trace_pcp != jit_post_trace_pc_oldp)
+        return false;
+    if (!valid_address(jit_post_trace_pc, 2)
+        || (uintptr)get_real_address(jit_post_trace_pc) != jit_post_trace_pcp)
+        return false;
+    if ((uae_u32)(start_pc + (jit_post_trace_pcp - (uintptr)start_pc_p)) != jit_post_trace_pc)
+        return false;
+    jit_rts_fast_valid = true;
+    jit_rts_fast_m68k = jit_post_trace_pc;
+    jit_rts_fast_pcp = jit_post_trace_pcp;
+
+    const bool ras_ok = (ret_m68k & 1) == 0
+        && (((ret_m68k - insn_len) >> 16) == (ret_m68k >> 16))
+        && valid_address(ret_m68k, 2)
+        && (uintptr)get_real_address(ret_m68k) == ret_pcp
+        && (uae_u32)(start_pc + (ret_pcp - (uintptr)start_pc_p)) == ret_m68k
+        && jit_post_trace_pcp == (uintptr)NATMEM_OFFSET + jit_post_trace_pc
+        && ret_pcp == (uintptr)NATMEM_OFFSET + ret_m68k;
+    if (ras_ok) {
+        jit_jsr_ras_valid = true;
+        jit_jsr_ras_ret_m68k = ret_m68k;
+        jit_jsr_ras_ret_pcp = ret_pcp;
+        jit_fpu_loop_ok = false;
+    }
+    return true;
+}
+
+bool try_register_rts_ras(void)
+{
+    if (!jit_is_last_insn || jit_had_uncompiled_insn || !canbang || special_mem
+        || distrust_addr() || !currprefs.comp_constjump || next_pc_p != 0)
+        return false;
+    if ((uintptr)start_pc_p != (uintptr)NATMEM_OFFSET + start_pc)
+        return false;
+    jit_rts_ras_valid = true;
+    return true;
 }
 
 /* Note: get_handler may fail in 64 Bit environments, if direct_handler_to_use is
@@ -3170,6 +3376,7 @@ STATIC_INLINE void create_popalls(void)
 
     current_compile_p = popallspace;
     set_target(current_compile_p);
+    jit_active_emit_start = popallspace;
 
 
   /* We need to guarantee 16-byte stack alignment on x86 at any point
@@ -3237,6 +3444,31 @@ STATIC_INLINE void create_popalls(void)
     raw_pop_preserved_regs();
     compemu_raw_jmp((uintptr)execute_exception);
 
+    /* Shared slow path for guarded BSR->RTS / JSR target mismatches.
+       Inputs: REG_WORK1 (W2) = 32-bit target 68k PC (zero-extended in X2),
+               REG_WORK2 (W3) = scaled_cycles(totcycles). */
+    popall_indirect_jmp = get_target();
+    STR_wXi(REG_WORK1, R_REGSTRUCT, (uintptr)&regs.pc - (uintptr)&regs);
+    LOAD_U64(REG_WORK4, (uintptr)baseaddr);
+    LSR_wwi(REG_WORK3, REG_WORK1, 16);
+    LDR_xXxLSLi(REG_WORK4, REG_WORK4, REG_WORK3, 1);
+    ADD_xxx(REG_WORK4, REG_WORK4, REG_WORK1);
+    CLEAR_xxbit(REG_WORK4, REG_WORK4, 0);
+    STR_xXi(REG_WORK4, R_REGSTRUCT, (uintptr)&regs.pc_oldp - (uintptr)&regs);
+    STR_xXi(REG_WORK4, R_REGSTRUCT, (uintptr)&regs.pc_p - (uintptr)&regs);
+    LDR_wXi(REG_WORK1, R_COUNTDOWN, 0);
+    SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
+    STR_wXi(REG_WORK1, R_COUNTDOWN, 0);
+    TBNZ_xii(REG_WORK1, 31, 4);
+    UBFIZ_xxii(REG_WORK4, REG_WORK4, 0, 16);
+    LDR_xXxLSLi(REG_WORK1, R_CACHE_TAGS, REG_WORK4, 1);
+    BR_x(REG_WORK1);
+    {
+        uae_u32* branchadd = (uae_u32*)get_target();
+        B_i(0);
+        write_jmp_target(branchadd, (uintptr)popall_do_nothing);
+    }
+
 #if defined(USE_DATA_BUFFER)
     reset_data_buffer();
 #endif
@@ -3245,6 +3477,9 @@ STATIC_INLINE void create_popalls(void)
     // ARM64 has separate I-cache and D-cache: we MUST flush the I-cache
     // after writing code before making it executable, or we'll execute
     // stale/random data from the I-cache.
+    jit_active_emit_start = nullptr;
+    if ((uintptr)get_target() - (uintptr)popallspace > (uintptr)POPALLSPACE_SIZE)
+        jit_abort("popallspace overflow (%zu > %d)", (size_t)((uintptr)get_target() - (uintptr)popallspace), POPALLSPACE_SIZE);
     flush_cpu_icache((void *)popallspace, (void *)get_target());
 	jit_end_write_window();
 }
@@ -3265,12 +3500,14 @@ static void prepare_block(blockinfo* bi)
 
 	jit_begin_write_window();
     set_target(current_compile_p);
+    jit_active_emit_start = current_compile_p;
     bi->direct_pen = (cpuop_func*)get_target();
     compemu_raw_execute_normal((uintptr) & (bi->pc_p));
 
     bi->direct_pcc = (cpuop_func*)get_target();
     compemu_raw_check_checksum((uintptr) & (bi->pc_p));
 
+    jit_active_emit_start = nullptr;
     flush_cpu_icache((void*)current_compile_p, (void*)target);
 	jit_end_write_window();
     current_compile_p = get_target();
@@ -3341,7 +3578,7 @@ void build_comp(void)
     }
 
     for (i = 0; nftbl[i].opcode < 65536; i++) {
-        bool uses_fpu = (tbl[i].specific & COMP_OPCODE_USES_FPU) != 0;
+        bool uses_fpu = (nftbl[i].specific & COMP_OPCODE_USES_FPU) != 0;
         if (uses_fpu && avoid_fpu)
             nfcompfunctbl[cft_map(nftbl[i].opcode)] = NULL;
         else
@@ -3412,9 +3649,12 @@ void build_comp(void)
         }
         prop[cft_map(opcode)].set_flags = table68k[opcode].flagdead;
         prop[cft_map(opcode)].use_flags = table68k[opcode].flaglive;
-        if (table68k[opcode].mnemo == i_DIVU) {
-            prop[cft_map(opcode)].use_flags |= FLAG_CZNV;
+        if (table68k[opcode].mnemo == i_DIVU || table68k[opcode].mnemo == i_DIVS || table68k[opcode].mnemo == i_DIVL) {
+            if (currprefs.cpu_model >= 68040)
+                prop[cft_map(opcode)].use_flags |= FLAG_CZNV;
             nfcompfunctbl[cft_map(opcode)] = compfunctbl[cft_map(opcode)];
+            if (compfunctbl[cft_map(opcode)] && !currprefs.cputester)
+                prop[cft_map(opcode)].cflow |= fl_inline_trap;
         }
         /* Unconditional jumps don't evaluate condition codes, so they
          * don't actually use any flags themselves */
@@ -3424,7 +3664,7 @@ void build_comp(void)
 
     for (i = 0; nfctbl[i].handler_ff != NULL; i++) {
         if (nfctbl[i].specific)
-            nfcpufunctbl[cft_map(tbl[i].opcode)] = nfctbl[i].handler_ff;
+            nfcpufunctbl[cft_map(nfctbl[i].opcode)] = nfctbl[i].handler_ff;
     }
 
     int count = 0;
@@ -3482,6 +3722,13 @@ void flush_icache_hard(int n)
         free_blockinfo(dbi);
     }
 
+    for (int i = 0; i < MAX_HOLD_BI; i++) {
+        if (hold_bi[i]) {
+            free_blockinfo(hold_bi[i]);
+            hold_bi[i] = NULL;
+        }
+    }
+
     reset_lists();
     if (!compiled_code)
         return;
@@ -3506,6 +3753,7 @@ static inline void flush_icache_lazy(int v)
     if (!active)
         return;
 
+    jit_begin_write_window();
     bi = active;
     while (bi) {
         uae_u32 cl = cacheline(bi->pc_p);
@@ -3525,6 +3773,7 @@ static inline void flush_icache_lazy(int v)
         bi2 = bi;
         bi = bi->next;
     }
+    jit_end_write_window();
     /* bi2 is now the last entry in the active list */
     bi2->next = dormant;
     if (dormant)
@@ -3722,6 +3971,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
         set_dhtu(bi, bi->direct_handler);
         bi->status = BI_COMPILING;
         current_block_start_target = (uintptr)get_target();
+        jit_active_emit_start = (uae_u8*)current_block_start_target;
         uae_u32* fpu_enter_branch = NULL;
         uae_u32* fpu_enter_resume = NULL;
         int fpu_enter_mode = -1;
@@ -3745,6 +3995,17 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             next_pc_p = 0;
             taken_pc_p = 0;
             branch_cc = 0; // Only to be initialized. Will be set together with next_pc_p
+            jit_exc_stub_count = 0;
+            jit_bsr_hint_valid = false;
+            jit_rts_fast_valid = false;
+            jit_jsr_ras_valid = false;
+            jit_rts_ras_valid = false;
+            jit_is_last_insn = false;
+            jit_had_uncompiled_insn = false;
+            jit_post_trace_pc = regs.pc;
+            jit_post_trace_pcp = (uintptr)regs.pc_p;
+            jit_post_trace_pc_oldp = (uintptr)regs.pc_oldp;
+            jit_post_trace_spcflags = regs.spcflags;
 
             comp_pc_p = (uae_u8*)pc_hist[0].location;
             init_comp();
@@ -3807,6 +4068,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                     }
                     was_comp = 1;
 
+                    jit_is_last_insn = (i == blocklen - 1);
                     comptbl[opcode](opcode);
                     freescratch();
                     if (!(liveflags[i + 1] & FLAG_CZNV)) {
@@ -3817,6 +4079,8 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
 
                 if (failure) {
+                    jit_bsr_hint_valid = false;
+                    jit_had_uncompiled_insn = true;
                     if (was_comp) {
                         flush(1);
                         was_comp = 0;
@@ -3931,7 +4195,132 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 }
 
                 /* Let's find out where next_handler is... */
-                if (was_comp && isinreg(PC_P)) {
+                if (was_comp && jit_rts_fast_valid && jit_jsr_ras_valid) {
+                    /* Guarded monomorphic JSR with 1-deep hardware BL/RET RAS. */
+                    uintptr sr_offs = (uintptr)&regs.scratchregs[0] - (uintptr)&regs;
+                    uintptr ras_offs = (uintptr)&regs.scratchregs[2] - (uintptr)&regs;
+                    IM32 cyc = scaled_cycles(totcycles);
+                    LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
+                    LOAD_U32(REG_WORK2, jit_rts_fast_m68k);
+                    CMP_ww(REG_WORK1, REG_WORK2);
+                    uae_u32* branch_mismatch = (uae_u32*)get_target();
+                    BNE_i(0);
+
+                    LDR_wXi(REG_WORK2, R_COUNTDOWN, 0);
+                    if (cyc >= 0 && cyc <= 0xfff) {
+                        SUB_wwi(REG_WORK2, REG_WORK2, cyc);
+                    } else {
+                        LOAD_U32(REG_WORK3, cyc);
+                        SUB_www(REG_WORK2, REG_WORK2, REG_WORK3);
+                    }
+                    STR_wXi(REG_WORK2, R_COUNTDOWN, 0);
+                    uae_u32* branch_cd = (uae_u32*)get_target();
+                    TBNZ_xii(REG_WORK2, 31, 0);
+
+                    LOAD_U32(REG_WORK2, jit_jsr_ras_ret_m68k);
+                    STR_wXi(REG_WORK2, R_REGSTRUCT, ras_offs);
+
+                    blockinfo* tbi = get_blockinfo_addr_new((void*)jit_rts_fast_pcp);
+                    match_states(tbi);
+                    uae_u32* tba = (uae_u32*)get_target();
+                    BL_i(0);
+                    write_jmp_target(tba, block_jump_target(jit_rts_fast_pcp));
+                    create_jmpdep(bi, 0, tba, jit_rts_fast_pcp);
+
+                    blockinfo* rbi = get_blockinfo_addr_new((void*)jit_jsr_ras_ret_pcp);
+                    match_states(rbi);
+                    uae_u32* ret_tba = (uae_u32*)get_target();
+                    B_i(0);
+                    write_jmp_target(ret_tba, block_jump_target(jit_jsr_ras_ret_pcp));
+                    create_jmpdep(bi, 1, ret_tba, jit_jsr_ras_ret_pcp);
+
+                    write_jmp_target(branch_cd, (uintptr)get_target());
+                    LDR_xPCi(REG_WORK1, 12);
+                    STR_xXi(REG_WORK1, R_REGSTRUCT, (uintptr)&regs.pc_p - (uintptr)&regs);
+                    {
+                        uae_u32* branchadd = (uae_u32*)get_target();
+                        B_i(0);
+                        write_jmp_target(branchadd, (uintptr)popall_do_nothing);
+                    }
+                    emit_quad(jit_rts_fast_pcp);
+
+                    write_jmp_target(branch_mismatch, (uintptr)get_target());
+                    LOAD_U32(REG_WORK2, cyc);
+                    {
+                        uae_u32* branchadd = (uae_u32*)get_target();
+                        B_i(0);
+                        write_jmp_target(branchadd, (uintptr)popall_indirect_jmp);
+                    }
+                } else if (was_comp && jit_rts_fast_valid) {
+                    /* Guarded direct return for inlined BSR->RTS: verify the
+                       popped 68k PC matches the BSR return address. On match,
+                       chain directly via endblock_pc_isconst (regs.pc/pc_oldp
+                       remain coherent because BSR used relative PC_P and no
+                       uncompiled instruction ran). On mismatch, fall back to
+                       full baseaddr lookup + cache_tags indirect dispatch. */
+                    uintptr sr_offs = (uintptr)&regs.scratchregs[0] - (uintptr)&regs;
+                    LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
+                    LOAD_U32(REG_WORK2, jit_rts_fast_m68k);
+                    CMP_ww(REG_WORK1, REG_WORK2);
+                    uae_u32* branch_mismatch = (uae_u32*)get_target();
+                    BNE_i(0);
+
+                    blockinfo* tbi = get_blockinfo_addr_new((void*)jit_rts_fast_pcp);
+                    match_states(tbi);
+                    uae_u32* tba = compemu_raw_endblock_pc_isconst(scaled_cycles(totcycles), jit_rts_fast_pcp);
+                    write_jmp_target(tba, block_jump_target(jit_rts_fast_pcp));
+                    create_jmpdep(bi, 0, tba, jit_rts_fast_pcp);
+
+                    write_jmp_target(branch_mismatch, (uintptr)get_target());
+                    LOAD_U32(REG_WORK2, scaled_cycles(totcycles));
+                    {
+                        uae_u32* branchadd = (uae_u32*)get_target();
+                        B_i(0);
+                        write_jmp_target(branchadd, (uintptr)popall_indirect_jmp);
+                    }
+                } else if (was_comp && jit_rts_ras_valid) {
+                    /* Leaf RTS using 1-deep hardware RAS (RET when popped 68k PC
+                       matches regs.scratchregs[2], else popall_indirect_jmp). */
+                    uintptr sr_offs = (uintptr)&regs.scratchregs[0] - (uintptr)&regs;
+                    uintptr ras_offs = (uintptr)&regs.scratchregs[2] - (uintptr)&regs;
+                    IM32 cyc = scaled_cycles(totcycles);
+                    LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
+                    LDR_wXi(REG_WORK2, R_REGSTRUCT, ras_offs);
+                    CMP_ww(REG_WORK1, REG_WORK2);
+                    uae_u32* branch_slow = (uae_u32*)get_target();
+                    BNE_i(0);
+
+                    MOV_wi(REG_WORK2, 1);
+                    STR_wXi(REG_WORK2, R_REGSTRUCT, ras_offs);
+
+                    LDR_wXi(REG_WORK3, R_COUNTDOWN, 0);
+                    if (cyc >= 0 && cyc <= 0xfff) {
+                        SUB_wwi(REG_WORK3, REG_WORK3, cyc);
+                    } else {
+                        LOAD_U32(REG_WORK2, cyc);
+                        SUB_www(REG_WORK3, REG_WORK3, REG_WORK2);
+                    }
+                    STR_wXi(REG_WORK3, R_COUNTDOWN, 0);
+                    uae_u32* branch_cd = (uae_u32*)get_target();
+                    TBNZ_xii(REG_WORK3, 31, 0);
+                    RET;
+
+                    write_jmp_target(branch_cd, (uintptr)get_target());
+                    MOV_wi(REG_WORK2, 0);
+                    {
+                        uae_u32* branchadd = (uae_u32*)get_target();
+                        B_i(0);
+                        write_jmp_target(branchadd, (uintptr)popall_indirect_jmp);
+                    }
+
+                    write_jmp_target(branch_slow, (uintptr)get_target());
+                    LOAD_U32(REG_WORK2, cyc);
+                    {
+                        uae_u32* branchadd = (uae_u32*)get_target();
+                        B_i(0);
+                        write_jmp_target(branchadd, (uintptr)popall_indirect_jmp);
+                    }
+                } else if (was_comp && isinreg(PC_P)) {
 #if defined(USE_DATA_BUFFER)
                     data_check_end(4, 64);
 #endif
@@ -3967,6 +4356,10 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
         if (fpu_enter_branch)
             compemu_raw_fpu_enter_stub(fpu_enter_branch, fpu_enter_resume,
                 fpu_enter_mode, (uintptr)pc_hist[0].location);
+
+        /* deferred exception-sync stubs, out of line */
+        if (jit_exc_stub_count > 0)
+            emit_deferred_except_stubs();
 
         /* blocks compiled earlier that jump here with the host FPSR live in
            this block's mode may now enter past the FPU block entry */
@@ -4006,18 +4399,19 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
 
 
 
+        jit_active_emit_start = nullptr;
         flush_cpu_icache((void*)current_block_start_target, (void*)target);
         current_compile_p = get_target();
         raise_in_cl_list(bi);
         bi->nexthandler = current_compile_p;
 
-        /* We will flush soon, anyway, so let's do it now */
-        if (current_compile_p >= MAX_COMPILE_PTR)
-            flush_icache_hard(3);
-
         bi->status = BI_ACTIVE;
         if (redo_current_block)
             block_need_recompile(bi);
+
+        /* We will flush soon, anyway, so let's do it now */
+        if (current_compile_p >= MAX_COMPILE_PTR)
+            flush_icache_hard(3);
 
 #ifdef JIT_DEBUG_MEM_CORRUPTION
         jit_dbg_check_vec2_dispatch("compile_block_end");

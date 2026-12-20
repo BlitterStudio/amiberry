@@ -34,6 +34,9 @@
 // Arm optimized midfunc
 DECLARE_MIDFUNC(arm_ADD_l(RW4 d, RR4 s));
 DECLARE_MIDFUNC(arm_ADD_ldiv8(RW4 d, RR4 s));
+#ifdef CPU_AARCH64
+DECLARE_MIDFUNC(arm_ADD_ldiv8_byte(RW4 d, RR4 s));
+#endif
 DECLARE_MIDFUNC(arm_ADD_l_ri(RW4 d, IMPTR i));
 DECLARE_MIDFUNC(arm_ADD_l_ri8(RW4 d, IM8 i));
 DECLARE_MIDFUNC(arm_SUB_l_ri8(RW4 d, IM8 i));

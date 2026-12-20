@@ -52,7 +52,7 @@
 #define EX_SXTW   0b110
 #define EX_SXTX   0b111
 
-#define immEncode(N,immr,imms)    (N << 22) | (immr << 16) | (imms << 10)
+#define immEncode(N,immr,imms)    ((((N) & 1) << 22) | (((immr) & 0x3f) << 16) | (((imms) & 0x3f) << 10))
 
 
 /* read/write flags */
@@ -102,10 +102,10 @@
 
 /* test bit and branch */
 // these instructions do not affect condition flags
-#define TBNZ_xii(Xt,bit,i)  _W(((((bit) & 0x20) >> 5) << 31) | (0b0110111 << 24) | (((bit) & 0x1f) << 19) | ((((i)) % 0x3fff) << 5) | (Xt))
-#define TBNZ_wii(Wt,bit,i)  _W((0 << 31) | (0b0110111 << 24) | (((bit) & 0x1f) << 19) | ((((i)) % 0x3fff) << 5) | (Wt))
-#define TBZ_xii(Xt,bit,i)   _W(((((bit) & 0x20) >> 5) << 31) | (0b0110110 << 24) | (((bit) & 0x1f) << 19) | ((((i)) % 0x3fff) << 5) | (Xt))
-#define TBZ_wii(Wt,bit,i)   _W((0 << 31) | (0b0110110 << 24) | (((bit) & 0x1f) << 19) | ((((i)) % 0x3fff) << 5) | (Wt))
+#define TBNZ_xii(Xt,bit,i)  _W(((((bit) & 0x20) >> 5) << 31) | (0b0110111 << 24) | (((bit) & 0x1f) << 19) | (((i) & 0x3fff) << 5) | (Xt))
+#define TBNZ_wii(Wt,bit,i)  _W((0 << 31) | (0b0110111 << 24) | (((bit) & 0x1f) << 19) | (((i) & 0x3fff) << 5) | (Wt))
+#define TBZ_xii(Xt,bit,i)   _W(((((bit) & 0x20) >> 5) << 31) | (0b0110110 << 24) | (((bit) & 0x1f) << 19) | (((i) & 0x3fff) << 5) | (Xt))
+#define TBZ_wii(Wt,bit,i)   _W((0 << 31) | (0b0110110 << 24) | (((bit) & 0x1f) << 19) | (((i) & 0x3fff) << 5) | (Wt))
 
 
 /*----------------------------------------
@@ -113,11 +113,11 @@
  *---------------------------------------- */
 // i is number of bytes
 #define LDP_wwXi(Wt1,Wt2,Xn,i)    _W((0b0010100101 << 22) | ((((i)/4) & 0x7f) << 15) | ((Wt2) << 10) | ((Xn) << 5) | (Wt1))
-#define LDP_xxXi(Xt1,Xt2,Xn,i)    _W((0b1010100101 << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
-#define LDP_xxXpost(Xt1,Xt2,Xn,i) _W((0b1010100011 << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
-#define LDR_wXi(Wt,Xn,i)          _W((0b1011100101 << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (Wt))
-#define LDR_xXi(Xt,Xn,i)          _W((0b1111100101 << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Xt))
-#define LDR_xXpost(Xt,Xn,i)       _W((0b11111000010 << 21) | (((i) & 0x1ff) << 12) | (0b01 << 10) | ((Xn) << 5) | (Xt))
+#define LDP_xxXi(Xt1,Xt2,Xn,i)    _W((0b1010100101U << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
+#define LDP_xxXpost(Xt1,Xt2,Xn,i) _W((0b1010100011U << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
+#define LDR_wXi(Wt,Xn,i)          _W((0b1011100101U << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (Wt))
+#define LDR_xXi(Xt,Xn,i)          _W((0b1111100101U << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Xt))
+#define LDR_xXpost(Xt,Xn,i)       _W((0b11111000010U << 21) | (((i) & 0x1ff) << 12) | (0b01 << 10) | ((Xn) << 5) | (Xt))
 #define LDR_wPCi(Wt,i)            _W((0b00011000 << 24) | ((((i)/4) & 0x7ffff) << 5) | (Wt))
 #define LDR_xPCi(Xt,i)            _W((0b01011000 << 24) | ((((i)/4) & 0x7ffff) << 5) | (Xt))
 /* JIT direct memory helpers pass (addr_reg, R_MEMSTART).
@@ -136,11 +136,11 @@
 #define LDRH_wXx(Wt,Xn,Xm)        _W((0b01111000011 << 21) | ((Xn) << 16) | (EX_UXTW << 13) | (0 << 12) | (0b10 << 10) | ((Xm) << 5) | (Wt))
 
 #define STP_wwXi(Wt1,Wt2,Xn,i)    _W((0b0010100100 << 22) | ((((i)/4) & 0x7f) << 15) | ((Wt2) << 10) | ((Xn) << 5) | (Wt1))
-#define STP_xxXi(Xt1,Xt2,Xn,i)    _W((0b1010100100 << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
-#define STP_xxXpre(Xt1,Xt2,Xn,i)  _W((0b1010100110 << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
-#define STR_wXi(Wt,Xn,i)          _W((0b1011100100 << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (Wt))
-#define STR_xXi(Xt,Xn,i)          _W((0b1111100100 << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Xt))
-#define STR_xXpre(Xt,Xn,i)        _W((0b11111000000 << 21) | (((i) & 0x1ff) << 12) | (0b11 << 10) | ((Xn) << 5) | (Xt))
+#define STP_xxXi(Xt1,Xt2,Xn,i)    _W((0b1010100100U << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
+#define STP_xxXpre(Xt1,Xt2,Xn,i)  _W((0b1010100110U << 22) | ((((i)/8) & 0x7f) << 15) | ((Xt2) << 10) | ((Xn) << 5) | (Xt1))
+#define STR_wXi(Wt,Xn,i)          _W((0b1011100100U << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (Wt))
+#define STR_xXi(Xt,Xn,i)          _W((0b1111100100U << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Xt))
+#define STR_xXpre(Xt,Xn,i)        _W((0b11111000000U << 21) | (((i) & 0x1ff) << 12) | (0b11 << 10) | ((Xn) << 5) | (Xt))
 #define STR_wXx(Wt,Xn,Xm)         _W((0b10111000001 << 21) | ((Xn) << 16) | (EX_UXTW << 13) | (0 << 12) | (0b10 << 10) | ((Xm) << 5) | (Wt))
 #define STR_xXx(Xt,Xn,Xm)         _W((0b11111000001 << 21) | ((Xm) << 16) | (0b011 << 13) | (0 << 12) | (0b10 << 10) | ((Xn) << 5) | (Xt))
 // i=0 no shift, i=1 LSL 2 (W) or LSL 3 (X)
@@ -150,8 +150,10 @@
 #define STRH_wXi(Wt,Xn,i)         _W((0b0111100100 << 22) | ((((i)/2) &0xfff) << 10) | ((Xn) << 5) | (Wt))
 #define STRH_wXx(Wt,Xn,Xm)        _W((0b01111000001 << 21) | ((Xn) << 16) | (EX_UXTW << 13) | (0 << 12) | (0b10 << 10) | ((Xm) << 5) | (Wt))
 
-#define STUR_wXi(Wt,Xn,i)         _W((0b10111000000 << 21) | ((i & 0x1ff) << 12) | ((Xn) << 5) | (Wt))
-#define STURH_wXi(Wt,Xn,i)        _W((0b01111000000 << 21) | ((i & 0x1ff) << 12) | ((Xn) << 5) | (Wt))
+#define STUR_wXi(Wt,Xn,i)         _W((0b10111000000U << 21) | (((i) & 0x1ff) << 12) | ((Xn) << 5) | (Wt))
+#define LDUR_xXi(Xt,Xn,i)         _W((0b11111000010U << 21) | (((i) & 0x1ff) << 12) | ((Xn) << 5) | (Xt))
+#define STUR_xXi(Xt,Xn,i)         _W((0b11111000000U << 21) | (((i) & 0x1ff) << 12) | ((Xn) << 5) | (Xt))
+#define STURH_wXi(Wt,Xn,i)        _W((0b01111000000 << 21) | (((i) & 0x1ff) << 12) | ((Xn) << 5) | (Wt))
 
 /*----------------------------------------
  * move immediate/register
@@ -249,7 +251,7 @@
 #define SUB_xxi(Xd,Xn,i12)        _W((0b1101000100 << 22) | (((i12) & 0xfff) << 10) | ((Xn) << 5) | (Xd))
 #define SUB_www(Wd,Wn,Wm)         _W((0b01001011000 << 21) | ((Wm) << 16) | (0 << 10) | ((Wn) << 5) | (Wd))
 #define SUB_xxx(Xd,Xn,Xm)         _W((0b11001011000 << 21) | ((Xm) << 16) | (0 << 10) | ((Xn) << 5) | (Xd))
-#define SUB_wwwEX(Wd,Wn,Wm,ex)    _W((0b11001011001 << 21) | ((Wm) << 16) | ((ex) << 13) | (0 << 10) | ((Wn) << 5) | (Wd))
+#define SUB_wwwEX(Wd,Wn,Wm,ex)    _W((0b01001011001 << 21) | ((Wm) << 16) | ((ex) << 13) | (0 << 10) | ((Wn) << 5) | (Wd))
 #define SUBS_wwi(Wd,Wn,i12)       _W((0b0111000100 << 22) | (((i12) & 0xfff) << 10) | ((Wn) << 5) | (Wd))
 #define SUBS_xxi(Xd,Xn,i12)       _W((0b1111000100 << 22) | (((i12) & 0xfff) << 10) | ((Xn) << 5) | (Xd))
 // sh: 0 - no shift, 1 - LSL 12
@@ -354,11 +356,11 @@
 #define UBFIZ_xxii(Xd,Xn,lsb,width)   _W((0b1101001101 << 22) | (((64-(lsb))&0x3f) << 16) | ((((width)-1)&0x3f) << 10) | ((Xn) << 5) | (Xd))
 
 // dst[width-1...0] = src[lsb+width-1...lsb]
-#define BFXIL_wwii(Wd,Wn,lsb,width)   _W((0b0011001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Wn) << 5) | (Wd))
+#define BFXIL_wwii(Wd,Wn,lsb,width)   _W((0b0011001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x1f) << 10) | ((Wn) << 5) | (Wd))
 #define BFXIL_xxii(Xd,Xn,lsb,width)   _W((0b1011001101 << 22) | (((lsb)&0x3f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Xn) << 5) | (Xd))
-#define SBFX_wwii(Wd,Wn,lsb,width)    _W((0b0001001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Wn) << 5) | (Wd))
+#define SBFX_wwii(Wd,Wn,lsb,width)    _W((0b0001001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x1f) << 10) | ((Wn) << 5) | (Wd))
 #define SBFX_xxii(Xd,Xn,lsb,width)    _W((0b1001001101 << 22) | (((lsb)&0x3f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Xn) << 5) | (Xd))
-#define UBFX_wwii(Wd,Wn,lsb,width)    _W((0b0101001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Wn) << 5) | (Wd))
+#define UBFX_wwii(Wd,Wn,lsb,width)    _W((0b0101001100 << 22) | (((lsb)&0x1f) << 16) | ((((lsb)+(width)-1)&0x1f) << 10) | ((Wn) << 5) | (Wd))
 #define UBFX_xxii(Xd,Xn,lsb,width)    _W((0b1101001101 << 22) | (((lsb)&0x3f) << 16) | ((((lsb)+(width)-1)&0x3f) << 10) | ((Xn) << 5) | (Xd))
 
 #define BIC_www(Wd,Wn,Wm)         _W((0b00001010001 << 21) | ((Wm) << 16) | (0 << 10) | ((Wn) << 5) | (Wd))
@@ -375,7 +377,7 @@
 #define CLZ_ww(Wd,Wn)             _W((0b01011010110 << 21) | (0b00000000100 << 10) | ((Wn) << 5) | (Wd))
 // TST Wn, #bitmask: ANDS WZR with a logical immediate (immr, imms: the
 // rotation and the count of ones - 1, element size 32)
-#define TST_wbm(Wn,immr,imms)     _W((0b0111001000 << 22) | (((immr) & 0x3f) << 16) | (((imms) & 0x3f) << 10) | ((Wn) << 5) | 0b11111)
+#define TST_wbm(Wn,immr,imms)     _W((0b0111001000 << 22) | (((immr) & 0x1f) << 16) | (((imms) & 0x1f) << 10) | ((Wn) << 5) | 0b11111)
 #define CLZ_xx(Xd,Xn)             _W((0b11011010110 << 21) | (0b00000000100 << 10) | ((Xn) << 5) | (Xd))
 
 
@@ -391,12 +393,12 @@
 #define CSEL_xxxc(Xd,Xn,Xm,cond)  _W((0b10011010100 << 21) | ((Xm) << 16) | ((cond) << 12) | (0b00 << 10) | ((Xn) << 5) | (Xd))
 
 /* conditional set */
-#define CSET_wc(Wd,cond)          _W((0b00011010100 << 21) | (0b11111 << 16) | ((cond^1) << 12) | (0b01 << 10) | (0b11111 << 5) | (Wd))
-#define CSET_xc(Xd,cond)          _W((0b10011010100 << 21) | (0b11111 << 16) | ((cond^1) << 12) | (0b01 << 10) | (0b11111 << 5) | (Xd))
+#define CSET_wc(Wd,cond)          _W((0b00011010100 << 21) | (0b11111 << 16) | (((cond)^1) << 12) | (0b01 << 10) | (0b11111 << 5) | (Wd))
+#define CSET_xc(Xd,cond)          _W((0b10011010100 << 21) | (0b11111 << 16) | (((cond)^1) << 12) | (0b01 << 10) | (0b11111 << 5) | (Xd))
 
 /* conditional set mask */
-#define CSETM_wc(Wd,cond)         _W((0b01011010100 << 21) | (0b11111 << 16) | ((cond^1) << 12) | (0b00 << 10) | (0b11111 << 5) | (Wd))
-#define CSETM_xc(Xd,cond)         _W((0b11011010100 << 21) | (0b11111 << 16) | ((cond^1) << 12) | (0b00 << 10) | (0b11111 << 5) | (Xd))
+#define CSETM_wc(Wd,cond)         _W((0b01011010100 << 21) | (0b11111 << 16) | (((cond)^1) << 12) | (0b00 << 10) | (0b11111 << 5) | (Wd))
+#define CSETM_xc(Xd,cond)         _W((0b11011010100 << 21) | (0b11111 << 16) | (((cond)^1) << 12) | (0b00 << 10) | (0b11111 << 5) | (Xd))
 
 
 /*----------------------------------------
@@ -425,8 +427,8 @@
 #define immOP_AND                 (0b100100100 << 23)
 #define immOP_ORR                 (0b101100100 << 23)
 
-// R_MEMSTART is in 32bit address space and never 0, so CCMN(R_MEMSTART, #0, #0, #<any cond>) will always clear NZCV
-#define CLEAR_NZCV()              _W((0b10111010010 << 21) | (0 << 16) | (NATIVE_CC_EQ << 12) | (0b10 << 10) | (R_MEMSTART << 5) | (0))
+// Unconditionally clears N, Z, C, V (XZR + 1 = 1)
+#define CLEAR_NZCV()              ADDS_xxi(31, 31, 1)
 
 #define EOR_xxCflag(Xd,Xn)        _W(immCflag | immOP_EOR | ((Xn) << 5) | (Xd))
 #define CLEAR_xxZflag(Xd,Xn)      _W(immZflagInv | immOP_AND | ((Xn) << 5) | (Xd))
@@ -440,6 +442,7 @@
 #define CLEAR_xxbit(Xd,Xn,bit)    _W(immOP_AND | immEncode(1, ((-((bit)+1)) & 0x3f), 0b111110) | ((Xn) << 5) | (Xd))
 #define SET_xxbit(Xd,Xn,bit)      _W(immOP_ORR | immEncode(1, ((-(bit)) & 0x3f), 0b000000) | ((Xn) << 5) | (Xd))
 
+#define CLEAR_LOW4_ww(Wd,Wn)      _W((0b000100100 << 23) | immEncode(0, 0b011100, 0b011011) | ((Wn) << 5) | (Wd))
 #define CLEAR_LOW4_xx(Xd,Xn)      _W(immOP_AND | immEncode(1, 0b111100, 0b111011) | ((Xn) << 5) | (Xd))
 #define CLEAR_LOW8_xx(Xd,Xn)      _W(immOP_AND | immEncode(1, 0b111000, 0b110111) | ((Xn) << 5) | (Xd))
 #define CLEAR_LOW16_xx(Xd,Xn)     _W(immOP_AND | immEncode(1, 0b110000, 0b101111) | ((Xn) << 5) | (Xd))
@@ -448,13 +451,18 @@
 
 // Floatingpoint
 
-#define LDR_dXi(Dt,Xn,i)      _W((0b1111110101 << 22) | (((i)/8) << 10) | ((Xn) << 5) | (Dt))
-#define LDR_sXi(St,Xn,i)      _W((0b1011110101 << 22) | (((i)/4) << 10) | ((Xn) << 5) | (St))
-#define LDR_dXx(Dt,Xn,Xm)     _W((0b11111100011 << 21) | ((Xm) << 16) | (0b011010 << 10) | ((Xn) << 5) | (Dt))
+#define LDP_ddXi(Dt1,Dt2,Xn,i)    _W((0b0110110101 << 22) | ((((i)/8) & 0x7f) << 15) | ((Dt2) << 10) | ((Xn) << 5) | (Dt1))
+#define LDP_ddXpost(Dt1,Dt2,Xn,i) _W((0b0110110011 << 22) | ((((i)/8) & 0x7f) << 15) | ((Dt2) << 10) | ((Xn) << 5) | (Dt1))
+#define STP_ddXi(Dt1,Dt2,Xn,i)    _W((0b0110110100 << 22) | ((((i)/8) & 0x7f) << 15) | ((Dt2) << 10) | ((Xn) << 5) | (Dt1))
+#define STP_ddXpre(Dt1,Dt2,Xn,i)  _W((0b0110110110 << 22) | ((((i)/8) & 0x7f) << 15) | ((Dt2) << 10) | ((Xn) << 5) | (Dt1))
 
-#define STR_dXi(Dt,Xn,i)      _W((0b1111110100 << 22) | (((i)/8) << 10) | ((Xn) << 5) | (Dt))
-#define STR_sXi(St,Xn,i)      _W((0b1011110100 << 22) | (((i)/4) << 10) | ((Xn) << 5) | (St))
-#define STR_dXx(Dt,Xn,Xm)     _W((0b11111100001 << 21) | ((Xm) << 16) | (0b011010 << 10) | ((Xn) << 5) | (Dt))
+#define LDR_dXi(Dt,Xn,i)      _W((0b1111110101 << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Dt))
+#define LDR_sXi(St,Xn,i)      _W((0b1011110101 << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (St))
+#define LDR_dXx(Dt,Xn,Xm)     _W((0b11111100011 << 21) | ((Xn) << 16) | (EX_UXTW << 13) | (0 << 12) | (0b10 << 10) | ((Xm) << 5) | (Dt))
+
+#define STR_dXi(Dt,Xn,i)      _W((0b1111110100 << 22) | ((((i)/8) & 0xfff) << 10) | ((Xn) << 5) | (Dt))
+#define STR_sXi(St,Xn,i)      _W((0b1011110100 << 22) | ((((i)/4) & 0xfff) << 10) | ((Xn) << 5) | (St))
+#define STR_dXx(Dt,Xn,Xm)     _W((0b11111100001 << 21) | ((Xn) << 16) | (EX_UXTW << 13) | (0 << 12) | (0b10 << 10) | ((Xm) << 5) | (Dt))
 #define FMOV_dd(Dd,Dn)        _W((0b00011110011 << 21) | (0b00000010000 << 10) | ((Dn) << 5) | (Dd))
 #define FMOV_ss(Sd,Sn)        _W((0b00011110001 << 21) | (0b00000010000 << 10) | ((Sn) << 5) | (Sd))
 #define FMOV_dx(Dd,Xn)        _W((0b10011110011 << 21) | (0b00111000000 << 10) | ((Xn) << 5) | (Dd))

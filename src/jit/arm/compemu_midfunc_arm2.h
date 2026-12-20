@@ -202,6 +202,12 @@ DECLARE_MIDFUNC(jnf_DIVLU32(RW4 d, RR4 s1, W4 rem));
 DECLARE_MIDFUNC(jff_DIVLU32(RW4 d, RR4 s1, W4 rem));
 DECLARE_MIDFUNC(jnf_DIVLS32(RW4 d, RR4 s1, W4 rem));
 DECLARE_MIDFUNC(jff_DIVLS32(RW4 d, RR4 s1, W4 rem));
+#ifdef CPU_AARCH64
+DECLARE_MIDFUNC(jff_DIVLU64(RW4 d, RR4 s1, RW4 rem));
+DECLARE_MIDFUNC(jff_DIVLS64(RW4 d, RR4 s1, RW4 rem));
+DECLARE_MIDFUNC(j_BFREAD_reg(W4 dst, RR4 src, IM32 offs_arg, IM32 wid_arg, IM8 mode));
+DECLARE_MIDFUNC(j_BFREAD_mem(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg, IM8 mode));
+#endif
 
 // EOR
 DECLARE_MIDFUNC(jnf_EOR_b_imm(RW1 d, IM8 v));

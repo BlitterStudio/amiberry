@@ -23,6 +23,15 @@
 
 extern void fp_to_exten(fpdata *fpd, uae_u32 wrd1, uae_u32 wrd2, uae_u32 wrd3);
 
+static inline bool fpp_direct_unsafe(void)
+{
+#ifdef JIT_ALWAYS_DISTRUST
+	return true;
+#else
+	return currprefs.comptrustlong != 0 || currprefs.address_space_24;
+#endif
+}
+
 /* return the required floating point precision or -1 for failure, 0=E, 1=S, 2=D */
 STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
 {
@@ -31,6 +40,8 @@ STATIC_INLINE int comp_fp_get (uae_u32 opcode, uae_u16 extra, int treg)
 	int size = (extra >> 10) & 7;
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
+		return -1;
+	if (mode != 0 && !(mode == 7 && reg == 4) && (size == 2 || size == 5) && fpp_direct_unsafe())
 		return -1;
 	switch (mode) {
 		case 0: /* Dn */
@@ -208,6 +219,8 @@ STATIC_INLINE int comp_fp_put (uae_u32 opcode, uae_u16 extra)
 
 	if (size == 3 || size == 7) /* 3 = packed decimal, 7 is not defined */
 		return -1;
+	if (mode != 0 && (size == 2 || size == 5) && fpp_direct_unsafe())
+		return -1;
 	switch (mode) {
 		case 0: /* Dn */
   		switch (size) {
@@ -331,6 +344,23 @@ STATIC_INLINE int comp_fp_adr (uae_u32 opcode)
 		  }
 		default:
   		return -1;
+	}
+}
+
+static bool comp_fp_opmode_supported(uae_u32 opmode)
+{
+	switch (opmode) {
+		case 0x00: case 0x01: case 0x02: case 0x03: case 0x04: case 0x06:
+		case 0x08: case 0x09: case 0x0a: case 0x0c: case 0x0d: case 0x0e:
+		case 0x0f: case 0x10: case 0x11: case 0x12: case 0x14: case 0x15:
+		case 0x16: case 0x18: case 0x19: case 0x1a: case 0x1c: case 0x1d:
+		case 0x20: case 0x22: case 0x23: case 0x24: case 0x27: case 0x28:
+		case 0x38: case 0x3a: case 0x40: case 0x41: case 0x44: case 0x45:
+		case 0x58: case 0x5a: case 0x5c: case 0x5e: case 0x60: case 0x62:
+		case 0x63: case 0x64: case 0x66: case 0x67: case 0x68: case 0x6c:
+			return true;
+		default:
+			return false;
 	}
 }
 
@@ -773,6 +803,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 		{
 			uae_u32 list = 0;
 			int incr = 0;
+			if (fpp_direct_unsafe()) {
+				FAIL (1);
+				return;
+			}
 			if (extra & 0x2000) {
 				int ad;
 
@@ -976,8 +1010,8 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 			  sreg = FS1;
 		  else /* one operand only, thus we can load the argument into dreg */
 			  sreg = dreg;
-		  if(opmode >= 0x30 && opmode <= 0x37) {
-				// get out early for unsupported ops
+		  if (!comp_fp_opmode_supported (opmode)) {
+				// get out early for unsupported ops before comp_fp_get mutates An
 			  FAIL (1);
 			  return;
 		  }
@@ -995,6 +1029,10 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 		  /* no break here for <EA> to dreg */
 		case 0: /* directly from sreg to dreg */
 		  if (!source) { /* no <EA> */
+			  if (!comp_fp_opmode_supported (opmode)) {
+				  FAIL (1);
+				  return;
+			  }
 			  dont_care_fflags ();
 			  sreg = (extra >> 10) & 7;
 		  }

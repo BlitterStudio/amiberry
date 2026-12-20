@@ -1746,6 +1746,16 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 59641, 0x00000000 }, /* BFTST */
 { NULL, 59642, 0x00000000 }, /* BFTST */
 { NULL, 59643, 0x00000000 }, /* BFTST */
+#ifdef CPU_AARCH64
+{ op_e9c0_0_comp_ff, 59840, 0x00000002 }, /* BFEXTU */
+{ op_e9d0_0_comp_ff, 59856, 0x00000002 }, /* BFEXTU */
+{ op_e9e8_0_comp_ff, 59880, 0x00000002 }, /* BFEXTU */
+{ op_e9f0_0_comp_ff, 59888, 0x00000002 }, /* BFEXTU */
+{ op_e9f8_0_comp_ff, 59896, 0x00000002 }, /* BFEXTU */
+{ op_e9f9_0_comp_ff, 59897, 0x00000002 }, /* BFEXTU */
+{ op_e9fa_0_comp_ff, 59898, 0x00000002 }, /* BFEXTU */
+{ op_e9fb_0_comp_ff, 59899, 0x00000002 }, /* BFEXTU */
+#else
 { NULL, 59840, 0x00000000 }, /* BFEXTU */
 { NULL, 59856, 0x00000000 }, /* BFEXTU */
 { NULL, 59880, 0x00000000 }, /* BFEXTU */
@@ -1754,12 +1764,23 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 59897, 0x00000000 }, /* BFEXTU */
 { NULL, 59898, 0x00000000 }, /* BFEXTU */
 { NULL, 59899, 0x00000000 }, /* BFEXTU */
+#endif
 { NULL, 60096, 0x00000000 }, /* BFCHG */
 { NULL, 60112, 0x00000000 }, /* BFCHG */
 { NULL, 60136, 0x00000000 }, /* BFCHG */
 { NULL, 60144, 0x00000000 }, /* BFCHG */
 { NULL, 60152, 0x00000000 }, /* BFCHG */
 { NULL, 60153, 0x00000000 }, /* BFCHG */
+#ifdef CPU_AARCH64
+{ op_ebc0_0_comp_ff, 60352, 0x00000002 }, /* BFEXTS */
+{ op_ebd0_0_comp_ff, 60368, 0x00000002 }, /* BFEXTS */
+{ op_ebe8_0_comp_ff, 60392, 0x00000002 }, /* BFEXTS */
+{ op_ebf0_0_comp_ff, 60400, 0x00000002 }, /* BFEXTS */
+{ op_ebf8_0_comp_ff, 60408, 0x00000002 }, /* BFEXTS */
+{ op_ebf9_0_comp_ff, 60409, 0x00000002 }, /* BFEXTS */
+{ op_ebfa_0_comp_ff, 60410, 0x00000002 }, /* BFEXTS */
+{ op_ebfb_0_comp_ff, 60411, 0x00000002 }, /* BFEXTS */
+#else
 { NULL, 60352, 0x00000000 }, /* BFEXTS */
 { NULL, 60368, 0x00000000 }, /* BFEXTS */
 { NULL, 60392, 0x00000000 }, /* BFEXTS */
@@ -1768,12 +1789,23 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 60409, 0x00000000 }, /* BFEXTS */
 { NULL, 60410, 0x00000000 }, /* BFEXTS */
 { NULL, 60411, 0x00000000 }, /* BFEXTS */
+#endif
 { NULL, 60608, 0x00000000 }, /* BFCLR */
 { NULL, 60624, 0x00000000 }, /* BFCLR */
 { NULL, 60648, 0x00000000 }, /* BFCLR */
 { NULL, 60656, 0x00000000 }, /* BFCLR */
 { NULL, 60664, 0x00000000 }, /* BFCLR */
 { NULL, 60665, 0x00000000 }, /* BFCLR */
+#ifdef CPU_AARCH64
+{ op_edc0_0_comp_ff, 60864, 0x00000002 }, /* BFFFO */
+{ op_edd0_0_comp_ff, 60880, 0x00000002 }, /* BFFFO */
+{ op_ede8_0_comp_ff, 60904, 0x00000002 }, /* BFFFO */
+{ op_edf0_0_comp_ff, 60912, 0x00000002 }, /* BFFFO */
+{ op_edf8_0_comp_ff, 60920, 0x00000002 }, /* BFFFO */
+{ op_edf9_0_comp_ff, 60921, 0x00000002 }, /* BFFFO */
+{ op_edfa_0_comp_ff, 60922, 0x00000002 }, /* BFFFO */
+{ op_edfb_0_comp_ff, 60923, 0x00000002 }, /* BFFFO */
+#else
 { NULL, 60864, 0x00000000 }, /* BFFFO */
 { NULL, 60880, 0x00000000 }, /* BFFFO */
 { NULL, 60904, 0x00000000 }, /* BFFFO */
@@ -1782,6 +1814,7 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 60921, 0x00000000 }, /* BFFFO */
 { NULL, 60922, 0x00000000 }, /* BFFFO */
 { NULL, 60923, 0x00000000 }, /* BFFFO */
+#endif
 { NULL, 61120, 0x00000000 }, /* BFSET */
 { NULL, 61136, 0x00000000 }, /* BFSET */
 { NULL, 61160, 0x00000000 }, /* BFSET */
@@ -3614,6 +3647,16 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 59641, 0x00000000 }, /* BFTST */
 { NULL, 59642, 0x00000000 }, /* BFTST */
 { NULL, 59643, 0x00000000 }, /* BFTST */
+#ifdef CPU_AARCH64
+{ op_e9c0_0_comp_nf, 59840, 0x00000002 }, /* BFEXTU */
+{ op_e9d0_0_comp_nf, 59856, 0x00000002 }, /* BFEXTU */
+{ op_e9e8_0_comp_nf, 59880, 0x00000002 }, /* BFEXTU */
+{ op_e9f0_0_comp_nf, 59888, 0x00000002 }, /* BFEXTU */
+{ op_e9f8_0_comp_nf, 59896, 0x00000002 }, /* BFEXTU */
+{ op_e9f9_0_comp_nf, 59897, 0x00000002 }, /* BFEXTU */
+{ op_e9fa_0_comp_nf, 59898, 0x00000002 }, /* BFEXTU */
+{ op_e9fb_0_comp_nf, 59899, 0x00000002 }, /* BFEXTU */
+#else
 { NULL, 59840, 0x00000000 }, /* BFEXTU */
 { NULL, 59856, 0x00000000 }, /* BFEXTU */
 { NULL, 59880, 0x00000000 }, /* BFEXTU */
@@ -3622,12 +3665,23 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 59897, 0x00000000 }, /* BFEXTU */
 { NULL, 59898, 0x00000000 }, /* BFEXTU */
 { NULL, 59899, 0x00000000 }, /* BFEXTU */
+#endif
 { NULL, 60096, 0x00000000 }, /* BFCHG */
 { NULL, 60112, 0x00000000 }, /* BFCHG */
 { NULL, 60136, 0x00000000 }, /* BFCHG */
 { NULL, 60144, 0x00000000 }, /* BFCHG */
 { NULL, 60152, 0x00000000 }, /* BFCHG */
 { NULL, 60153, 0x00000000 }, /* BFCHG */
+#ifdef CPU_AARCH64
+{ op_ebc0_0_comp_nf, 60352, 0x00000002 }, /* BFEXTS */
+{ op_ebd0_0_comp_nf, 60368, 0x00000002 }, /* BFEXTS */
+{ op_ebe8_0_comp_nf, 60392, 0x00000002 }, /* BFEXTS */
+{ op_ebf0_0_comp_nf, 60400, 0x00000002 }, /* BFEXTS */
+{ op_ebf8_0_comp_nf, 60408, 0x00000002 }, /* BFEXTS */
+{ op_ebf9_0_comp_nf, 60409, 0x00000002 }, /* BFEXTS */
+{ op_ebfa_0_comp_nf, 60410, 0x00000002 }, /* BFEXTS */
+{ op_ebfb_0_comp_nf, 60411, 0x00000002 }, /* BFEXTS */
+#else
 { NULL, 60352, 0x00000000 }, /* BFEXTS */
 { NULL, 60368, 0x00000000 }, /* BFEXTS */
 { NULL, 60392, 0x00000000 }, /* BFEXTS */
@@ -3636,12 +3690,23 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 60409, 0x00000000 }, /* BFEXTS */
 { NULL, 60410, 0x00000000 }, /* BFEXTS */
 { NULL, 60411, 0x00000000 }, /* BFEXTS */
+#endif
 { NULL, 60608, 0x00000000 }, /* BFCLR */
 { NULL, 60624, 0x00000000 }, /* BFCLR */
 { NULL, 60648, 0x00000000 }, /* BFCLR */
 { NULL, 60656, 0x00000000 }, /* BFCLR */
 { NULL, 60664, 0x00000000 }, /* BFCLR */
 { NULL, 60665, 0x00000000 }, /* BFCLR */
+#ifdef CPU_AARCH64
+{ op_edc0_0_comp_nf, 60864, 0x00000002 }, /* BFFFO */
+{ op_edd0_0_comp_nf, 60880, 0x00000002 }, /* BFFFO */
+{ op_ede8_0_comp_nf, 60904, 0x00000002 }, /* BFFFO */
+{ op_edf0_0_comp_nf, 60912, 0x00000002 }, /* BFFFO */
+{ op_edf8_0_comp_nf, 60920, 0x00000002 }, /* BFFFO */
+{ op_edf9_0_comp_nf, 60921, 0x00000002 }, /* BFFFO */
+{ op_edfa_0_comp_nf, 60922, 0x00000002 }, /* BFFFO */
+{ op_edfb_0_comp_nf, 60923, 0x00000002 }, /* BFFFO */
+#else
 { NULL, 60864, 0x00000000 }, /* BFFFO */
 { NULL, 60880, 0x00000000 }, /* BFFFO */
 { NULL, 60904, 0x00000000 }, /* BFFFO */
@@ -3650,6 +3715,7 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 60921, 0x00000000 }, /* BFFFO */
 { NULL, 60922, 0x00000000 }, /* BFFFO */
 { NULL, 60923, 0x00000000 }, /* BFFFO */
+#endif
 { NULL, 61120, 0x00000000 }, /* BFSET */
 { NULL, 61136, 0x00000000 }, /* BFSET */
 { NULL, 61160, 0x00000000 }, /* BFSET */
