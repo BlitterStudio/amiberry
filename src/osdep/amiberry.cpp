@@ -561,6 +561,79 @@ static bool SDLCALL android_touch_event_filter(void*, SDL_Event* event)
 }
 #endif
 
+#if defined(_WIN32) && !defined(LIBRETRO)
+namespace {
+
+bool windows_clock_sync_pending;
+
+class WindowsResumeNotifications
+{
+	using RegisterNotification = HPOWERNOTIFY (WINAPI*)(HANDLE, DWORD);
+	using UnregisterNotification = BOOL (WINAPI*)(HPOWERNOTIFY);
+
+	static constexpr wchar_t class_name[] = L"AmiberryPowerNotifications";
+	const HINSTANCE instance = GetModuleHandleW(nullptr);
+	ATOM window_class = 0;
+	HWND window = nullptr;
+	HPOWERNOTIFY notification = nullptr;
+	UnregisterNotification unregister_notification = nullptr;
+
+	static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+	{
+		if (message == WM_POWERBROADCAST && wparam == PBT_APMRESUMEAUTOMATIC) {
+			// setsystime() touches guest state; defer it to the emulation loop.
+			windows_clock_sync_pending = true;
+			return TRUE;
+		}
+		return DefWindowProcW(hwnd, message, wparam, lparam);
+	}
+
+public:
+	WindowsResumeNotifications()
+	{
+		const auto user32 = GetModuleHandleW(L"user32.dll");
+		const auto register_notification = reinterpret_cast<RegisterNotification>(
+			GetProcAddress(user32, "RegisterSuspendResumeNotification"));
+		unregister_notification = reinterpret_cast<UnregisterNotification>(
+			GetProcAddress(user32, "UnregisterSuspendResumeNotification"));
+		if (!register_notification || !unregister_notification)
+			return;
+
+		// SDL dispatches messages for all windows on this thread. A dedicated
+		// recipient stays registered when the emulation window is minimized or recreated,
+		// and handles sent messages that bypass SDL's message hook.
+		WNDCLASSW cls{};
+		cls.hInstance = instance;
+		cls.lpszClassName = class_name;
+		cls.lpfnWndProc = window_proc;
+		window_class = RegisterClassW(&cls);
+		if (window_class)
+			window = CreateWindowExW(0, class_name, nullptr, 0, 0, 0, 0, 0,
+				HWND_MESSAGE, nullptr, instance, nullptr);
+		if (window)
+			notification = register_notification(window, DEVICE_NOTIFY_WINDOW_HANDLE);
+		if (!notification)
+			write_log("Could not register Windows resume notifications (error %lu).\n", GetLastError());
+	}
+
+	WindowsResumeNotifications(const WindowsResumeNotifications&) = delete;
+	WindowsResumeNotifications& operator=(const WindowsResumeNotifications&) = delete;
+
+	~WindowsResumeNotifications()
+	{
+		if (notification)
+			unregister_notification(notification);
+		if (window)
+			DestroyWindow(window);
+		if (window_class)
+			UnregisterClassW(class_name, instance);
+		windows_clock_sync_pending = false;
+	}
+};
+
+} // namespace
+#endif
+
 static void neutralize_touch_controls()
 {
 	on_screen_joystick_release_all();
@@ -4778,6 +4851,13 @@ bool handle_events()
 		sound_closed = 0;
 		was_paused = 0;
 	}
+#if defined(_WIN32) && !defined(LIBRETRO)
+	if (is_mainthread() && windows_clock_sync_pending) {
+		windows_clock_sync_pending = false;
+		if (!quit_program)
+			setsystime();
+	}
+#endif
 	// Insert a 10ms delay to prevent 100% CPU usage
 	if (pause_emulation && osdep_platform_should_delay_on_pause())
 		SDL_Delay(10);
@@ -14758,7 +14838,12 @@ int amiberry_main(int argc, char* argv[])
 #endif
 	enummidiports();
 
-	osdep_platform_call_real_main(argc, argv);
+	{
+#if defined(_WIN32) && !defined(LIBRETRO)
+		const WindowsResumeNotifications resume_notifications;
+#endif
+		osdep_platform_call_real_main(argc, argv);
+	}
 
 #ifdef USE_GPIOD
 #if defined(GPIOD_VERSION_MAJOR) && GPIOD_VERSION_MAJOR >= 2
