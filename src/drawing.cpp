@@ -92,7 +92,6 @@ static uae_u8 *xlinebuffer_genlock_start, *xlinebuffer_genlock_end;
 static uae_u8 *row_map_genlock_buffer;
 static uae_u8 row_tmp8[MAX_PIXELS_PER_LINE * 32 / 8];
 static uae_u8 row_tmp8g[MAX_PIXELS_PER_LINE * 32 / 8];
-static int max_drawn_amiga_line;
 uae_u8 *row_map_color_burst_buffer;
 
 static uae_sem_t write_sem, read_sem;
@@ -405,7 +404,7 @@ static int exthblank;
 static bool syncdebug;
 
 static int linetoscr_x_adjust;
-static int thisframe_y_adjust, thisframe_y_adjust_real, prev_thisframe_y_adjust_real;
+static int vertical_centering_rows;
 static bool center_y_erase, erase_next_draw;
 static int min_ypos_for_screen;
 static int max_ypos_thisframe1;
@@ -659,6 +658,7 @@ int coord_native_to_amiga_x(int x)
 
 int coord_native_to_amiga_y(int y)
 {
+	y -= vertical_centering_rows;
 	y += (minfirstline_linear + LINES_AFTER_VSYNC) << linedbl;
 	y >>= linedbl;
 	return y;
@@ -1584,8 +1584,6 @@ void init_row_map(void)
 	if (doublescan > 0 && interlace_seen > 0) {
 		linedbl *= 2;
 	}
-	int maxl = (MAXVPOS + 1) << linedbld;
-	max_drawn_amiga_line = -1;
 
 	vidinfo->xchange = 1 << (RES_MAX - currprefs.gfx_resolution);
 	vidinfo->ychange = linedbl ? 1 : 2;
@@ -1648,7 +1646,6 @@ static void center_image(void)
 	struct amigadisplay *ad = &adisplays[0];
 	struct vidbuf_description *vidinfo = &ad->gfxvidinfo;
 	int prev_x_adjust = center_horizontal_offset;
-	int prev_y_adjust = thisframe_y_adjust;
 
 	if (!vidinfo->inbuffer) {
 		return;
@@ -1737,60 +1734,29 @@ static void center_image(void)
 	linetoscr_x_adjust = xoffset;
 	center_horizontal_offset = xoffset;
 
-	int max_drawn_amiga_line_tmp = max_drawn_amiga_line;
-	if (max_drawn_amiga_line_tmp > vidinfo->inbuffer->inheight) {
-		max_drawn_amiga_line_tmp = vidinfo->inbuffer->inheight;
-	}
-	max_drawn_amiga_line_tmp >>= linedbl;
-	max_drawn_amiga_line_tmp -= vsync_startline;
-	
-	thisframe_y_adjust = minfirstline;
-	if (currprefs.gfx_ycenter && cancenter()) {
-
-		if (plffirstline_total >= 0 && (plflastline_total + 1) > plffirstline_total) {
-
-			if (plflastline_total - plffirstline_total < max_drawn_amiga_line_tmp && currprefs.gfx_ycenter == 2) {
-				thisframe_y_adjust = ((plflastline_total + 1) - plffirstline_total - max_drawn_amiga_line_tmp) / 2 + plffirstline_total;
-			} else {
-				thisframe_y_adjust = plffirstline_total;
-			}
-			thisframe_y_adjust++;
-
-			/* Would the old value be good enough? If so, leave it as it is if we want to be clever. */
-			if (!center_reset && !horizontal_changed) {
-				if (currprefs.gfx_ycenter == 2 && thisframe_y_adjust != prev_y_adjust && abs(thisframe_y_adjust - prev_y_adjust) < 100) {
-					if (prev_y_adjust <= plffirstline_total && prev_y_adjust + max_drawn_amiga_line_tmp > plflastline_total + 1) {
-						thisframe_y_adjust = prev_y_adjust;
-					}
-				}
-			}
-
-		} else {
-
-			center_reset = 2;
-
-		}
-	}
-
-	/* Make sure the value makes sense */
-	thisframe_y_adjust_real = (minfirstline - thisframe_y_adjust) << linedbl;
-	if (thisframe_y_adjust_real + max_drawn_amiga_line_tmp > maxvpos_display + maxvpos_display / 2) {
-		thisframe_y_adjust_real = maxvpos_display + maxvpos_display / 2 - max_drawn_amiga_line_tmp;
-	}
-	if (thisframe_y_adjust_real < -maxvpos_display / 2) {
-		thisframe_y_adjust_real = -maxvpos_display / 2;
-	}
-	if (thisframe_y_adjust_real != prev_thisframe_y_adjust_real) {
-		center_y_erase = true;
-		prev_thisframe_y_adjust_real = thisframe_y_adjust_real;
-	}
-	if (prev_x_adjust != center_horizontal_offset) {
+	// Video adapters and FMV compositing need the unshifted raster.
+	const bool vcenter = currprefs.gfx_ycenter &&
+		currprefs.gfx_overscanmode <= OVERSCANMODE_OVERSCAN &&
+#ifdef AMIBERRY
+		!currprefs.gfx_auto_crop &&
+#endif
+		!currprefs.monitoremu && !currprefs.cs_cd32fmv && cancenter();
+	const int rows = set_vertical_display_centering(vcenter ? currprefs.gfx_ycenter : 0,
+		vidinfo->inbuffer->inheight);
+	const bool y_changed = vertical_centering_rows != rows;
+	vertical_centering_rows = rows;
+	if (y_changed) {
+		// Clear before the first shifted field. Upload the cleared rows too,
+		// including rows beyond the last shifted scanline.
+		erase_next_draw = true;
+		ad->custom_frame_redraw_necessary = 1;
+	} else if (prev_x_adjust != center_horizontal_offset) {
 		center_y_erase = true;
 	}
 
 	max_ypos_thisframe1 = (maxvpos_display - minfirstline + maxvpos_display_vsync) << linedbl;
 
-	if (prev_x_adjust != center_horizontal_offset || prev_y_adjust != thisframe_y_adjust) {
+	if (prev_x_adjust != center_horizontal_offset || y_changed) {
 		int redraw = interlace_seen > 0 && linedbl ? 2 : 1;
 		if (redraw > ad->frame_redraw_necessary) {
 			ad->frame_redraw_necessary = redraw;
@@ -2172,9 +2138,7 @@ static void lightpen_update(struct vidbuffer *vb, int lpnum)
 
 	int cx = ((lightpen_x[lpnum] + visible_left_border) >> (1 + currprefs.gfx_resolution)) + 29;
 
-	int cy = lightpen_y[lpnum];
-	cy >>= linedbl;
-	cy += minfirstline;
+	int cy = coord_native_to_amiga_y(lightpen_y[lpnum]);
 
 	cx += currprefs.lightpen_offset[0][0];
 	cy += currprefs.lightpen_offset[0][1];
@@ -7683,30 +7647,27 @@ static void draw_denise_line(int gfx_ypos, enum nln_how how, uae_u32 linecnt, in
 	if (refresh_indicator_buffer && buf1t) {
 		static const int refresh_indicator_colors[] = { 0x777, 0x0f0, 0x00f, 0xff0, 0xf0f };
 		const int indicator_width = 16;
-		int yadjust = currprefs.gfx_overscanmode < OVERSCANMODE_ULTRA ? minfirstline_linear << currprefs.gfx_vresolution : 0;
-		int lineno = gfx_ypos;
+		const int lineno = gfx_ypos;
 		int w = addrdiff(buf1, buf1t) - indicator_width;
-		if (w > 0) {
+		if (w > 0 && lineno >= 0 && lineno < refresh_indicator_height) {
 			if (w > MAX_PIXELS_PER_LINE) {
 				w = MAX_PIXELS_PER_LINE;
 			}
-			if (lineno >= 0 && lineno < refresh_indicator_height) {
-				void *p = refresh_indicator_buffer + lineno * MAX_PIXELS_PER_LINE * sizeof(uae_u32);
-				void *ps = buf1t + indicator_width;
-				if (!memcmp(p, ps, w * sizeof(uae_u32))) {
-					if (refresh_indicator_changed[lineno] != 0xff) {
-						refresh_indicator_changed[lineno]++;
-						if (refresh_indicator_changed[lineno] > refresh_indicator_changed_prev[lineno]) {
-							refresh_indicator_changed_prev[lineno] = refresh_indicator_changed[lineno];
-						}
+			void *p = refresh_indicator_buffer + lineno * MAX_PIXELS_PER_LINE * sizeof(uae_u32);
+			void *ps = buf1t + indicator_width;
+			if (!memcmp(p, ps, w * sizeof(uae_u32))) {
+				if (refresh_indicator_changed[lineno] != 0xff) {
+					refresh_indicator_changed[lineno]++;
+					if (refresh_indicator_changed[lineno] > refresh_indicator_changed_prev[lineno]) {
+						refresh_indicator_changed_prev[lineno] = refresh_indicator_changed[lineno];
 					}
-				} else {
-					memcpy(p, ps, w * sizeof(uae_u32));
-					if (refresh_indicator_changed[lineno] != refresh_indicator_changed_prev[lineno]) {
-						refresh_indicator_changed_prev[lineno] = 0;
-					}
-					refresh_indicator_changed[lineno] = 0;
 				}
+			} else {
+				memcpy(p, ps, w * sizeof(uae_u32));
+				if (refresh_indicator_changed[lineno] != refresh_indicator_changed_prev[lineno]) {
+					refresh_indicator_changed_prev[lineno] = 0;
+				}
+				refresh_indicator_changed[lineno] = 0;
 			}
 
 			uae_u8 pixel = refresh_indicator_changed_prev[lineno];

@@ -1416,6 +1416,89 @@ int main() {
 }
 """)
 
+    def test_native_vertical_centering_preserves_beam_line_mapping(self):
+        custom = source("src/custom.cpp")
+        line_types = function(source("src/include/drawing.h"), "enum nln_how {")
+        run_cpp(line_types + ";\n" + r"""
+constexpr int HVSYNC_SYNCPOS = 3, LINES_AFTER_VSYNC = 3, MAXVPOS = 312;
+constexpr int VBLANK_STOP_PAL = 25, VBLANK_STOP_NTSC = 20;
+constexpr int VRES_NONDOUBLE = 0, VRES_DOUBLE = 1;
+struct {
+    int cs_hvcsync, gfx_vresolution, gfx_pscanlines, gfx_iscanlines;
+} currprefs;
+int linear_vb_offset = 25, minfirstline_linear = 22;
+int vpos, doublescan, interlace_seen, display_vsync_counter, linedbl;
+bool ntscpixelspal, lof_display;
+nln_how nextline_how;
+int plffirstline_total, plflastline_total;
+int vertical_display_offset, vertical_centering_rows;
+uae_u32 displayresetcnt;
+""" + "\n".join(function(custom, signature) for signature in (
+            "static bool doflickerfix_possible(void)",
+            "static bool doflickerfix_active(void)",
+            "static bool line_is_doubled(void)",
+            "static int display_vpos_origin()",
+            "int set_vertical_display_centering(int mode, int height)",
+            "static int calculate_linetype(int vp)",
+        )) + function(source("src/drawing.cpp"), "int coord_native_to_amiga_y(int y)") + r"""
+int main() {
+    constexpr int none = 0, simple = 1, smart = 2;
+    constexpr int first = 60, last = 138, visible_lines = 200;
+    // 79 lines leave 121 spare: Smart places 60 above and 61 below.
+    constexpr int smart_top = 60;
+    const struct Scan {
+        int vres, hw_doublescan, interlace;
+        bool long_field;
+        int scale, field_row;
+        nln_how how;
+    } scans[] = {
+        {VRES_NONDOUBLE, 0, 0, true, 1, 0, nln_normal},
+        {VRES_DOUBLE,    1, 0, true, 1, 0, nln_normal},
+        {VRES_DOUBLE,    0, 0, true, 2, 0, nln_doubled},
+        {VRES_DOUBLE,    0, 1, true, 2, 0, nln_upper},
+        {VRES_DOUBLE,    0, 1, false, 2, 1, nln_lower},
+    };
+    for (const auto& scan : scans) {
+        currprefs.gfx_vresolution = linedbl = scan.vres;
+        doublescan = scan.hw_doublescan;
+        interlace_seen = scan.interlace;
+        lof_display = scan.long_field;
+        const int height = visible_lines * scan.scale;
+        const auto center = [height](int mode, int top, int bottom) {
+            plffirstline_total = top;
+            plflastline_total = bottom;
+            vertical_centering_rows = set_vertical_display_centering(mode, height);
+        };
+        center(none, first, last);
+        const int uncentered_row = calculate_linetype(first);
+        assert(uncentered_row == 35 * scan.scale + scan.field_row);
+        const int pointer_y = coord_native_to_amiga_y(uncentered_row);
+
+        for (int mode : {simple, smart}) {
+            center(mode, first, last);
+            const int top = mode == simple ? 0 : smart_top;
+            const int centered_row = calculate_linetype(first);
+            assert(centered_row == top * scan.scale + scan.field_row);
+            assert(nextline_how == scan.how);
+            assert(calculate_linetype(last) == (top + last - first) * scan.scale + scan.field_row);
+            assert(coord_native_to_amiga_y(centered_row) == pointer_y);
+        }
+
+        center(none, first, last);
+        assert(calculate_linetype(first) == uncentered_row);
+
+        const int unusable_spans[][2] = {{30000, 0}, {last, first}, {-1, last},
+                                         {first, first + visible_lines}};
+        for (const auto& span : unusable_spans) {
+            center(smart, first, last);
+            center(smart, span[0], span[1]);
+            assert(calculate_linetype(first) == uncentered_row);
+            assert(coord_native_to_amiga_y(uncentered_row) == pointer_y);
+        }
+    }
+}
+""")
+
     def test_aga_lores_sprite_burst_matches_scalar_slots(self):
         text = source("src/drawing.cpp")
         nearest = re.search(r"^#define SPRITE_NEAREST_MIN\b.*$", text, re.M)[0]
