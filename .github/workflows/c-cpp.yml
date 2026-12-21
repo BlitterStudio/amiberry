@@ -50,7 +50,7 @@ permissions:
 
 env:
   QEMU_UAE_RELEASE_REPO: BlitterStudio/amiberry-qemu-uae
-  QEMU_UAE_RELEASE_TAG: v11.1.4-amiberry.2
+  QEMU_UAE_RELEASE_TAG: v11.2.0-amiberry.1
   GH_TOKEN: ${{ github.token }}
   # SDL3 and SDL3_image built by setup-sdl where the distribution has no
   # packages; the packages built this way bundle them.
