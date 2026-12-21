@@ -136,6 +136,7 @@ public:
 	void clear_shader_cache() override;
 	void reset_state() override;
 	bool has_valid_shader() const override;
+	bool has_active_shader(int monid) const override;
 	bool has_shader_parameters() const override;
 
 	// Bezel overlay

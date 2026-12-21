@@ -69,6 +69,7 @@ public:
 	void destroy_shaders() override;
 	void clear_shader_cache() override;
 	bool has_valid_shader() const override;
+	bool has_active_shader(int monid) const override;
 
 	// Overlay rendering
 	void sync_osd_texture(int monid, int led_width, int led_height) override;

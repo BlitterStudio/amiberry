@@ -61,6 +61,7 @@
 #include "options.h"
 #ifdef AMIBERRY
 #include "amiberry_cursor.h"
+#include "rtg_present_state.h"
 #include "amiberry_gfx.h"
 #include "amiberry_input_helpers.h"
 #include "gfx_colors.h"
@@ -211,6 +212,7 @@ static SDL_Surface* cursor_overlay_surface = nullptr;
 static SDL_Texture* cursor_overlay_texture = nullptr;
 static int cursor_overlay_x = 0, cursor_overlay_y = 0;
 static bool cursor_overlay_needs_update = false;
+static std::uint32_t cursor_overlay_image_generation = 0;
 #endif
 static int wincursor_shown;
 static uaecptr boardinfo, ABI_interrupt;
@@ -1050,6 +1052,7 @@ static bool update_cursor_overlay_surface()
 	}
 
 	cursor_overlay_needs_update = true;
+	cursor_overlay_image_generation++;
 	return true;
 }
 
@@ -1067,6 +1070,28 @@ bool p96_cursor_needs_update()
 	return needs;
 }
 
+void p96_get_cursor_overlay_state(RtgCursorOverlayState* state)
+{
+	if (!state)
+		return;
+	const bool host_only = magic_mouse_host_only_enabled();
+	std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+	state->active = hwsprite && cursorvisible && !host_only;
+	if (state->active) {
+		state->x = cursor_overlay_x;
+		state->y = cursor_overlay_y;
+		state->width = cursorwidth;
+		state->height = cursorheight;
+		state->image_generation = cursor_overlay_image_generation;
+	} else {
+		state->x = 0;
+		state->y = 0;
+		state->width = 0;
+		state->height = 0;
+		state->image_generation = 0;
+	}
+}
+
 // Cleanup cursor overlay resources
 void p96_cleanup_cursor_overlay()
 {
@@ -1074,6 +1099,7 @@ void p96_cleanup_cursor_overlay()
 		SDL_DestroySurface(cursor_overlay_surface);
 		cursor_overlay_surface = nullptr;
 	}
+	cursor_overlay_image_generation++;
 	// Note: texture cleanup is handled by the renderer in amiberry_gfx.cpp
 }
 #endif
@@ -1722,7 +1748,7 @@ static void picasso_handle_vsync2(struct AmigaMonitor *mon)
 	// texture stays bound to (or shows) the previous screen's content.
 	if (panning_state_changed || gc_state_changed) {
 		target_graphics_buffer_update(monid, true);
-		mon->full_render_needed = true;
+		amiberry_mark_rtg_full_render(mon);
 		vidinfo->full_refresh = 1;
 	}
 

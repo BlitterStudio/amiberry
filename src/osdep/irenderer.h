@@ -64,6 +64,7 @@ public:
 	virtual void clear_shader_cache() {}
 	virtual void reset_state() {}
 	virtual bool has_valid_shader() const { return true; }
+	virtual bool has_active_shader(int /*monid*/) const { return false; }
 	virtual bool has_shader_parameters() const { return false; }
 
 	// --- Bezel overlay (default: no-op for non-GL backends) ---

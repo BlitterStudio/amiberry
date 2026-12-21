@@ -4368,6 +4368,16 @@ bool VulkanRenderer::has_valid_shader() const
 	return true; // passthrough always valid
 }
 
+bool VulkanRenderer::has_active_shader(int monid) const
+{
+	if (monid >= 0 && monid < MAX_AMIGAMONITORS) {
+		const char* wanted = get_selected_shader_name(monid);
+		if (wanted && wanted[0] != '\0' && SDL_strcasecmp(wanted, "none") != 0)
+			return true;
+	}
+	return m_crt_shader_active;
+}
+
 // ============================================================================
 // ImGui Vulkan support
 // ============================================================================

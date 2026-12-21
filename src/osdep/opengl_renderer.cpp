@@ -302,7 +302,7 @@ bool OpenGLRenderer::alloc_texture(int monid, int w, int h)
 	m_shader.loaded_for_rtg = shader_for_rtg;
 
 	// Force full render on next frame after shader switch
-	mon->full_render_needed = true;
+	amiberry_mark_rtg_full_render(mon);
 
 	// Ensure GL context is current before creating shaders
 	if (m_gl_context && mon->amiga_window) {
@@ -1804,6 +1804,18 @@ bool OpenGLRenderer::has_valid_shader() const
 	return m_shader.crtemu != nullptr ||
 		   m_shader.external != nullptr ||
 		   m_shader.preset != nullptr;
+}
+
+bool OpenGLRenderer::has_active_shader(int monid) const
+{
+	if (monid >= 0 && monid < MAX_AMIGAMONITORS) {
+		const char* wanted = get_selected_shader_name(&AMonitors[monid]);
+		if (wanted && wanted[0] != '\0' && SDL_strcasecmp(wanted, "none") != 0)
+			return true;
+	}
+	return (m_shader.crtemu != nullptr && m_shader.crtemu->type != CRTEMU_TYPE_NONE)
+		|| m_shader.external != nullptr
+		|| m_shader.preset != nullptr;
 }
 
 bool OpenGLRenderer::has_shader_parameters() const
