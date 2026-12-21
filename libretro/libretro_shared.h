@@ -1,7 +1,7 @@
 #ifndef LIBRETRO_SHARED_H
 #define LIBRETRO_SHARED_H
 
-#include "libretro.h"
+#include <libretro.h>
 
 #ifdef LIBRETRO
 #include "libco/libco.h"

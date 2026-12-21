@@ -510,6 +510,7 @@ SOURCES_LIBRETRO_COMMON := $(LIBRETRO_COMMON)/file/file_path.c \
                           $(LIBRETRO_COMMON)/file/file_path_io.c \
                           $(LIBRETRO_COMMON)/file/retro_dirent.c \
                           $(LIBRETRO_COMMON)/streams/file_stream.c \
+                          $(LIBRETRO_COMMON)/string/rstrtod.c \
                           $(LIBRETRO_COMMON)/string/stdstring.c \
                           $(LIBRETRO_COMMON)/compat/compat_strl.c \
                           $(LIBRETRO_COMMON)/compat/fopen_utf8.c \

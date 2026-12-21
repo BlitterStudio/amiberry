@@ -1,4 +1,4 @@
-#include "libretro.h"
+#include <libretro.h>
 #include "libretro_shared.h"
 #include "libretro_crop_helpers.h"
 #include "amiberry_embed.h"
@@ -27,9 +27,11 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstddef>
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -2027,20 +2029,33 @@ static bool parse_m3u(const char* path, std::vector<DiskImage>& out_images)
 	return !out_images.empty();
 }
 
-// With block_extract set, RetroArch passes a file the user browsed to inside an
-// archive as "<archive>#<entry>". zfile opens archive members as
-// "<archive>/<entry>", so rewrite the delimiter for the archive types zfile
-// handles. Other paths are returned unchanged.
-static std::string frontend_path_to_zfile_path(const std::string& path)
+static bool has_zip_or_7z_extension(std::string_view path)
 {
-	const char* delim = path_get_archive_delim(path.c_str());
-	if (!delim)
-		return path;
-	const size_t pos = static_cast<size_t>(delim - path.c_str());
-	const std::string archive_ext = path_extension_lower(path.substr(0, pos));
-	if (archive_ext != "zip" && archive_ext != "7z")
-		return path;
-	return path.substr(0, pos) + "/" + path.substr(pos + 1);
+	const auto ends_with = [path](std::string_view suffix) {
+		return path.size() >= suffix.size()
+			&& SDL_strncasecmp(path.data() + path.size() - suffix.size(), suffix.data(), suffix.size()) == 0;
+	};
+	return ends_with(".zip") || ends_with(".7z");
+}
+
+// A hash after an unrelated extension (e.g. "A1200.rar#favorites.zip")
+// is part of the archive filename, not a member delimiter.
+static size_t archive_member_delimiter(std::string_view path)
+{
+	for (auto pos = path.find('#'); pos != std::string_view::npos; pos = path.find('#', pos + 1)) {
+		if (has_zip_or_7z_extension(path.substr(0, pos)))
+			return pos;
+	}
+	return std::string_view::npos;
+}
+
+// With block_extract set, RetroArch passes browsed members as
+// "<archive>#<entry>"; zfile opens them as "<archive>/<entry>".
+static std::string frontend_path_to_zfile_path(std::string path)
+{
+	if (const auto delim = archive_member_delimiter(path); delim != std::string_view::npos)
+		path[delim] = '/';
+	return path;
 }
 
 // zfile names archive members after the archive path with '\' turned into '/'
@@ -2074,14 +2089,18 @@ static bool load_archive_disk_images(const std::string& content_path,
 	std::vector<DiskImage>& out_images, std::string& selected)
 {
 	selected.clear();
-	std::string archive = content_path;
-	if (const char* delim = path_get_archive_delim(content_path.c_str()))
-		archive = content_path.substr(0, static_cast<size_t>(delim - content_path.c_str()));
-	const std::string archive_ext = path_extension_lower(archive);
-	if (archive_ext != "zip" && archive_ext != "7z")
+	const auto delim = archive_member_delimiter(content_path);
+	if (delim == std::string_view::npos && !has_zip_or_7z_extension(content_path))
 		return false;
-	if (archive != content_path)
-		selected = zfile_path_key(frontend_path_to_zfile_path(content_path));
+
+	std::string archive_prefix;
+	if (delim != std::string_view::npos) {
+		archive_prefix.assign(content_path, 0, delim);
+		auto member = content_path;
+		member[delim] = '/';
+		selected = zfile_path_key(std::move(member));
+	}
+	const auto& archive = delim == std::string_view::npos ? content_path : archive_prefix;
 
 	std::vector<std::string> paths;
 	zfile_zopen(archive, collect_archive_floppy_image, &paths);
@@ -4998,7 +5017,8 @@ void retro_set_environment(retro_environment_t cb)
 		struct retro_vfs_interface_info vfs_info = {};
 		vfs_info.required_interface_version = 3;
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs_info) && vfs_info.iface) {
-			vfs_iface = *vfs_info.iface;
+			// A v3 frontend may provide only the fields before the first v4 callback.
+			memcpy(&vfs_iface, vfs_info.iface, offsetof(retro_vfs_interface, stat_64));
 			vfs_available = true;
 			libretro_debug_log("env vfs_available=1\n");
 			dirent_vfs_init(&vfs_info);

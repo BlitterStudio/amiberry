@@ -10,7 +10,7 @@
 //   (cd "$tmp/run" && env -u AMIBERRY_CONFIG_DIR AMIBERRY_HOME_DIR="$PWD" \
 //     HOME="$PWD" XDG_CONFIG_HOME="$PWD" XDG_DATA_HOME="$PWD" ../test)
 
-#include "libretro.h"
+#include <libretro.h>
 #include "sysdeps.h"
 #include "options.h"
 #include "memory.h"
@@ -38,6 +38,45 @@ void expect(unsigned actual, unsigned expected, const char* message)
 		std::fprintf(stderr, "%s: expected %#x, got %#x\n", message, expected, actual);
 		std::exit(EXIT_FAILURE);
 	}
+}
+
+void expect_image_path(unsigned index, const std::string& expected)
+{
+	char path[MAX_DPATH];
+	expect(disk_control.get_image_path(index, path, sizeof path), true, "disk image path available");
+	if (path != expected) {
+		std::fprintf(stderr, "disk image %u: expected %s, got %s\n", index, expected.c_str(), path);
+		std::exit(EXIT_FAILURE);
+	}
+}
+
+void write_disk_archive(const std::string& path)
+{
+	// A stored ZIP with two one-byte members. Disk control lists them by
+	// filename; this test does not boot or mount them.
+	constexpr char zip[] =
+		// Local headers and member data.
+		"\x50\x4b\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00\x8d\xef"
+		"\x02\xd2\x01\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00"
+		"Disk1.adf\0"
+		"\x50\x4b\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00\x8d\xef"
+		"\x02\xd2\x01\x00\x00\x00\x01\x00\x00\x00\x0a\x00\x00\x00"
+		"Disk2#.adf\0"
+		// Central directory.
+		"\x50\x4b\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00"
+		"\x8d\xef\x02\xd2\x01\x00\x00\x00\x01\x00\x00\x00\x09\x00\x00\x00"
+		"\x00\x00\x00\x00\x00\x00\x20\x00\x00\x00\x00\x00\x00\x00"
+		"Disk1.adf"
+		"\x50\x4b\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00\x21\x00"
+		"\x8d\xef\x02\xd2\x01\x00\x00\x00\x01\x00\x00\x00\x0a\x00\x00\x00"
+		"\x00\x00\x00\x00\x00\x00\x20\x00\x00\x00\x28\x00\x00\x00"
+		"Disk2#.adf"
+		"\x50\x4b\x05\x06\x00\x00\x00\x00\x02\x00\x02\x00\x6f\x00\x00\x00"
+		"\x51\x00\x00\x00\x00\x00";
+	std::ofstream out(path, std::ios::binary);
+	out.write(zip, sizeof zip - 1);
+	out.close();
+	expect(out.good(), true, "write disk archive fixture");
 }
 
 bool environment(unsigned cmd, void* data)
@@ -219,6 +258,29 @@ int main()
 	retro_run();
 	expect(port1_serial(), 0x1ff, "explicit Joystick overrides the configured CD32 pad");
 	retro_unload_game();
+
+	const auto archive_path = work_dir + "/A1200.rar#favorites.zip";
+	write_disk_archive(archive_path);
+	const auto selected_path = archive_path + "#Disk2#.adf";
+	const retro_game_info selected_member{selected_path.c_str(), nullptr, 0, nullptr};
+	expect(retro_load_game(&selected_member), true, "load selected member from ZIP with .rar# in its name");
+	expect(disk_control.get_num_images(), 2, "ZIP with .rar# in its name lists both disks");
+	expect(disk_control.get_image_index(), 1, "select the browsed second disk");
+	expect_image_path(0, archive_path + "/Disk1.adf");
+	expect_image_path(1, archive_path + "/Disk2#.adf");
+	retro_unload_game();
+
+	const auto plain_archive_path = work_dir + "/favorites.ZIP";
+	write_disk_archive(plain_archive_path);
+	const retro_game_info plain_archive{plain_archive_path.c_str(), nullptr, 0, nullptr};
+	expect(retro_load_game(&plain_archive), true, "load plain uppercase .ZIP");
+	expect(disk_control.get_num_images(), 2, "plain ZIP lists both disks");
+	expect(disk_control.get_image_index(), 0, "plain ZIP defaults to the first disk");
+	expect_image_path(1, plain_archive_path + "/Disk2#.adf");
+	expect(disk_control.replace_image_index(1, &selected_member), true, "replace disk with a browsed archive member");
+	expect_image_path(1, archive_path + "/Disk2#.adf");
+	retro_unload_game();
+
 	retro_deinit();
-	std::puts("Libretro controller and direct .UAE regression passed");
+	std::puts("Libretro controller, .UAE and ZIP content regressions passed");
 }
