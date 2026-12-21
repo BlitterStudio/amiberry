@@ -328,6 +328,9 @@ extern void register_bsr_ret_hint(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 ins
 extern bool try_register_rts_fast(void);
 extern bool try_register_jsr_fast(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len);
 extern bool try_register_rts_ras(void);
+extern bool try_register_jmp_fast(int srca);
+extern bool jit_distrust_size(int sz);
+extern bool may_raise_exception;
 
 #define comp_get_ibyte(o) do_get_mem_byte((uae_u8 *)(comp_pc_p + (o) + 1))
 #define comp_get_iword(o) do_get_mem_word((uae_u16 *)(comp_pc_p + (o)))

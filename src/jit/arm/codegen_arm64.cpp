@@ -181,6 +181,36 @@ STATIC_INLINE void LOAD_U64(int r, uae_u64 val)
 		MOVK_xish(r, val >> 48, 48);
 }
 
+STATIC_INLINE bool try_encode_arm64_bitmask32(uae_u32 imm, uae_u32& immr, uae_u32& imms)
+{
+	if (imm == 0 || imm == 0xffffffffu)
+		return false;
+	uae_u32 size = 32;
+	while (size > 2) {
+		const uae_u32 half = size >> 1;
+		const uae_u32 mask = (1u << half) - 1u;
+		if ((imm & mask) == ((imm >> half) & mask))
+			size = half;
+		else
+			break;
+	}
+	const uae_u32 size_mask = (size == 32) ? 0xffffffffu : ((1u << size) - 1u);
+	const uae_u32 elem = imm & size_mask;
+	const uae_u32 ones = (uae_u32)__builtin_popcount(elem);
+	if (ones == 0 || ones == size)
+		return false;
+	const uae_u32 ones_mask = (1u << ones) - 1u;
+	for (uae_u32 r = 0; r < size; r++) {
+		const uae_u32 rot = (r == 0) ? ones_mask : (((ones_mask >> r) | (ones_mask << (size - r))) & size_mask);
+		if (rot == elem) {
+			immr = r;
+			imms = ((~(size * 2u - 1u)) & 0x3fu) | (ones - 1u);
+			return true;
+		}
+	}
+	return false;
+}
+
 
 #define NUM_PUSH_CMDS 1
 #define NUM_POP_CMDS 1

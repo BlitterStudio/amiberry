@@ -287,10 +287,16 @@ MIDFUNC(3,lea_l_brr,(W4 d, RR4 s, IM32 offset))
 		d = writereg(d);
 	}
 
-	if(offset >= 0 && offset <= 0xfff) {
-		ADD_wwi(d, s, offset);
-	} else if(offset >= -0xfff && offset < 0) {
-		SUB_wwi(d, s, -offset);
+	const uae_u32 uoff = (uae_u32)offset;
+	const uae_u32 neg = 0u - uoff;
+	if (uoff <= 0xfffu) {
+		ADD_wwi(d, s, uoff);
+	} else if ((uoff & 0xfffu) == 0 && (uoff >> 12) <= 0xfffu) {
+		ADD_wwish(d, s, uoff >> 12, 1);
+	} else if (neg <= 0xfffu) {
+		SUB_wwi(d, s, neg);
+	} else if ((neg & 0xfffu) == 0 && (neg >> 12) <= 0xfffu) {
+		SUB_wwish(d, s, neg >> 12, 1);
 	} else {
 		LOAD_U32(REG_WORK1, offset);
 		ADD_www(d, s, REG_WORK1);
@@ -958,12 +964,12 @@ static void emit_fpsr_int_conv(int s, int size)
 	MOV_wi(REG_WORK3, 0x2080);                  // OPERR, accrued IOP
 	write_jmp_target(branch_exact, (uintptr)get_target());
 	write_jmp_target(branch_store, (uintptr)get_target());
-	LOAD_U64(REG_WORK4, (uintptr)&regs.fpsr);
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	const uintptr fpsr_off = offsetof(struct regstruct, fpsr);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	MOV_wi(REG_WORK1, 0xff00);
 	BIC_www(REG_WORK2, REG_WORK2, REG_WORK1);   // exception byte
 	ORR_www(REG_WORK2, REG_WORK2, REG_WORK3);
-	STR_wXi(REG_WORK2, REG_WORK4, 0);
+	STR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 }
 
 /* FScc/FBcc with an IEEE-nonaware predicate ($10-$1F): with NAN set, BSUN
@@ -974,12 +980,12 @@ MIDFUNC(0,fp_bsun_iop,(void))
 {
 	clobber_flags();
 	int r = f_readreg(FP_RESULT);               // before any branch: may load it
-	LOAD_U64(REG_WORK4, (uintptr)&regs.fpsr);
+	const uintptr fpsr_off = offsetof(struct regstruct, fpsr);
 	LOAD_U64(REG_WORK1, (uintptr)&fpu_fpsr_cc_written);
 	LDRB_wXi(REG_WORK1, REG_WORK1, 0);
 	uae_u32 *branch_result = (uae_u32 *)get_target();
 	CBZ_wi(REG_WORK1, 0);
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	uae_u32 *branch_nonan1 = (uae_u32 *)get_target();
 	TBZ_wii(REG_WORK2, 24, 0);                  // CC NAN clear
 	uae_u32 *branch_set = (uae_u32 *)get_target();
@@ -989,10 +995,10 @@ MIDFUNC(0,fp_bsun_iop,(void))
 	uae_u32 *branch_nonan2 = (uae_u32 *)get_target();
 	CC_B_i(NATIVE_CC_VC, 0);                    // ordered: not a NaN
 	write_jmp_target(branch_set, (uintptr)get_target());
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	MOV_wi(REG_WORK3, 0x8080);                  // BSUN, accrued IOP
 	ORR_www(REG_WORK2, REG_WORK2, REG_WORK3);
-	STR_wXi(REG_WORK2, REG_WORK4, 0);
+	STR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	write_jmp_target(branch_nonan1, (uintptr)get_target());
 	write_jmp_target(branch_nonan2, (uintptr)get_target());
 	f_unlock(r);

@@ -207,6 +207,14 @@ DECLARE_MIDFUNC(jff_DIVLU64(RW4 d, RR4 s1, RW4 rem));
 DECLARE_MIDFUNC(jff_DIVLS64(RW4 d, RR4 s1, RW4 rem));
 DECLARE_MIDFUNC(j_BFREAD_reg(W4 dst, RR4 src, IM32 offs_arg, IM32 wid_arg, IM8 mode));
 DECLARE_MIDFUNC(j_BFREAD_mem(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg, IM8 mode));
+DECLARE_MIDFUNC(j_BFRMW_reg(RW4 dst, IM32 offs_arg, IM32 wid_arg, IM8 mode));
+DECLARE_MIDFUNC(j_BFRMW_mem(RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode));
+DECLARE_MIDFUNC(jff_ABCD_b(RW1 d, RR1 s));
+DECLARE_MIDFUNC(jff_SBCD_b(RW1 d, RR1 s));
+DECLARE_MIDFUNC(jff_NBCD_b(RW1 d));
+DECLARE_MIDFUNC(j_CAS(RW4 dc, RR4 du, RR4 ea, IM8 size_flags));
+DECLARE_MIDFUNC(j_CAS2(RW4 dc1, RW4 dc2, RR4 du1, RR4 du2, RR4 ea1, RR4 ea2, IM8 size_flags));
+DECLARE_MIDFUNC(j_CHK2(RR4 reg, RR4 ea, IM8 mode));
 #endif
 
 // EOR
@@ -286,10 +294,16 @@ DECLARE_MIDFUNC(jff_MOVE_l(W4 d, RR4 s));
 // MVMEL
 DECLARE_MIDFUNC(jnf_MVMEL_w(W4 d, RR4 s, IM8 offset));
 DECLARE_MIDFUNC(jnf_MVMEL_l(W4 d, RR4 s, IM8 offset));
+#ifdef CPU_AARCH64
+DECLARE_MIDFUNC(jnf_MVMEL_l2(W4 d1, W4 d2, RR4 s, IM8 offset));
+#endif
 
 // MVMLE
 DECLARE_MIDFUNC(jnf_MVMLE_w(RR4 d, RR4 s, IM8 offset));
 DECLARE_MIDFUNC(jnf_MVMLE_l(RR4 d, RR4 s, IM8 offset));
+#ifdef CPU_AARCH64
+DECLARE_MIDFUNC(jnf_MVMLE_l2(RR4 d, RR4 s1, RR4 s2, IM8 offset));
+#endif
 
 // MOVE16
 DECLARE_MIDFUNC(jnf_MOVE16(RR4 d, RR4 s));

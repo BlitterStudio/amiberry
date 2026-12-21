@@ -183,10 +183,17 @@ MIDFUNC(2,jnf_ADD_l_imm,(RW4 d, IM32 v))
 
 	d = rmw(d);
 
-	if(v >= 0 && v <= 0xfff) {
-		ADD_wwi(d, d, v);
+	const uae_u32 uv = (uae_u32)v;
+	const uae_u32 neg = 0u - uv;
+	if (uv <= 0xfffu) {
+		ADD_wwi(d, d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		ADD_wwish(d, d, uv >> 12, 1);
+	} else if (neg <= 0xfffu) {
+		SUB_wwi(d, d, neg);
+	} else if ((neg & 0xfffu) == 0 && (neg >> 12) <= 0xfffu) {
+		SUB_wwish(d, d, neg >> 12, 1);
 	} else {
-		// never reached...
 		LOAD_U32(REG_WORK1, v);
 		ADD_www(d, d, REG_WORK1);
 	}
@@ -197,11 +204,7 @@ MENDFUNC(2,jnf_ADD_l_imm,(RW4 d, IM32 v))
 
 MIDFUNC(2,jnf_ADD_l,(RW4 d, RR4 s))
 {
-	if (isconst(d) && isconst(s)) {
-		COMPCALL(jnf_ADD_l_imm)(d, live.state[s].val);
-		return;
-	}
-	if (isconst(s) && (uae_s32)live.state[s].val >= 0 && (uae_s32)live.state[s].val <= 0xfff) {
+	if (isconst(s)) {
 		COMPCALL(jnf_ADD_l_imm)(d, live.state[s].val);
 		return;
 	}
@@ -288,10 +291,12 @@ MIDFUNC(2,jff_ADD_l_imm,(RW4 d, IM32 v))
 {
 	d = rmw(d);
 
-	if(v >= 0 && v <= 0xfff) {
-		ADDS_wwi(d, d, v);
+	const uae_u32 uv = (uae_u32)v;
+	if (uv <= 0xfffu) {
+		ADDS_wwi(d, d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		ADDS_wwish(d, d, uv >> 12, 1);
 	} else {
-		// never reached...
 		LOAD_U32(REG_WORK2, v);
 		ADDS_www(d, d, REG_WORK2);
 	}
@@ -305,9 +310,12 @@ MENDFUNC(2,jff_ADD_l_imm,(RW4 d, IM32 v))
 
 MIDFUNC(2,jff_ADD_l,(RW4 d, RR4 s))
 {
-	if (isconst(s) && (uae_s32)live.state[s].val >= 0 && (uae_s32)live.state[s].val <= 0xfff) {
-		COMPCALL(jff_ADD_l_imm)(d, live.state[s].val);
-		return;
+	if (isconst(s)) {
+		const uae_u32 uv = (uae_u32)live.state[s].val;
+		if (uv <= 0xfffu || ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu)) {
+			COMPCALL(jff_ADD_l_imm)(d, live.state[s].val);
+			return;
+		}
 	}
 
 	INIT_REGS_l(d, s);
@@ -723,8 +731,13 @@ MIDFUNC(2,jnf_AND_l_imm,(RW4 d, IM32 v))
 
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	AND_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		AND_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		AND_www(d, d, REG_WORK1);
+	}
 
 	unlock2(d);
 }
@@ -831,8 +844,13 @@ MIDFUNC(2,jff_AND_l_imm,(RW4 d, IM32 v))
 {
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	ANDS_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		ANDS_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		ANDS_www(d, d, REG_WORK1);
+	}
 
 	flags_carry_inverted = false;
 	unlock2(d);
@@ -2962,8 +2980,15 @@ MIDFUNC(2,jff_CMP_l_imm,(RR4 d, IM32 v))
 
 	d = readreg(d);
 
-	LOAD_U32(REG_WORK1, v);
-	CMP_ww(d, REG_WORK1);
+	const uae_u32 uv = (uae_u32)v;
+	if (uv <= 0xfffu) {
+		CMP_wi(d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		CMP_wish(d, uv >> 12, 1);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		CMP_ww(d, REG_WORK1);
+	}
 
 	flags_carry_inverted = true;
 	unlock2(d);
@@ -3030,8 +3055,15 @@ MIDFUNC(2,jff_CMPA_l_imm,(RR4 d, IM32 v))
 {
 	d = readreg(d);
 
-	LOAD_U32(REG_WORK1, v);
-	CMP_ww(d, REG_WORK1);
+	const uae_u32 uv = (uae_u32)v;
+	if (uv <= 0xfffu) {
+		CMP_wi(d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		CMP_wish(d, uv >> 12, 1);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		CMP_ww(d, REG_WORK1);
+	}
 
 	flags_carry_inverted = true;
 	unlock2(d);
@@ -3064,41 +3096,45 @@ MIDFUNC(2,jff_DBCC,(RW4 d, IM8 cc))
 	const bool carry_inv = flags_carry_inverted;
 	clobber_flags();
 
-	// If cc true -> no branch, so we have to clear ARM_C_FLAG
-	MOV_xish(REG_WORK1, 0x2000, 16); // set C flag
-	MOV_xi(REG_WORK2, 0);
+	uae_u32 *branch_cc_true = NULL;
+	uae_u32 *branch_cc_true2 = NULL;
 	if (carry_inv) {
 		int mapped_cc = cc;
 		if (cc == NATIVE_CC_CS) mapped_cc = NATIVE_CC_CC;
 		else if (cc == NATIVE_CC_CC) mapped_cc = NATIVE_CC_CS;
-		CSEL_xxxc(REG_WORK1, REG_WORK2, REG_WORK1, mapped_cc);
+		branch_cc_true = (uae_u32 *)get_target();
+		CC_B_i(mapped_cc, 0);
+	} else if (cc == NATIVE_CC_LS) {
+		branch_cc_true = (uae_u32 *)get_target();
+		BEQ_i(0);
+		branch_cc_true2 = (uae_u32 *)get_target();
+		BCS_i(0);
+	} else if (cc == NATIVE_CC_HI) {
+		uae_u32 *branch_do_dec = (uae_u32 *)get_target();
+		BEQ_i(0);
+		branch_cc_true = (uae_u32 *)get_target();
+		BCC_i(0);
+		write_jmp_target(branch_do_dec, (uintptr)get_target());
 	} else {
-		switch(cc) {
-			case 9: // LS
-				CSEL_xxxc(REG_WORK1, REG_WORK2, REG_WORK1, NATIVE_CC_EQ);
-				CSEL_xxxc(REG_WORK1, REG_WORK2, REG_WORK1, NATIVE_CC_CS);
-				break;
-
-			case 8: // HI
-				MOV_xish(REG_WORK3, 0x2000, 16);
-				CSEL_xxxc(REG_WORK1, REG_WORK2, REG_WORK1, NATIVE_CC_CC);
-				CSEL_xxxc(REG_WORK1, REG_WORK3, REG_WORK1, NATIVE_CC_EQ);
-				break;
-
-			default:
-				CSEL_xxxc(REG_WORK1, REG_WORK2, REG_WORK1, cc);
-				break;
-		}
+		branch_cc_true = (uae_u32 *)get_target();
+		CC_B_i(cc, 0);
 	}
-	MSR_NZCV_x(REG_WORK1);
-	flags_carry_inverted = false;
 
-	BCC_i(4); // If cc true -> no sub
-
-	// sub (d, 1)
+	// sub (d, 1); leaves C=1 while not wrapped (0 -> 0xffff sets C=0)
 	LSL_wwi(REG_WORK2, d, 16);
 	SUBS_wwish(REG_WORK2, REG_WORK2, 0x10, 1);
 	BFXIL_wwii(d, REG_WORK2, 16, 16);
+	uae_u32 *branch_done = (uae_u32 *)get_target();
+	B_i(0);
+
+	// cc true -> no sub, clear C (CMN wzr, wzr -> NZCV = 0100, C = 0)
+	write_jmp_target(branch_cc_true, (uintptr)get_target());
+	if (branch_cc_true2)
+		write_jmp_target(branch_cc_true2, (uintptr)get_target());
+	ADDS_www(31, 31, 31);
+
+	write_jmp_target(branch_done, (uintptr)get_target());
+	flags_carry_inverted = false;
 
 	// caller can now use register_branch(v1, v2, NATIVE_CC_CS);
 
@@ -3790,6 +3826,21 @@ static void emit_bfread_finish(int out_reg, int r_off, int r_wid, uae_s32 offs_a
 				}
 			}
 		}
+	} else if (kind == 3) { // BFTST
+		if (set_flags) {
+			if (dyn_wid) {
+				ASR_www(REG_WORK3, REG_WORK1, REG_WORK2);
+				TST_ww(REG_WORK3, REG_WORK3);
+			} else {
+				const int rshift = 32 - wid_arg;
+				if (rshift == 0) {
+					TST_ww(REG_WORK1, REG_WORK1);
+				} else {
+					ASR_wwi(REG_WORK3, REG_WORK1, rshift);
+					TST_ww(REG_WORK3, REG_WORK3);
+				}
+			}
+		}
 	} else if (kind == 1) { // BFEXTS
 		if (dyn_wid) {
 			ASR_www(out_reg, REG_WORK1, REG_WORK2);
@@ -3864,7 +3915,12 @@ MIDFUNC(5,j_BFREAD_reg,(W4 dst, RR4 src, IM32 offs_arg, IM32 wid_arg, IM8 mode))
 		ROR_wwi(REG_WORK1, r_src, 32 - offs_arg);
 	}
 
-	if (dst_aliases) {
+	if (kind == 3) {
+		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
+		if (dyn_wid && wid_arg != src && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+		if (dyn_off && offs_arg != src) unlock2(r_off);
+		unlock2(r_src);
+	} else if (dst_aliases) {
 		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
 		if (dyn_wid && wid_arg != src && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
 		if (dyn_off && offs_arg != src) unlock2(r_off);
@@ -3936,7 +3992,13 @@ MIDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg,
 			LSL_wwi(REG_WORK1, r_src1, tot_sh);
 	}
 
-	if (dst_aliases) {
+	if (kind == 3) {
+		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
+		if (dyn_wid && wid_arg != src1 && !(has_src2 && wid_arg == src2) && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+		if (dyn_off && offs_arg != src1 && !(has_src2 && offs_arg == src2)) unlock2(r_off);
+		if (has_src2 && src2 != src1) unlock2(r_src2);
+		unlock2(r_src1);
+	} else if (dst_aliases) {
 		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
 		if (dyn_wid && wid_arg != src1 && !(has_src2 && wid_arg == src2) && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
 		if (dyn_off && offs_arg != src1 && !(has_src2 && offs_arg == src2)) unlock2(r_off);
@@ -3956,6 +4018,724 @@ MIDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg,
 	}
 }
 MENDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+
+/* mode: bits 0..1 = kind (0=BFCHG, 1=BFCLR, 2=BFSET), bit 2 = set_flags,
+ *       bit 3 = dyn_off, bit 4 = dyn_wid */
+MIDFUNC(4,j_BFRMW_reg,(RW4 dst, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+{
+	const int kind = mode & 3;
+	const bool set_flags = (mode & 0x04) != 0;
+	const bool dyn_off   = (mode & 0x08) != 0;
+	const bool dyn_wid   = (mode & 0x10) != 0;
+
+	int rd = rmw(dst);
+	int r_off = -1;
+	int r_wid = -1;
+	if (dyn_off)
+		r_off = (offs_arg == dst) ? rd : readreg(offs_arg);
+	if (dyn_wid)
+		r_wid = (wid_arg == dst) ? rd : ((dyn_off && wid_arg == offs_arg) ? r_off : readreg(wid_arg));
+
+	if (dyn_off) {
+		NEG_ww(REG_WORK2, r_off);
+		ROR_www(REG_WORK1, rd, REG_WORK2);
+	} else if (offs_arg == 0) {
+		MOV_ww(REG_WORK1, rd);
+	} else {
+		ROR_wwi(REG_WORK1, rd, 32 - offs_arg);
+	}
+
+	if (set_flags) {
+		if (dyn_wid) {
+			NEG_ww(REG_WORK2, r_wid);
+			ASR_www(REG_WORK3, REG_WORK1, REG_WORK2);
+			TST_ww(REG_WORK3, REG_WORK3);
+		} else {
+			const int rshift = 32 - wid_arg;
+			if (rshift == 0) {
+				TST_ww(REG_WORK1, REG_WORK1);
+			} else {
+				ASR_wwi(REG_WORK3, REG_WORK1, rshift);
+				TST_ww(REG_WORK3, REG_WORK3);
+			}
+		}
+		flags_carry_inverted = false;
+	}
+
+	if (dyn_wid) {
+		MOVN_wi(REG_WORK3, 0);
+		NEG_ww(REG_WORK2, r_wid);
+		LSL_www(REG_WORK3, REG_WORK3, REG_WORK2);
+	} else {
+		const uae_u32 mask = 0xffffffffu << (32 - wid_arg);
+		LOAD_U32(REG_WORK3, mask);
+	}
+
+	if (kind == 0)
+		EOR_www(REG_WORK1, REG_WORK1, REG_WORK3);
+	else if (kind == 1)
+		BIC_www(REG_WORK1, REG_WORK1, REG_WORK3);
+	else
+		ORR_www(REG_WORK1, REG_WORK1, REG_WORK3);
+
+	if (dyn_off)
+		ROR_www(rd, REG_WORK1, r_off);
+	else if (offs_arg == 0)
+		MOV_ww(rd, REG_WORK1);
+	else
+		ROR_wwi(rd, REG_WORK1, offs_arg);
+
+	if (dyn_wid && wid_arg != dst && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+	if (dyn_off && offs_arg != dst) unlock2(r_off);
+	unlock2(rd);
+}
+MENDFUNC(4,j_BFRMW_reg,(RW4 dst, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+
+/* Memory BFCHG/BFCLR/BFSET (direct RAM, 32-bit address space only).
+ * Static off/width touches exact ((off&7)+wid+7)>>3 bytes matching put_bitfield().
+ * Dynamic off/width uses a safe byte loop touching only bytes covered by the field. */
+MIDFUNC(4,j_BFRMW_mem,(RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+{
+	const int kind = mode & 3;
+	const bool set_flags = (mode & 0x04) != 0;
+	const bool dyn_off   = (mode & 0x08) != 0;
+	const bool dyn_wid   = (mode & 0x10) != 0;
+
+	int r_ea = readreg(ea);
+	int r_off = -1;
+	int r_wid = -1;
+	if (dyn_off)
+		r_off = (offs_arg == ea) ? r_ea : readreg(offs_arg);
+	if (dyn_wid)
+		r_wid = (wid_arg == ea) ? r_ea : ((dyn_off && wid_arg == offs_arg) ? r_off : readreg(wid_arg));
+
+	if (!dyn_off && !dyn_wid) {
+		const int byte_off = (int)(offs_arg >> 3);
+		const int b = (int)(offs_arg & 7);
+		const int w = (int)wid_arg;
+		const int nbytes = (b + w + 7) >> 3;
+		if (byte_off == 0)
+			MOV_ww(REG_WORK4, r_ea);
+		else if (byte_off > 0 && byte_off <= 0xfff)
+			ADD_wwi(REG_WORK4, r_ea, byte_off);
+		else if (byte_off < 0 && -byte_off <= 0xfff)
+			SUB_wwi(REG_WORK4, r_ea, -byte_off);
+		else {
+			LOAD_U32(REG_WORK1, (uae_u32)byte_off);
+			ADD_www(REG_WORK4, r_ea, REG_WORK1);
+		}
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, REG_WORK4, EX_UXTW);
+
+		if (nbytes == 1) {
+			LDRB_wXi(REG_WORK1, REG_WORK4, 0);
+			const uae_u32 mask = ((0xffffffffu << (32 - w)) >> b) >> 24;
+			if (set_flags) {
+				LSL_wwi(REG_WORK3, REG_WORK1, 24 + b);
+				const int rs = 32 - w;
+				if (rs == 0) TST_ww(REG_WORK3, REG_WORK3);
+				else { ASR_wwi(REG_WORK3, REG_WORK3, rs); TST_ww(REG_WORK3, REG_WORK3); }
+				flags_carry_inverted = false;
+			}
+			LOAD_U32(REG_WORK2, mask);
+			if (kind == 0) EOR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else if (kind == 1) BIC_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else ORR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			STRB_wXi(REG_WORK1, REG_WORK4, 0);
+		} else if (nbytes == 2) {
+			LDRH_wXi(REG_WORK1, REG_WORK4, 0);
+			REV16_ww(REG_WORK1, REG_WORK1);
+			const uae_u32 mask = ((0xffffffffu << (32 - w)) >> b) >> 16;
+			if (set_flags) {
+				LSL_wwi(REG_WORK3, REG_WORK1, 16 + b);
+				const int rs = 32 - w;
+				if (rs == 0) TST_ww(REG_WORK3, REG_WORK3);
+				else { ASR_wwi(REG_WORK3, REG_WORK3, rs); TST_ww(REG_WORK3, REG_WORK3); }
+				flags_carry_inverted = false;
+			}
+			LOAD_U32(REG_WORK2, mask);
+			if (kind == 0) EOR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else if (kind == 1) BIC_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else ORR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			REV16_ww(REG_WORK1, REG_WORK1);
+			STRH_wXi(REG_WORK1, REG_WORK4, 0);
+		} else if (nbytes == 4) {
+			LDR_wXi(REG_WORK1, REG_WORK4, 0);
+			REV_ww(REG_WORK1, REG_WORK1);
+			const uae_u32 mask = (0xffffffffu << (32 - w)) >> b;
+			if (set_flags) {
+				if (b == 0) MOV_ww(REG_WORK3, REG_WORK1);
+				else LSL_wwi(REG_WORK3, REG_WORK1, b);
+				const int rs = 32 - w;
+				if (rs == 0) TST_ww(REG_WORK3, REG_WORK3);
+				else { ASR_wwi(REG_WORK3, REG_WORK3, rs); TST_ww(REG_WORK3, REG_WORK3); }
+				flags_carry_inverted = false;
+			}
+			LOAD_U32(REG_WORK2, mask);
+			if (kind == 0) EOR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else if (kind == 1) BIC_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			else ORR_www(REG_WORK1, REG_WORK1, REG_WORK2);
+			REV_ww(REG_WORK1, REG_WORK1);
+			STR_wXi(REG_WORK1, REG_WORK4, 0);
+		} else {
+			// nbytes == 3 or 5: high word (2 or 4 bytes) + trailing byte
+			const int hi_bytes = nbytes - 1;
+			if (hi_bytes == 2) {
+				LDRH_wXi(REG_WORK1, REG_WORK4, 0);
+				REV16_ww(REG_WORK1, REG_WORK1);
+				LDRB_wXi(REG_WORK2, REG_WORK4, 2);
+				LSL_xxi(REG_WORK1, REG_WORK1, 48);
+				ORR_xxxLSLi(REG_WORK1, REG_WORK1, REG_WORK2, 40);
+			} else {
+				LDR_wXi(REG_WORK1, REG_WORK4, 0);
+				REV_ww(REG_WORK1, REG_WORK1);
+				LDRB_wXi(REG_WORK2, REG_WORK4, 4);
+				LSL_xxi(REG_WORK1, REG_WORK1, 32);
+				ORR_xxxLSLi(REG_WORK1, REG_WORK1, REG_WORK2, 24);
+			}
+			if (set_flags) {
+				if (b == 0) MOV_xx(REG_WORK3, REG_WORK1);
+				else LSL_xxi(REG_WORK3, REG_WORK1, b);
+				const int rs = 64 - w;
+				ASR_xxi(REG_WORK3, REG_WORK3, rs);
+				TST_xx(REG_WORK3, REG_WORK3);
+				flags_carry_inverted = false;
+			}
+			const uae_u64 mask64 = (0xffffffffffffffffULL << (64 - w)) >> b;
+			LOAD_U64(REG_WORK2, mask64);
+			if (kind == 0) EOR_xxx(REG_WORK1, REG_WORK1, REG_WORK2);
+			else if (kind == 1) BIC_xxx(REG_WORK1, REG_WORK1, REG_WORK2);
+			else ORR_xxx(REG_WORK1, REG_WORK1, REG_WORK2);
+			if (hi_bytes == 2) {
+				LSR_xxi(REG_WORK2, REG_WORK1, 40);
+				STRB_wXi(REG_WORK2, REG_WORK4, 2);
+				LSR_xxi(REG_WORK1, REG_WORK1, 48);
+				REV16_ww(REG_WORK1, REG_WORK1);
+				STRH_wXi(REG_WORK1, REG_WORK4, 0);
+			} else {
+				LSR_xxi(REG_WORK2, REG_WORK1, 24);
+				STRB_wXi(REG_WORK2, REG_WORK4, 4);
+				LSR_xxi(REG_WORK1, REG_WORK1, 32);
+				REV_ww(REG_WORK1, REG_WORK1);
+				STR_wXi(REG_WORK1, REG_WORK4, 0);
+			}
+		}
+	} else {
+		// Dynamic off and/or width: safe byte-by-byte RMW over exact touched bytes.
+		if (dyn_off) {
+			ASR_wwi(REG_WORK4, r_off, 3);
+			ADD_www(REG_WORK4, r_ea, REG_WORK4);
+		} else {
+			const int byte_off = (int)(offs_arg >> 3);
+			if (byte_off == 0) MOV_ww(REG_WORK4, r_ea);
+			else if (byte_off > 0 && byte_off <= 0xfff) ADD_wwi(REG_WORK4, r_ea, byte_off);
+			else { LOAD_U32(REG_WORK1, (uae_u32)byte_off); ADD_www(REG_WORK4, r_ea, REG_WORK1); }
+		}
+		ADD_xxwEX(REG_WORK1, R_MEMSTART, REG_WORK4, EX_UXTW); // X2 = host byte ptr
+
+		// W3 = width in 1..32
+		if (dyn_wid) {
+			SUB_wwi(REG_WORK2, r_wid, 1);
+			AND_ww1f(REG_WORK2, REG_WORK2);
+			ADD_wwi(REG_WORK2, REG_WORK2, 1);
+		} else {
+			MOV_wi(REG_WORK2, (uae_u32)wid_arg);
+		}
+		// W4 = bit offset b in 0..7
+		if (dyn_off) {
+			UBFX_wwii(REG_WORK3, r_off, 0, 3);
+		} else {
+			MOV_wi(REG_WORK3, (uae_u32)(offs_arg & 7));
+		}
+		// Keep b+w in bits 0..7, accum flags in W5 (only if set_flags: track OR in low byte, N in bit 31)
+		// First byte: avail = 8 - b, take = min(avail, rem_w)
+		// We have REG_WORK1(ptr), REG_WORK2(rem_w), REG_WORK3(b), REG_WORK4(scratch)
+		// Save flags state on 16-byte-aligned stack frame along with X14/X16/X17
+		// (14/16/17 are allocatable host regs, never clobber them or S1..S3 scratchregs!).
+		SUB_xxi(31, 31, 32);
+		STR_xXi(14, 31, 0);
+		STR_xXi(16, 31, 8);
+		STR_xXi(17, 31, 16);
+		if (set_flags) {
+			STR_wXi(31, 31, 24); // zero-init Z accum
+			STR_wXi(31, 31, 28); // first-byte flag + N
+		}
+		// Compute first-byte mask and loop
+		// shift_in_byte = b; rem = w
+		uae_u32* loop_top = (uae_u32*)get_target();
+		LDRB_wXi(REG_WORK4, REG_WORK1, 0);
+		// Build byte mask for [b .. min(8, b+rem)-1] MSB-first:
+		// hi_mask = (0xff >> b) & 0xff
+		// low_drop = max(0, 8 - (b + rem))
+		// m = (hi_mask >> low_drop) << low_drop
+		MOV_wi(16, 0xff);
+		LSR_www(16, 16, REG_WORK3);               // hi_mask = 0xff >> b
+		ADD_www(17, REG_WORK3, REG_WORK2);        // b + rem
+		MOV_wi(14, 8);
+		SUBS_www(14, 14, 17);                     // 8 - (b + rem)
+		CSEL_wwwc(14, 14, 31, NATIVE_CC_GT);      // low_drop = max(0, 8 - (b + rem))
+		LSR_www(16, 16, 14);
+		LSL_www(16, 16, 14);                      // W16 = byte mask
+		if (set_flags) {
+			AND_www(17, REG_WORK4, 16);           // masked original bits
+			LDR_wXi(14, 31, 24);
+			ORR_www(14, 14, 17);
+			STR_wXi(14, 31, 24);
+			LDR_wXi(14, 31, 28);
+			uae_u32* br_not_first = (uae_u32*)get_target();
+			CBNZ_wi(14, 0);
+			// First byte: N bit is at bit (7 - b)
+			LSL_www(17, REG_WORK4, REG_WORK3);
+			LSR_wwi(17, 17, 7);
+			AND_ww_imm(17, 17, 0, 0);             // bit 0 = N
+			ADD_wwi(17, 17, 2);                   // bit 1 = seen marker, bit 0 = N
+			STR_wXi(17, 31, 28);
+			write_jmp_target(br_not_first, (uintptr)get_target());
+		}
+		if (kind == 0) EOR_www(REG_WORK4, REG_WORK4, 16);
+		else if (kind == 1) BIC_www(REG_WORK4, REG_WORK4, 16);
+		else ORR_www(REG_WORK4, REG_WORK4, 16);
+		STRB_wXi(REG_WORK4, REG_WORK1, 0);
+		ADD_xxi(REG_WORK1, REG_WORK1, 1);
+		MOV_wi(14, 8);
+		SUB_www(14, 14, REG_WORK3);               // avail = 8 - b
+		MOV_wi(REG_WORK3, 0);                     // b = 0 for subsequent bytes
+		SUBS_www(REG_WORK2, REG_WORK2, 14);       // rem -= avail
+		uae_u32* br_loop = (uae_u32*)get_target();
+		BGT_i(0);
+		write_jmp_target(br_loop, (uintptr)loop_top);
+
+		if (set_flags) {
+			LDR_wXi(REG_WORK2, 31, 24); // OR of all field bits
+			LDR_wXi(REG_WORK3, 31, 28); // bit 0 = N
+			MOV_wi(REG_WORK4, 0);
+			TST_ww(REG_WORK2, REG_WORK2);
+			MOV_wish(REG_WORK1, 0x4000, 16);      // Z
+			CSEL_xxxc(REG_WORK4, REG_WORK1, REG_WORK4, NATIVE_CC_EQ);
+			TBZ_wii(REG_WORK3, 0, 2);
+			ORR_ww_imm(REG_WORK4, REG_WORK4, 1, 0); // N = bit 31
+			MSR_NZCV_x(REG_WORK4);
+			flags_carry_inverted = false;
+		}
+		LDR_xXi(17, 31, 16);
+		LDR_xXi(16, 31, 8);
+		LDR_xXi(14, 31, 0);
+		ADD_xxi(31, 31, 32);
+	}
+
+	if (dyn_wid && wid_arg != ea && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+	if (dyn_off && offs_arg != ea) unlock2(r_off);
+	unlock2(r_ea);
+}
+MENDFUNC(4,j_BFRMW_mem,(RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+
+static void emit_bcd_finish_flags(int newv_reg, int cflg_reg, int saved_nzcv_reg)
+{
+	// Bit 29 (C) = cflg
+	MOV_wish(REG_WORK1, 0x2000, 16);
+	BIC_www(saved_nzcv_reg, saved_nzcv_reg, REG_WORK1);
+	CBZ_wi(cflg_reg, 2);
+	ORR_www(saved_nzcv_reg, saved_nzcv_reg, REG_WORK1);
+	// Bit 30 (Z): sticky (clear if (newv & 0xff) != 0)
+	ANDS_ww_imm(31, newv_reg, 0, 7);
+	BEQ_i(3);
+	MOV_wish(REG_WORK1, 0x4000, 16);
+	BIC_www(saved_nzcv_reg, saved_nzcv_reg, REG_WORK1);
+	if (currprefs.cpu_model < 68040) {
+		// 68020/030: N = (newv & 0x80) != 0, V = 0
+		MOV_wish(REG_WORK1, 0x9000, 16);
+		BIC_www(saved_nzcv_reg, saved_nzcv_reg, REG_WORK1);
+		TBZ_wii(newv_reg, 7, 3);
+		MOV_wish(REG_WORK1, 0x8000, 16);
+		ORR_www(saved_nzcv_reg, saved_nzcv_reg, REG_WORK1);
+	}
+	MSR_NZCV_x(saved_nzcv_reg);
+	flags_carry_inverted = false;
+}
+
+MIDFUNC(2,jff_ABCD_b,(RW1 d, RR1 s))
+{
+	const bool s_is_d = (s == d);
+	int rx = rmw(FLAGX);
+	int rd = rmw(d);
+	int rs = s_is_d ? rd : readreg(s);
+
+	MRS_NZCV_x(REG_WORK4);
+	AND_ww_imm(REG_WORK1, rd, 0, 3);       // d & 0xf
+	AND_ww_imm(REG_WORK2, rs, 0, 3);       // s & 0xf
+	ADD_www(REG_WORK1, REG_WORK1, REG_WORK2);
+	ADD_www(REG_WORK1, REG_WORK1, rx);     // newv_lo
+
+	AND_ww_imm(REG_WORK2, rd, 28, 3);      // d & 0xf0
+	AND_ww_imm(REG_WORK3, rs, 28, 3);      // s & 0xf0
+	ADD_www(REG_WORK2, REG_WORK2, REG_WORK3);
+	ADD_www(REG_WORK2, REG_WORK2, REG_WORK1); // newv
+
+	CMP_wi(REG_WORK1, 9);
+	BLS_i(2);
+	ADD_wwi(REG_WORK2, REG_WORK2, 6);
+
+	AND_ww_imm(REG_WORK1, REG_WORK2, 28, 5); // newv & 0x3f0
+	CMP_wi(REG_WORK1, 0x90);
+	CSET_wc(REG_WORK3, NATIVE_CC_HI);      // cflg
+	CBZ_wi(REG_WORK3, 2);
+	ADD_wwi(REG_WORK2, REG_WORK2, 0x60);
+
+	MOV_ww(rx, REG_WORK3);
+	BFI_wwii(rd, REG_WORK2, 0, 8);
+	emit_bcd_finish_flags(REG_WORK2, REG_WORK3, REG_WORK4);
+
+	if (!s_is_d) unlock2(rs);
+	unlock2(rd);
+	unlock2(rx);
+}
+MENDFUNC(2,jff_ABCD_b,(RW1 d, RR1 s))
+
+MIDFUNC(2,jff_SBCD_b,(RW1 d, RR1 s))
+{
+	const bool s_is_d = (s == d);
+	int rx = rmw(FLAGX);
+	int rd = rmw(d);
+	int rs = s_is_d ? rd : readreg(s);
+
+	MRS_NZCV_x(REG_WORK4);
+	AND_ww_imm(REG_WORK1, rd, 0, 3);       // d & 0xf
+	AND_ww_imm(REG_WORK2, rs, 0, 3);       // s & 0xf
+	SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
+	SUB_www(REG_WORK1, REG_WORK1, rx);     // newv_lo
+
+	AND_ww_imm(REG_WORK2, rd, 28, 3);      // d & 0xf0
+	AND_ww_imm(REG_WORK3, rs, 28, 3);      // s & 0xf0
+	SUB_www(REG_WORK2, REG_WORK2, REG_WORK3);
+	ADD_www(REG_WORK2, REG_WORK2, REG_WORK1); // newv
+
+	MOV_wi(REG_WORK3, 0);                  // bcd
+	AND_ww_imm(REG_WORK1, REG_WORK1, 28, 3); // newv_lo & 0xf0
+	CBZ_wi(REG_WORK1, 3);
+	SUB_wwi(REG_WORK2, REG_WORK2, 6);
+	MOV_wi(REG_WORK3, 6);
+	ORR_www(REG_WORK4, REG_WORK4, REG_WORK3); // pack bcd (0 or 6) in bits 0..3
+
+	AND_ww_imm(REG_WORK1, rd, 0, 7);       // d & 0xff
+	AND_ww_imm(REG_WORK3, rs, 0, 7);       // s & 0xff
+	SUB_www(REG_WORK1, REG_WORK1, REG_WORK3);
+	SUB_www(REG_WORK1, REG_WORK1, rx);     // (d&0xff)-(s&0xff)-x
+	TBZ_wii(REG_WORK1, 8, 2);
+	SUB_wwi(REG_WORK2, REG_WORK2, 0x60);
+
+	AND_ww_imm(REG_WORK3, REG_WORK4, 0, 3); // unpack bcd
+	SUB_www(REG_WORK1, REG_WORK1, REG_WORK3); // - bcd
+	UBFX_wwii(REG_WORK3, REG_WORK1, 8, 2);
+	CMP_wi(REG_WORK3, 0);
+	CSET_wc(REG_WORK3, NATIVE_CC_NE);      // cflg
+
+	MOV_ww(rx, REG_WORK3);
+	BFI_wwii(rd, REG_WORK2, 0, 8);
+	emit_bcd_finish_flags(REG_WORK2, REG_WORK3, REG_WORK4);
+
+	if (!s_is_d) unlock2(rs);
+	unlock2(rd);
+	unlock2(rx);
+}
+MENDFUNC(2,jff_SBCD_b,(RW1 d, RR1 s))
+
+MIDFUNC(1,jff_NBCD_b,(RW1 d))
+{
+	int rx = rmw(FLAGX);
+	int rd = rmw(d);
+
+	MRS_NZCV_x(REG_WORK4);
+	AND_ww_imm(REG_WORK1, rd, 0, 3);
+	NEG_ww(REG_WORK1, REG_WORK1);
+	SUB_www(REG_WORK1, REG_WORK1, rx);
+	AND_ww_imm(REG_WORK1, REG_WORK1, 0, 15); // (uae_u16)newv_lo
+
+	AND_ww_imm(REG_WORK2, rd, 28, 3);
+	NEG_ww(REG_WORK2, REG_WORK2);          // newv_hi
+
+	CMP_wi(REG_WORK1, 9);
+	BLS_i(2);
+	SUB_wwi(REG_WORK1, REG_WORK1, 6);
+	ADD_www(REG_WORK2, REG_WORK2, REG_WORK1); // newv
+
+	AND_ww_imm(REG_WORK1, REG_WORK2, 28, 4); // newv & 0x1f0
+	CMP_wi(REG_WORK1, 0x90);
+	CSET_wc(REG_WORK3, NATIVE_CC_HI);      // cflg
+	CBZ_wi(REG_WORK3, 2);
+	SUB_wwi(REG_WORK2, REG_WORK2, 0x60);
+
+	MOV_ww(rx, REG_WORK3);
+	BFI_wwii(rd, REG_WORK2, 0, 8);
+	emit_bcd_finish_flags(REG_WORK2, REG_WORK3, REG_WORK4);
+
+	unlock2(rd);
+	unlock2(rx);
+}
+MENDFUNC(1,jff_NBCD_b,(RW1 d))
+
+/* size_flags: bits 0..1 = size (0=B,1=W,2=L), bit 2 = set_flags */
+MIDFUNC(4,j_CAS,(RW4 dc, RR4 du, RR4 ea, IM8 size_flags))
+{
+	const int sz = size_flags & 3;
+	const bool set_flags = (size_flags & 4) != 0;
+	const bool du_is_dc = (du == dc);
+	const bool ea_is_dc = (ea == dc);
+	const bool ea_is_du = (ea == du);
+
+	int rdc = rmw(dc);
+	int rdu = du_is_dc ? rdc : readreg(du);
+	int rea = ea_is_dc ? rdc : (ea_is_du ? rdu : readreg(ea));
+
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK4, rea, 0, 24);
+		ADD_xxx(REG_WORK4, R_MEMSTART, REG_WORK4);
+	} else {
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, rea, EX_UXTW);
+	}
+
+	if (sz == 0) {
+		LDRB_wXi(REG_WORK1, REG_WORK4, 0);
+		LSL_wwi(REG_WORK2, REG_WORK1, 24);
+		SUBS_wwwLSLi(REG_WORK2, REG_WORK2, rdc, 24);
+	} else if (sz == 1) {
+		LDRH_wXi(REG_WORK1, REG_WORK4, 0);
+		REV16_ww(REG_WORK1, REG_WORK1);
+		LSL_wwi(REG_WORK2, REG_WORK1, 16);
+		SUBS_wwwLSLi(REG_WORK2, REG_WORK2, rdc, 16);
+	} else {
+		LDR_wXi(REG_WORK1, REG_WORK4, 0);
+		REV_ww(REG_WORK1, REG_WORK1);
+		CMP_ww(REG_WORK1, rdc);
+	}
+	if (set_flags)
+		flags_carry_inverted = true;
+
+	uae_u32* br_ne = (uae_u32*)get_target();
+	BNE_i(0);
+	if (sz == 0) {
+		STRB_wXi(rdu, REG_WORK4, 0);
+	} else if (sz == 1) {
+		REV16_ww(REG_WORK2, rdu);
+		STRH_wXi(REG_WORK2, REG_WORK4, 0);
+	} else {
+		REV_ww(REG_WORK2, rdu);
+		STR_wXi(REG_WORK2, REG_WORK4, 0);
+	}
+	uae_u32* br_end = (uae_u32*)get_target();
+	B_i(0);
+
+	write_jmp_target(br_ne, (uintptr)get_target());
+	if (sz == 0) BFI_wwii(rdc, REG_WORK1, 0, 8);
+	else if (sz == 1) BFI_wwii(rdc, REG_WORK1, 0, 16);
+	else MOV_ww(rdc, REG_WORK1);
+
+	write_jmp_target(br_end, (uintptr)get_target());
+	if (!ea_is_dc && !ea_is_du) unlock2(rea);
+	if (!du_is_dc) unlock2(rdu);
+	unlock2(rdc);
+}
+MENDFUNC(4,j_CAS,(RW4 dc, RR4 du, RR4 ea, IM8 size_flags))
+
+MIDFUNC(7,j_CAS2,(RW4 dc1, RW4 dc2, RR4 du1, RR4 du2, RR4 ea1, RR4 ea2, IM8 size_flags))
+{
+	const int sz = size_flags & 3; // 1=W, 2=L
+	const bool set_flags = (size_flags & 4) != 0;
+
+	// Save all 6 inputs into scratchregs or use host regs carefully (max 6 vregs).
+	int rdc1 = rmw(dc1);
+	int rdc2 = (dc2 == dc1) ? rdc1 : rmw(dc2);
+	int rdu1 = (du1 == dc1) ? rdc1 : ((du1 == dc2) ? rdc2 : readreg(du1));
+	int rdu2 = (du2 == dc1) ? rdc1 : ((du2 == dc2) ? rdc2 : ((du2 == du1) ? rdu1 : readreg(du2)));
+	int rea1 = (ea1 == dc1) ? rdc1 : ((ea1 == dc2) ? rdc2 : ((ea1 == du1) ? rdu1 : ((ea1 == du2) ? rdu2 : readreg(ea1))));
+	int rea2 = (ea2 == dc1) ? rdc1 : ((ea2 == dc2) ? rdc2 : ((ea2 == du1) ? rdu1 : ((ea2 == du2) ? rdu2 : ((ea2 == ea1) ? rea1 : readreg(ea2)))));
+
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK3, rea1, 0, 24);
+		ADD_xxx(REG_WORK3, R_MEMSTART, REG_WORK3);
+		UBFIZ_xxii(REG_WORK4, rea2, 0, 24);
+		ADD_xxx(REG_WORK4, R_MEMSTART, REG_WORK4);
+	} else {
+		ADD_xxwEX(REG_WORK3, R_MEMSTART, rea1, EX_UXTW);
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, rea2, EX_UXTW);
+	}
+
+	if (sz == 1) {
+		LDRH_wXi(REG_WORK1, REG_WORK3, 0);
+		REV16_ww(REG_WORK1, REG_WORK1);
+		LDRH_wXi(REG_WORK2, REG_WORK4, 0);
+		REV16_ww(REG_WORK2, REG_WORK2);
+		LSL_wwi(REG_WORK3, REG_WORK1, 16);
+		SUBS_wwwLSLi(REG_WORK3, REG_WORK3, rdc1, 16);
+	} else {
+		LDR_wXi(REG_WORK1, REG_WORK3, 0);
+		REV_ww(REG_WORK1, REG_WORK1);
+		LDR_wXi(REG_WORK2, REG_WORK4, 0);
+		REV_ww(REG_WORK2, REG_WORK2);
+		CMP_ww(REG_WORK1, rdc1);
+	}
+	uae_u32* br_ne1 = (uae_u32*)get_target();
+	BNE_i(0);
+
+	if (sz == 1) {
+		LSL_wwi(REG_WORK3, REG_WORK2, 16);
+		SUBS_wwwLSLi(REG_WORK3, REG_WORK3, rdc2, 16);
+	} else {
+		CMP_ww(REG_WORK2, rdc2);
+	}
+	uae_u32* br_ne2 = (uae_u32*)get_target();
+	BNE_i(0);
+
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK3, rea1, 0, 24);
+		ADD_xxx(REG_WORK3, R_MEMSTART, REG_WORK3);
+	} else {
+		ADD_xxwEX(REG_WORK3, R_MEMSTART, rea1, EX_UXTW);
+	}
+	if (sz == 1) {
+		REV16_ww(REG_WORK1, rdu2);
+		STRH_wXi(REG_WORK1, REG_WORK4, 0);
+		REV16_ww(REG_WORK1, rdu1);
+		STRH_wXi(REG_WORK1, REG_WORK3, 0);
+	} else {
+		REV_ww(REG_WORK1, rdu2);
+		STR_wXi(REG_WORK1, REG_WORK4, 0);
+		REV_ww(REG_WORK1, rdu1);
+		STR_wXi(REG_WORK1, REG_WORK3, 0);
+	}
+	uae_u32* br_end = (uae_u32*)get_target();
+	B_i(0);
+
+	write_jmp_target(br_ne1, (uintptr)get_target());
+	write_jmp_target(br_ne2, (uintptr)get_target());
+	if (currprefs.cpu_model >= 68040) {
+		if (sz == 1) { BFI_wwii(rdc1, REG_WORK1, 0, 16); BFI_wwii(rdc2, REG_WORK2, 0, 16); }
+		else { MOV_ww(rdc1, REG_WORK1); MOV_ww(rdc2, REG_WORK2); }
+	} else {
+		if (sz == 1) { BFI_wwii(rdc2, REG_WORK2, 0, 16); BFI_wwii(rdc1, REG_WORK1, 0, 16); }
+		else { MOV_ww(rdc2, REG_WORK2); MOV_ww(rdc1, REG_WORK1); }
+	}
+
+	write_jmp_target(br_end, (uintptr)get_target());
+	if (set_flags)
+		flags_carry_inverted = true;
+
+	if (ea2 != dc1 && ea2 != dc2 && ea2 != du1 && ea2 != du2 && ea2 != ea1) unlock2(rea2);
+	if (ea1 != dc1 && ea1 != dc2 && ea1 != du1 && ea1 != du2) unlock2(rea1);
+	if (du2 != dc1 && du2 != dc2 && du2 != du1) unlock2(rdu2);
+	if (du1 != dc1 && du1 != dc2) unlock2(rdu1);
+	if (dc2 != dc1) unlock2(rdc2);
+	unlock2(rdc1);
+}
+MENDFUNC(7,j_CAS2,(RW4 dc1, RW4 dc2, RR4 du1, RR4 du2, RR4 ea1, RR4 ea2, IM8 size_flags))
+
+/* mode: bits 0..1 = size (0=B,1=W,2=L), bit 2 = is_areg, bit 3 = is_chk2, bit 4 = set_flags */
+MIDFUNC(3,j_CHK2,(RR4 reg, RR4 ea, IM8 mode))
+{
+	const int sz = mode & 3;
+	const bool is_areg = (mode & 4) != 0;
+	const bool is_chk2 = (mode & 8) != 0;
+	const bool set_flags = (mode & 16) != 0;
+	const bool ea_is_reg = (ea == reg);
+
+	int rreg = readreg(reg);
+	int rea = ea_is_reg ? rreg : readreg(ea);
+
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK4, rea, 0, 24);
+		ADD_xxx(REG_WORK4, R_MEMSTART, REG_WORK4);
+	} else {
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, rea, EX_UXTW);
+	}
+
+	if (sz == 0) {
+		LDRB_wXi(REG_WORK1, REG_WORK4, 0);
+		SXTB_ww(REG_WORK1, REG_WORK1);
+		LDRB_wXi(REG_WORK2, REG_WORK4, 1);
+		SXTB_ww(REG_WORK2, REG_WORK2);
+		if (is_areg) MOV_ww(REG_WORK3, rreg);
+		else SXTB_ww(REG_WORK3, rreg);
+	} else if (sz == 1) {
+		LDRH_wXi(REG_WORK1, REG_WORK4, 0);
+		REV16_ww(REG_WORK1, REG_WORK1);
+		SXTH_ww(REG_WORK1, REG_WORK1);
+		LDRH_wXi(REG_WORK2, REG_WORK4, 2);
+		REV16_ww(REG_WORK2, REG_WORK2);
+		SXTH_ww(REG_WORK2, REG_WORK2);
+		if (is_areg) MOV_ww(REG_WORK3, rreg);
+		else SXTH_ww(REG_WORK3, rreg);
+	} else {
+		LDR_wXi(REG_WORK1, REG_WORK4, 0);
+		REV_ww(REG_WORK1, REG_WORK1);
+		LDR_wXi(REG_WORK2, REG_WORK4, 4);
+		REV_ww(REG_WORK2, REG_WORK2);
+		MOV_ww(REG_WORK3, rreg);
+	}
+
+	if (set_flags) {
+		MRS_NZCV_x(REG_WORK4);
+		AND_ww_imm(REG_WORK4, REG_WORK4, 1, 29); // clear Z|C (~0x60000000 = 0x9fffffff)
+	}
+
+	CMP_ww(REG_WORK3, REG_WORK1);
+	uae_u32* br_eq1 = (uae_u32*)get_target();
+	BEQ_i(0);
+	CMP_ww(REG_WORK3, REG_WORK2);
+	uae_u32* br_eq2 = (uae_u32*)get_target();
+	BEQ_i(0);
+
+	CMP_ww(REG_WORK1, REG_WORK2);
+	uae_u32* br_wrap = (uae_u32*)get_target();
+	BGT_i(0);
+	// lower <= upper: out if reg < lower || reg > upper
+	CMP_ww(REG_WORK3, REG_WORK1);
+	uae_u32* br_oob1 = (uae_u32*)get_target();
+	BLT_i(0);
+	CMP_ww(REG_WORK3, REG_WORK2);
+	uae_u32* br_oob2 = (uae_u32*)get_target();
+	BGT_i(0);
+	uae_u32* br_in1 = (uae_u32*)get_target();
+	B_i(0);
+
+	// lower > upper: in if reg <= upper || reg >= lower
+	write_jmp_target(br_wrap, (uintptr)get_target());
+	CMP_ww(REG_WORK3, REG_WORK2);
+	uae_u32* br_in2 = (uae_u32*)get_target();
+	BLE_i(0);
+	CMP_ww(REG_WORK3, REG_WORK1);
+	uae_u32* br_in3 = (uae_u32*)get_target();
+	BGE_i(0);
+
+	// out of bounds
+	write_jmp_target(br_oob1, (uintptr)get_target());
+	write_jmp_target(br_oob2, (uintptr)get_target());
+	if (set_flags) {
+		ORR_ww_imm(REG_WORK4, REG_WORK4, 3, 0); // C=1 (0x20000000)
+	}
+	if (is_chk2) {
+		MOV_wi(REG_WORK1, 6);
+		STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_exception));
+	}
+	uae_u32* br_end1 = (uae_u32*)get_target();
+	B_i(0);
+
+	write_jmp_target(br_eq1, (uintptr)get_target());
+	write_jmp_target(br_eq2, (uintptr)get_target());
+	if (set_flags) {
+		ORR_ww_imm(REG_WORK4, REG_WORK4, 2, 0); // Z=1 (0x40000000)
+	}
+
+	write_jmp_target(br_in1, (uintptr)get_target());
+	write_jmp_target(br_in2, (uintptr)get_target());
+	write_jmp_target(br_in3, (uintptr)get_target());
+	write_jmp_target(br_end1, (uintptr)get_target());
+	if (set_flags) {
+		MSR_NZCV_x(REG_WORK4);
+		flags_carry_inverted = false;
+	}
+
+	if (!ea_is_reg) unlock2(rea);
+	unlock2(rreg);
+}
+MENDFUNC(3,j_CHK2,(RR4 reg, RR4 ea, IM8 mode))
 #endif
 
 /*
@@ -4038,8 +4818,13 @@ MIDFUNC(2,jnf_EOR_l_imm,(RW4 d, IM32 v))
 
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	EOR_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		EOR_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		EOR_www(d, d, REG_WORK1);
+	}
 
 	unlock2(d);
 }
@@ -4154,8 +4939,13 @@ MIDFUNC(2,jff_EOR_l_imm,(RW4 d, IM32 v))
 {
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	EOR_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		EOR_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		EOR_www(d, d, REG_WORK1);
+	}
 	TST_ww(d, d);
 
 	flags_carry_inverted = false;
@@ -5388,6 +6178,50 @@ MIDFUNC(3,jnf_MVMEL_l,(W4 d, RR4 s, IM8 offset))
 }
 MENDFUNC(3,jnf_MVMEL_l,(W4 d, RR4 s, IM8 offset))
 
+#ifdef CPU_AARCH64
+MIDFUNC(4,jnf_MVMEL_l2,(W4 d1, W4 d2, RR4 s, IM8 offset))
+{
+	const bool d1_is_s = (d1 == s);
+	const bool d2_is_s = (d2 == s);
+	const bool d1_reg = d1_is_s || isconst(d1) || isinreg(d1);
+	const bool d2_reg = d2_is_s || isconst(d2) || isinreg(d2);
+
+	s = readreg(s);
+	LDUR_xXi(REG_WORK1, s, offset);
+	REV32_xx(REG_WORK1, REG_WORK1);
+
+	if (!d1_reg && !d2_reg && d2 == d1 + 1 && d1 < 15) {
+		STUR_xXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)d1 * 4);
+		unlock2(s);
+		return;
+	}
+
+	if (d1_is_s || d2_is_s)
+		unlock2(s);
+
+	if (d1_reg) {
+		int r1 = writereg(d1);
+		MOV_ww(r1, REG_WORK1);
+		unlock2(r1);
+	} else {
+		STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)d1 * 4);
+	}
+
+	LSR_xxi(REG_WORK2, REG_WORK1, 32);
+	if (d2_reg) {
+		int r2 = writereg(d2);
+		MOV_ww(r2, REG_WORK2);
+		unlock2(r2);
+	} else {
+		STR_wXi(REG_WORK2, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)d2 * 4);
+	}
+
+	if (!d1_is_s && !d2_is_s)
+		unlock2(s);
+}
+MENDFUNC(4,jnf_MVMEL_l2,(W4 d1, W4 d2, RR4 s, IM8 offset))
+#endif
+
 /*
  * MVMLE
  *
@@ -5430,6 +6264,56 @@ MIDFUNC(3,jnf_MVMLE_l,(RR4 d, RR4 s, IM8 offset))
 	}
 }
 MENDFUNC(3,jnf_MVMLE_l,(RR4 d, RR4 s, IM8 offset))
+
+#ifdef CPU_AARCH64
+MIDFUNC(4,jnf_MVMLE_l2,(RR4 d, RR4 s1, RR4 s2, IM8 offset))
+{
+	const bool s1_is_d = (s1 == d);
+	const bool s2_is_d = (s2 == d);
+	const bool s1_mem = !s1_is_d && !isconst(s1) && !isinreg(s1);
+	const bool s2_mem = !s2_is_d && !isconst(s2) && !isinreg(s2);
+
+	if (s1_mem && s2_mem && s2 == s1 + 1 && s1 < 15) {
+		d = readreg(d);
+		LDUR_xXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)s1 * 4);
+		REV32_xx(REG_WORK1, REG_WORK1);
+		STUR_xXi(REG_WORK1, d, offset);
+		unlock2(d);
+		return;
+	}
+
+	d = readreg(d);
+	if (s1_is_d) {
+		MOV_ww(REG_WORK1, d);
+	} else if (isconst(s1)) {
+		LOAD_U32(REG_WORK1, live.state[s1].val);
+	} else if (isinreg(s1)) {
+		int r1 = readreg(s1);
+		MOV_ww(REG_WORK1, r1);
+		unlock2(r1);
+	} else {
+		LDR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)s1 * 4);
+	}
+
+	if (s2_is_d) {
+		MOV_ww(REG_WORK2, d);
+	} else if (isconst(s2)) {
+		LOAD_U32(REG_WORK2, live.state[s2].val);
+	} else if (isinreg(s2)) {
+		int r2 = readreg(s2);
+		MOV_ww(REG_WORK2, r2);
+		unlock2(r2);
+	} else {
+		LDR_wXi(REG_WORK2, R_REGSTRUCT, offsetof(struct regstruct, regs) + (uintptr)s2 * 4);
+	}
+
+	ORR_xxxLSLi(REG_WORK1, REG_WORK1, REG_WORK2, 32);
+	REV32_xx(REG_WORK1, REG_WORK1);
+	STUR_xXi(REG_WORK1, d, offset);
+	unlock2(d);
+}
+MENDFUNC(4,jnf_MVMLE_l2,(RR4 d, RR4 s1, RR4 s2, IM8 offset))
+#endif
 
 /*
  * MOVE16
@@ -6199,8 +7083,13 @@ MIDFUNC(2,jnf_OR_l_imm,(RW4 d, IM32 v))
 
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	ORR_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		ORR_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		ORR_www(d, d, REG_WORK1);
+	}
 
 	unlock2(d);
 }
@@ -6315,8 +7204,13 @@ MIDFUNC(2,jff_OR_l_imm,(RW4 d, IM32 v))
 {
 	d = rmw(d);
 
-	LOAD_U32(REG_WORK1, v);
-	ORR_www(d, d, REG_WORK1);
+	uae_u32 immr, imms;
+	if (try_encode_arm64_bitmask32((uae_u32)v, immr, imms)) {
+		ORR_ww_imm(d, d, immr, imms);
+	} else {
+		LOAD_U32(REG_WORK1, v);
+		ORR_www(d, d, REG_WORK1);
+	}
 	TST_ww(d, d);
 
 	flags_carry_inverted = false;
@@ -7748,8 +8642,16 @@ MIDFUNC(2,jnf_SUB_l_imm,(RW2 d, IM32 v))
 
 	d = rmw(d);
 
-	if(v >= 0 && v < 4096) {
-		SUB_wwi(d, d, v);
+	const uae_u32 uv = (uae_u32)v;
+	const uae_u32 neg = 0u - uv;
+	if (uv <= 0xfffu) {
+		SUB_wwi(d, d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		SUB_wwish(d, d, uv >> 12, 1);
+	} else if (neg <= 0xfffu) {
+		ADD_wwi(d, d, neg);
+	} else if ((neg & 0xfffu) == 0 && (neg >> 12) <= 0xfffu) {
+		ADD_wwish(d, d, neg >> 12, 1);
 	} else {
 		LOAD_U32(REG_WORK1, v);
 		SUB_www(d, d, REG_WORK1);
@@ -7850,8 +8752,11 @@ MIDFUNC(2,jff_SUB_l_imm,(RW4 d, IM32 v))
 {
 	d = rmw(d);
 
-	if(v >= 0 && v < 4096) {
-		SUBS_wwi(d, d, v);
+	const uae_u32 uv = (uae_u32)v;
+	if (uv <= 0xfffu) {
+		SUBS_wwi(d, d, uv);
+	} else if ((uv & 0xfffu) == 0 && (uv >> 12) <= 0xfffu) {
+		SUBS_wwish(d, d, uv >> 12, 1);
 	} else {
 		LOAD_U32(REG_WORK1, v);
 		SUBS_www(d, d, REG_WORK1);
@@ -8273,6 +9178,13 @@ MENDFUNC(1,jff_TST_l,(RR4 s))
  */
 MIDFUNC(2,jnf_MEM_WRITE_OFF_b,(RR4 adr, RR4 b))
 {
+	if (isconst(adr) && live.state[adr].val <= 4095u) {
+		const uae_u32 off = live.state[adr].val;
+		b = readreg(b);
+		STRB_wXi(b, R_MEMSTART, off);
+		unlock2(b);
+		return;
+	}
 	adr = readreg(adr);
 	b = readreg(b);
 
@@ -8285,6 +9197,14 @@ MENDFUNC(2,jnf_MEM_WRITE_OFF_b,(RR4 adr, RR4 b))
 
 MIDFUNC(2,jnf_MEM_WRITE_OFF_w,(RR4 adr, RR4 w))
 {
+	if (isconst(adr) && live.state[adr].val <= 8190u && (live.state[adr].val & 1u) == 0) {
+		const uae_u32 off = live.state[adr].val;
+		w = readreg(w);
+		REV16_ww(REG_WORK1, w);
+		STRH_wXi(REG_WORK1, R_MEMSTART, off);
+		unlock2(w);
+		return;
+	}
 	adr = readreg(adr);
 	w = readreg(w);
 
@@ -8298,6 +9218,14 @@ MENDFUNC(2,jnf_MEM_WRITE_OFF_w,(RR4 adr, RR4 w))
 
 MIDFUNC(2,jnf_MEM_WRITE_OFF_l,(RR4 adr, RR4 l))
 {
+	if (isconst(adr) && live.state[adr].val <= 16380u && (live.state[adr].val & 3u) == 0) {
+		const uae_u32 off = live.state[adr].val;
+		l = readreg(l);
+		REV_ww(REG_WORK1, l);
+		STR_wXi(REG_WORK1, R_MEMSTART, off);
+		unlock2(l);
+		return;
+	}
 	adr = readreg(adr);
 	l = readreg(l);
 
@@ -8312,6 +9240,13 @@ MENDFUNC(2,jnf_MEM_WRITE_OFF_l,(RR4 adr, RR4 l))
 
 MIDFUNC(2,jnf_MEM_READ_OFF_b,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && live.state[adr].val <= 4095u) {
+		const uae_u32 off = live.state[adr].val;
+		d = writereg(d);
+		LDRB_wXi(d, R_MEMSTART, off);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
@@ -8324,6 +9259,14 @@ MENDFUNC(2,jnf_MEM_READ_OFF_b,(W4 d, RR4 adr))
 
 MIDFUNC(2,jnf_MEM_READ_OFF_w,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && live.state[adr].val <= 8190u && (live.state[adr].val & 1u) == 0) {
+		const uae_u32 off = live.state[adr].val;
+		d = writereg(d);
+		LDRH_wXi(REG_WORK1, R_MEMSTART, off);
+		REV16_ww(d, REG_WORK1);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
@@ -8337,6 +9280,14 @@ MENDFUNC(2,jnf_MEM_READ_OFF_w,(W4 d, RR4 adr))
 
 MIDFUNC(2,jnf_MEM_READ_OFF_l,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && live.state[adr].val <= 16380u && (live.state[adr].val & 3u) == 0) {
+		const uae_u32 off = live.state[adr].val;
+		d = writereg(d);
+		LDR_wXi(REG_WORK1, R_MEMSTART, off);
+		REV_ww(d, REG_WORK1);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
@@ -8351,6 +9302,13 @@ MENDFUNC(2,jnf_MEM_READ_OFF_l,(W4 d, RR4 adr))
 
 MIDFUNC(2,jnf_MEM_WRITE24_OFF_b,(RR4 adr, RR4 b))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 4095u) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		b = readreg(b);
+		STRB_wXi(b, R_MEMSTART, off);
+		unlock2(b);
+		return;
+	}
 	adr = readreg(adr);
 	b = readreg(b);
 
@@ -8364,6 +9322,14 @@ MENDFUNC(2,jnf_MEM_WRITE24_OFF_b,(RR4 adr, RR4 b))
 
 MIDFUNC(2,jnf_MEM_WRITE24_OFF_w,(RR4 adr, RR4 w))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 8190u && (live.state[adr].val & 1u) == 0) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		w = readreg(w);
+		REV16_ww(REG_WORK3, w);
+		STRH_wXi(REG_WORK3, R_MEMSTART, off);
+		unlock2(w);
+		return;
+	}
 	adr = readreg(adr);
 	w = readreg(w);
 
@@ -8378,6 +9344,14 @@ MENDFUNC(2,jnf_MEM_WRITE24_OFF_w,(RR4 adr, RR4 w))
 
 MIDFUNC(2,jnf_MEM_WRITE24_OFF_l,(RR4 adr, RR4 l))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 16380u && (live.state[adr].val & 3u) == 0) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		l = readreg(l);
+		REV_ww(REG_WORK3, l);
+		STR_wXi(REG_WORK3, R_MEMSTART, off);
+		unlock2(l);
+		return;
+	}
 	adr = readreg(adr);
 	l = readreg(l);
 
@@ -8393,6 +9367,13 @@ MENDFUNC(2,jnf_MEM_WRITE24_OFF_l,(RR4 adr, RR4 l))
 
 MIDFUNC(2,jnf_MEM_READ24_OFF_b,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 4095u) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		d = writereg(d);
+		LDRB_wXi(d, R_MEMSTART, off);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
@@ -8406,6 +9387,14 @@ MENDFUNC(2,jnf_MEM_READ24_OFF_b,(W4 d, RR4 adr))
 
 MIDFUNC(2,jnf_MEM_READ24_OFF_w,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 8190u && (live.state[adr].val & 1u) == 0) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		d = writereg(d);
+		LDRH_wXi(REG_WORK1, R_MEMSTART, off);
+		REV16_ww(d, REG_WORK1);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
@@ -8420,6 +9409,14 @@ MENDFUNC(2,jnf_MEM_READ24_OFF_w,(W4 d, RR4 adr))
 
 MIDFUNC(2,jnf_MEM_READ24_OFF_l,(W4 d, RR4 adr))
 {
+	if (isconst(adr) && (live.state[adr].val & 0x00ffffffu) <= 16380u && (live.state[adr].val & 3u) == 0) {
+		const uae_u32 off = live.state[adr].val & 0x00ffffffu;
+		d = writereg(d);
+		LDR_wXi(d, R_MEMSTART, off);
+		REV_ww(d, d);
+		unlock2(d);
+		return;
+	}
 	adr = readreg(adr);
 	d = writereg(d);
 
