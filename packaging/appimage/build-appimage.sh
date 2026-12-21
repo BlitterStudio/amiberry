@@ -196,6 +196,7 @@ cmake --build "$build_dir" --parallel "$jobs"
 appdir="$build_dir/AppDir"
 rm -rf -- "$appdir"
 mkdir -p "$appdir"
+printf '%s\n' 'Staging Amiberry with CAPSImage, FloppyBridge and QEMU-UAE'
 DESTDIR="$appdir" cmake --install "$build_dir"
 
 metadata_dir="$build_dir/appimage-metadata"
