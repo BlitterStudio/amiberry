@@ -50,7 +50,7 @@ permissions:
 
 env:
   QEMU_UAE_RELEASE_REPO: BlitterStudio/amiberry-qemu-uae
-  QEMU_UAE_RELEASE_TAG: v11.1.4-amiberry.2
+  QEMU_UAE_RELEASE_TAG: v11.2.0-amiberry.1
   GH_TOKEN: ${{ github.token }}
   # SDL3 and SDL3_image built by setup-sdl where the distribution has no
   # packages; the packages built this way bundle them.
@@ -574,17 +574,24 @@ jobs:
 
           # Disk image services and Spotlight can briefly hold the image busy.
           hdiutil_retry() {
-            local attempt
+            local attempt status delay
             for attempt in 1 2 3 4 5; do
               if hdiutil "$@"; then
                 return 0
+              else
+                status=$?
+              fi
+              if [ "$1" = detach ] && [ "$status" -ne 16 ]; then
+                return "$status"
               fi
               if [ "$attempt" -lt 5 ]; then
-                sleep $((attempt * 5))
+                delay=$((attempt * 5))
+                echo "hdiutil $1 failed (status $status); retrying in ${delay}s" >&2
+                sleep "$delay"
               fi
             done
             echo "hdiutil $1 failed after 5 attempts" >&2
-            return 1
+            return "$status"
           }
 
           # Create a writable DMG, apply Finder layout/background, then compress.
@@ -595,7 +602,16 @@ jobs:
           DEVICE=""
 
           detach_dmg() {
-            hdiutil_retry detach "$1" || hdiutil detach -force "$1"
+            local status
+            if hdiutil_retry detach "$1"; then
+              return 0
+            else
+              status=$?
+            fi
+            if [ "$status" -ne 16 ]; then
+              return "$status"
+            fi
+            hdiutil detach -force "$1"
           }
 
           cleanup() {
@@ -612,9 +628,8 @@ jobs:
           fi
 
           osascript packaging/dmg/AppDMGSetup.scpt "Amiberry"
-          detach_dmg "$DEVICE"
-          DEVICE=""
           trap - EXIT
+          detach_dmg "$DEVICE"
 
           hdiutil_retry convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "${DMG_NAME}.dmg"
           rm -f "$RW_DMG"
