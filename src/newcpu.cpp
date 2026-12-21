@@ -7838,6 +7838,63 @@ static void m68k_run_jit(void)
 				if (currprefs.ppc_mode)
 					uae_vm_jit_write_protect(true);
 #endif
+				if (regs.stopped && !jit_needs_interpreter()
+					&& !currprefs.cpu_compatible && !currprefs.cpu_cycle_exact
+					&& !currprefs.cpu_memory_cycle_exact
+#ifdef DEBUGGER
+					&& !debugging
+#endif
+				) {
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+					jit_in_compiled_code = false;
+#endif
+					if (regs.spcflags) {
+						if (do_specialties(0)) {
+							STOPTRY;
+							return;
+						}
+					}
+					bool handled = !regs.stopped;
+					if (regs.stopped && !regs.spcflags) {
+						handled = true;
+						// Every pass advances time before polling pending
+						// UAE interrupts so a masked request cannot spin
+						// without advancing chipset cycles.
+						do {
+							const evt_t max_step = eventtab[ev_sync].active ? 256 * CYCLE_UNIT : 8 * CYCLE_UNIT;
+							evt_t diff = nextevent - currcycle;
+							if (diff < 4 * CYCLE_UNIT)
+								diff = 4 * CYCLE_UNIT;
+							else if (diff > max_step)
+								diff = max_step;
+							do_cycles(static_cast<int>(diff));
+#ifdef WITH_PPC
+							if (ppc_state)
+								ppc_interrupt(intlev());
+#endif
+							if (atomic_read(&uae_int_requested) || atomic_read(&uae_interrupt)) {
+								check_uae_int_request();
+							}
+						} while (regs.stopped && !regs.spcflags);
+						if (regs.spcflags) {
+							if (do_specialties(0)) {
+								STOPTRY;
+								return;
+							}
+						}
+					}
+					if (handled) {
+						if (jit_interpret_special())
+							return;
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+						jit_in_compiled_code = true;
+#endif
+						continue;
+					}
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+					jit_in_compiled_code = true;
+#endif
+				}
 				((compiled_handler*)(pushall_call_handler))();
 				/* Check for pending exception from SIGSEGV handler (x86-64) */
 #if defined(CPU_x86_64) || defined(_M_AMD64)
