@@ -480,7 +480,7 @@ if(ANDROID)
         FetchContent_Declare(
             portmidi
             GIT_REPOSITORY https://github.com/PortMidi/portmidi.git
-            GIT_TAG        v2.0.4
+            GIT_TAG        v2.0.8
             # FetchContent may download a tarball snapshot. Don't rely on git being available
             # in <SOURCE_DIR>. Apply Android fixes via a deterministic CMake script.
             PATCH_COMMAND  ${CMAKE_COMMAND} -E echo "Fixing PortMidi for Android" &&
@@ -707,7 +707,7 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
         FetchContent_Declare(
             portmidi
             GIT_REPOSITORY https://github.com/PortMidi/portmidi.git
-            GIT_TAG        v2.0.4
+            GIT_TAG        v2.0.8
         )
         # PortMidi puts CMAKE_OSX_DEPLOYMENT_TARGET 10.9 in the cache when
         # it is not there, and the next configure would then build all of
