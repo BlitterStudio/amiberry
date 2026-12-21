@@ -68,6 +68,13 @@ amiberry_actions::action_queue& queue()
 unsigned long emulation_requests = 0; // resets, quits and state loads executed
 bool pause_after_gui = false;         // a PAUSE executed while the GUI held its pause
 
+int pending_reset_type()
+{
+	// The chipset flips the sign before the CPU loop consumes the reset.
+	const int type = quit_program < 0 ? -quit_program : quit_program;
+	return type >= UAE_RESET && type <= UAE_RESET_HARD ? type : 0;
+}
+
 // savestate_state and savestate_fname describe a single state operation:
 // a restore (or rewind) that the next vsync starts, or a save the guest's
 // statefile_save option or the debugger queued for savestate_check(). State
@@ -153,8 +160,7 @@ bool apply_settings(int apply, std::string* error)
 	}
 	// First: a restart in progress also clears emulating, and what is
 	// committed now would not reach the emulation it starts.
-	const bool reset_pending = quit_program <= -UAE_RESET && quit_program >= -UAE_RESET_HARD;
-	if (quit_program != 0 && !reset_pending) {
+	if (quit_program != 0 && !pending_reset_type()) {
 		*error = "The emulator is quitting";
 		return false;
 	}
@@ -181,7 +187,7 @@ bool apply_settings(int apply, std::string* error)
 		if (quit_program == 0)
 			uae_reset(1, 1);
 		else
-			quit_program = -UAE_RESET_HARD;
+			quit_program = quit_program < 0 ? -UAE_RESET_HARD : UAE_RESET_HARD;
 		emulation_requests++;
 		return true;
 	}
@@ -379,16 +385,16 @@ bool execute(const request& r, void*, std::string* error)
 		// pending. Two resets in one drain combine into the stronger one
 		// (hard over keyboard over soft), which covers both requests; a
 		// reset behind a pending quit cannot happen and fails.
-		const int requested = r.flag_a ? -UAE_RESET_HARD
-			: r.flag_b ? -UAE_RESET_KEYBOARD : -UAE_RESET;
+		const int requested = r.flag_a ? UAE_RESET_HARD
+			: r.flag_b ? UAE_RESET_KEYBOARD : UAE_RESET;
 		if (quit_program == 0) {
 			uae_reset(r.flag_a, r.flag_b);
 			emulation_requests++;
 			return true;
 		}
-		if (quit_program <= -UAE_RESET && quit_program >= -UAE_RESET_HARD) {
-			if (requested < quit_program)
-				quit_program = requested;
+		if (const int pending = pending_reset_type()) {
+			if (requested > pending)
+				quit_program = quit_program < 0 ? -requested : requested;
 			emulation_requests++;
 			return true;
 		}
