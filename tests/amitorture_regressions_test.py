@@ -3665,6 +3665,225 @@ int main() {
 }
 """)
 
+    def test_68060_cache_pacing_preserves_fractional_and_explicit_charges(self):
+        run_cpp(r"""
+using evt_t = long long;
+constexpr int CYCLE_UNIT = 512, PAL_CLOCK = 3546895;
+struct { int cpu_model = 68060, cpu_clock_multiplier, cpu_frequency = 66000000; } currprefs;
+int cpucycleunit, baseclock = PAL_CLOCK * 8, ce020_cycle_remainder;
+bool cpu_threaded_run;
+struct { bool enable_diagnostics; } cpu_thread_diag;
+bool is_mainthread() { return true; }
+void cpu_thread_diag_log_stall(int) {}
+evt_t cycles;
+void do_cck() { cycles += CYCLE_UNIT; }
+evt_t get_cycles() { return cycles; }
+""" + function(source("src/custom.cpp"), "void do_cycles_ce020(") + r"""
+#define TRY(x) try
+#define CATCH(x) catch (int x)
+#define ENDTRY
+#define TRY_VOLATILE volatile
+struct regstruct { uaecptr instruction_pc; uae_u32 cacr; uae_u16 opcode; int spcflags, instruction_cnt; } regs;
+uaecptr m68k_getpc() { return 0x1000; }
+uaecptr m68k_getpci() { return m68k_getpc(); }
+bool fetch_and_prefetch040(regstruct *, uae_u32) { return false; }
+uae_u32 fill_icache040_inline(uae_u32) { return 0x4e710000; }
+void check_debugger() {}
+void bus_error() { assert(false); }
+bool do_specialties(int) { return true; }
+
+int left, charge_every;
+void x_do_cycles(int units) { do_cycles_ce020(units); }
+void execute(uae_u32) {
+    if (charge_every && left % charge_every == 0)
+        x_do_cycles(5 * cpucycleunit);
+    regs.spcflags = --left == 0;
+}
+void (*cpufunctbl_noret[65536])(uae_u32);
+""" + function(source("src/newcpu.cpp"), "static void m68k_run_3ce (") + r"""
+evt_t run(int count, int charge_every_n) {
+    regs = {};
+    left = count;
+    charge_every = charge_every_n;
+    evt_t before = cycles + ce020_cycle_remainder;
+    m68k_run_3ce();
+    return cycles + ce020_cycle_remainder - before;
+}
+
+int main() {
+    cpufunctbl_noret[0x4e71] = execute;
+    cpucycleunit = CYCLE_UNIT * PAL_CLOCK / currprefs.cpu_frequency;
+    assert(run(8000, 0) == 8000LL * CYCLE_UNIT * PAL_CLOCK / 66000000);
+
+    // Switch to a multiplier with fractional charges; DIVU-like charges
+    // are below one chipset tick and must not also receive the cache estimate.
+    currprefs.cpu_frequency = 0;
+    currprefs.cpu_clock_multiplier = 19 << 8;
+    cpucycleunit = 13;
+    assert(run(1600, 4) == 400 * 65 + 1200 * CYCLE_UNIT / 19);
+
+    currprefs.cpu_model = 68040;
+    assert(run(16, 0) == 4 * CYCLE_UNIT);
+}
+""")
+
+    def test_040_060_cache_range_preserves_physical_instruction_and_data(self):
+        cpu = source("src/newcpu.cpp")
+        header = source("src/include/newcpu.h")
+        memory = source("src/include/memory.h")
+        types = header[header.index("#define CACHELINES020"):header.index("struct mmufixup")]
+        bits = memory[memory.index("#define CACHE_ENABLE_DATA"):memory.index("extern uae_u8 ce_banktype")]
+        caches = cpu[cpu.index("static struct cache020 caches020"):cpu.index("static int fallback_cpu_model,")]
+        mask = cpu[cpu.index("static constexpr uae_u32 dcache040_write_mask"):].splitlines()[0]
+        paths = "\n".join(function(cpu, signature) for signature in (
+            "void flush_cpu_caches(bool force)",
+            "static void dcache040_push_line(",
+            "static void flush_cpu_caches_040_2(",
+            "void flush_cpu_caches_040(uae_u16 opcode)",
+            "void set_cpu_caches (bool flush)",
+            "STATIC_INLINE void count_icache040_halfline(",
+            "static NOINLINE uae_u32 fill_icache040_uncached(",
+            "static NOINLINE uae_u32 fill_icache040_miss(",
+            "static NOINLINE uae_u32 fill_icache040_slow(",
+            "static inline __attribute__((always_inline)) uae_u32 fill_icache040_inline(",
+            "uae_u32 get_word_icache040(uaecptr addr)",
+            "STATIC_INLINE uae_u32 dcache040_get_data(",
+            "STATIC_INLINE void dcache040_update(",
+            "static int dcache040_fill_line(",
+            "static NOINLINE uae_u32 read_dcache040_slow(",
+            "static NOINLINE void write_dcache040_slow(",
+            "STATIC_INLINE uae_u32 read_dcache040(",
+            "STATIC_INLINE void write_dcache040(",
+        ))
+        run_cpp(r"""
+#include <algorithm>
+#define STATIC_INLINE static inline
+#define NOINLINE __attribute__((noinline))
+#define VALIDATE_68040_DATACACHE 0
+#define DISABLE_68040_COPYBACK 0
+#define m68k_areg(r, n) ((r).a[n])
+struct { int cpu_model; bool cpu_compatible = true, cpu_memory_cycle_exact, cpu_data_cache = true; } currprefs;
+struct { uae_u32 cacr = 0x80008000, caar, prefetch020addr, prefetch040[4], cacheholdingaddr020, a[8]; } regs;
+int cacheisets04060, cacheisets04060mask, cacheitag04060mask;
+int cachedsets04060, cachedsets04060mask, cachedtag04060mask;
+bool mmu_pagesize_8k, hardware_bus_error;
+uae_u8 ce_cachable[65536], mmu_cache_state, cache_default_data;
+constexpr int FC_DATA = 1, sz_long = 2, MMU_FSLW_WE = 1;
+void mmu_set_cache_default_data(uae_u8 v) { cache_default_data = v; }
+void mmu_flush_cache() {}
+[[noreturn]] void mmu_bus_error(uaecptr, uae_u32, int, bool, int, int, bool) { throw 2; }
+
+uae_u32 ram[0x10000 / 4];
+uaecptr failed_at = ~0u;
+uae_u32 read_ram(uaecptr addr) {
+    assert(!(addr & 3) && addr < sizeof(ram));
+    if (addr == failed_at) {
+        hardware_bus_error = true;
+        return 0;
+    }
+    return ram[addr / 4];
+}
+void write_ram(uaecptr addr, uae_u32 value) {
+    assert(!(addr & 3) && addr < sizeof(ram));
+    ram[addr / 4] = value;
+}
+auto icache_fetch = read_ram;
+auto dcache_lget = read_ram;
+auto dcache_lput = write_ram;
+""" + "\n".join((types, bits, caches, mask, paths)) + r"""
+uae_u32 read_data(uaecptr addr) { return read_dcache040(addr, 2, read_ram); }
+void write_data(uaecptr addr, uae_u32 value) { write_dcache040(addr, value, 2, write_ram); }
+void cache_op(int scope, uaecptr addr, bool push) {
+    regs.a[0] = addr;
+    flush_cpu_caches_040(0xc0 | (scope << 3) | (push ? 0x20 : 0));
+}
+
+int main() {
+    ce_cachable[0] = CACHE_ENABLE_BOTH;
+    for (int cpu : {68040, 68060}) {
+        currprefs.cpu_model = cpu;
+        set_cpu_caches(true);
+        for (int page_size : {4096, 8192}) {
+            mmu_pagesize_8k = page_size == 8192;
+            cache_op(3, 0, false);
+            mmu_cache_state = CACHE_ENABLE_ALL | CACHE_ENABLE_COPYBACK;
+            constexpr uaecptr a = 0x4100;
+            const uaecptr b = 0x4200 + page_size / 2, outside = a + page_size;
+            for (auto addr : {a, b, outside}) {
+                write_ram(addr, 0x70004e75);
+                assert(get_word_icache040(addr) == 0x7000);
+                assert(read_data(addr) == 0x70004e75);
+                write_data(addr, 0x70014e75);
+            }
+
+            cache_op(1, a + 8, true);
+            assert(get_word_icache040(a) == 0x7001);
+            assert(get_word_icache040(b) == 0x7000);
+            write_data(a, 0x70024e75);
+            cache_op(2, b + 8, true);
+            assert(get_word_icache040(a) == 0x7002);
+            assert(get_word_icache040(b) == 0x7001);
+            assert(get_word_icache040(outside) == 0x7000);
+            assert(read_ram(outside) == 0x70004e75);
+
+            // CINVL must forget both physical copies without pushing the dirty data.
+            write_data(a, 0x70034e75);
+            write_ram(a, 0x70044e75);
+            cache_op(1, a + 4, false);
+            assert(get_word_icache040(a) == 0x7004);
+            assert(read_data(a) == 0x70044e75);
+        }
+    }
+
+    // Write-through does not allocate on a miss, but must reach memory on a hit.
+    constexpr uaecptr cold = 0x1000;
+    mmu_cache_state = CACHE_ENABLE_ALL;
+    write_data(cold, 1);
+    assert(read_ram(cold) == 1);
+    write_ram(cold, 2);
+    assert(read_data(cold) == 2);
+    write_data(cold, 3);
+    assert(read_ram(cold) == 3 && read_data(cold) == 3);
+
+    // A deferred bus error during a fill must not publish the half-filled line.
+    constexpr uaecptr fault = 0x1200;
+    failed_at = fault + 4;
+    read_data(fault);
+    assert(hardware_bus_error);
+    hardware_bus_error = false;
+    get_word_icache040(fault);
+    assert(hardware_bus_error);
+    hardware_bus_error = false;
+    failed_at = ~0u;
+    write_ram(fault, 0x70054e75);
+    assert(read_data(fault) == 0x70054e75);
+    assert(get_word_icache040(fault) == 0x7005);
+}
+""")
+
+    def test_cycle_exact_audio_drift_does_not_change_frame_clock(self):
+        run_cpp(r"""
+#include <algorithm>
+#include <cmath>
+#define ADJUST_LIMIT 6
+using frame_time_t = long long;
+struct { bool cpu_cycle_exact; } currprefs;
+constexpr frame_time_t vsynctimebase_orig = 20000;
+frame_time_t vsynctimebase = vsynctimebase_orig;
+constexpr float scaled_sample_evtime_orig = 200;
+float scaled_sample_evtime = scaled_sample_evtime_orig;
+bool isvsync_chipset() { return false; }
+""" + function(source("src/sounddep/sound.cpp"), "void sound_setadjust (") + r"""
+int main() {
+    sound_setadjust(10);
+    assert(vsynctimebase == 20120 && scaled_sample_evtime == 200);
+    currprefs.cpu_cycle_exact = true;
+    sound_setadjust(-10);
+    assert(vsynctimebase == 20000);
+    assert(std::fabs(scaled_sample_evtime - 198.8f) < 0.0001f);
+}
+""")
+
     def test_cia_reads_do_not_invent_elapsed_time(self):
         text = function(source("src/cia.cpp"), "static uae_u8 ReadCIAReg(")
         start = text.index("\t\tuae_u16 tval")
