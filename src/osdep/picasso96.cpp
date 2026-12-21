@@ -1161,8 +1161,16 @@ static void mouseupdate(struct AmigaMonitor *mon)
 	}
 
 #ifdef AMIBERRY
-	if (p96_cursor == nullptr)
+	const bool host_only = magic_mouse_host_only_enabled();
+	static bool last_host_only_valid = false;
+	static bool last_host_only = false;
+	const bool previous_host_only = last_host_only_valid ? last_host_only : host_only;
+	if (amiberry_cursor_rtg_setup_needed(host_only, previous_host_only,
+		p96_cursor != nullptr, cursor_overlay_surface != nullptr)) {
 		setupcursor_needed = 1;
+	}
+	last_host_only = host_only;
+	last_host_only_valid = true;
 #else
 	if (D3D_setcursor) {
 		if (!D3D_setcursorsurface(mon->monitor_id, true, NULL)) {
