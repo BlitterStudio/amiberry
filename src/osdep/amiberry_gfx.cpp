@@ -1270,9 +1270,11 @@ void show_screen(const int monid, int mode)
 	}
 
 	const frame_time_t perf_t0 = read_processor_time();
-	renderer->present_frame(monid, mode);
+	const bool presented = renderer->present_frame(monid, mode);
 	perf_monitor_add_present(read_processor_time() - perf_t0);
-	mon->render_ok = false;
+	if (presented) {
+		mon->render_ok = false;
+	}
 }
 
 int lockscr(struct vidbuffer* vb, bool fullupdate, bool skip)

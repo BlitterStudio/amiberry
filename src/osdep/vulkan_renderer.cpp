@@ -472,6 +472,7 @@ void VulkanRenderer::destroy_context()
 	}
 
 	m_swapchain_recreate_requested = false;
+	m_present_retry_needed.store(false, std::memory_order_release);
 	m_logged_zero_extent_skip = false;
 
 	cleanup_imgui_descriptor_pool();
@@ -1201,10 +1202,10 @@ bool VulkanRenderer::render_frame(int monid, int /*mode*/, int /*immediate*/)
 	return true;
 }
 
-void VulkanRenderer::present_frame(int monid, int /*mode*/)
+bool VulkanRenderer::present_frame(int monid, int /*mode*/)
 {
 	if (currprefs.headless || !m_context_valid)
-		return;
+		return false;
 
 	// When the render thread is running, Vulkan submission and presentation happen
 	// asynchronously. Frame pacing for non-VSync modes is handled by the emulation's
@@ -1218,31 +1219,33 @@ void VulkanRenderer::present_frame(int monid, int /*mode*/)
 	// For now, use non-VSync display modes with the Vulkan renderer.
 	if (m_render_thread_running.load(std::memory_order_acquire)) {
 		m_vsync.wait_vblank_timestamp = read_processor_time();
-		return;
+		return m_has_uploaded_frame;
 	}
 
 	// Single-threaded fallback path
 	if (m_swapchain_recreate_requested) {
 		recreate_swapchain();
 		if (m_swapchain_recreate_requested)
-			return;
+			return false;
 	}
 
 	if (!m_has_uploaded_frame)
-		return;
+		return false;
 
 	// In single-threaded mode, the producer doesn't advance m_producer_index,
 	// so the frame is in the current producer slot. Use it directly.
 	const uint32_t slot_index = m_producer_index;
 	auto& slot = m_frame_slots[slot_index];
 	if (!slot.has_frame)
-		return;
+		return false;
 
-	record_and_submit(slot_index);
+	const bool presented = record_and_submit(slot_index);
 	slot.has_frame = false;
+	m_present_retry_needed.store(!presented, std::memory_order_release);
+	return presented;
 }
 
-void VulkanRenderer::record_and_submit(uint32_t slot_index)
+bool VulkanRenderer::record_and_submit(uint32_t slot_index)
 {
 	auto& slot = m_frame_slots[slot_index];
 
@@ -1260,7 +1263,7 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 		m_swapchain_framebuffers.empty() ||
 		m_swapchain_render_finished_semaphores.empty() ||
 		m_swapchain_images_in_flight.size() != m_swapchain_images.size()) {
-		return;
+		return false;
 	}
 
 	if (m_current_frame >= k_max_frames_in_flight)
@@ -1271,13 +1274,13 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 	VkCommandBuffer command_buffer = m_graphics_command_buffers[frame_index];
 	if (frame_fence == VK_NULL_HANDLE || command_buffer == VK_NULL_HANDLE) {
 		write_log("VulkanRenderer: record_and_submit missing fence or command buffer for frame %u\n", frame_index);
-		return;
+		return false;
 	}
 
 	VkResult result = vkWaitForFences(m_device, 1, &frame_fence, VK_TRUE, UINT64_MAX);
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkWaitForFences failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	uint32_t swapchain_image_index = 0;
@@ -1293,17 +1296,17 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 			"vkAcquireNextImageKHR out of date" :
 			"vkAcquireNextImageKHR suboptimal");
 		recreate_swapchain();
-		return;
+		return false;
 	}
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkAcquireNextImageKHR failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	if (swapchain_image_index >= m_swapchain_framebuffers.size()) {
 		write_log("VulkanRenderer: acquired swapchain image index out of range (%u >= %zu)\n",
 			swapchain_image_index, m_swapchain_framebuffers.size());
-		return;
+		return false;
 	}
 
 	if (swapchain_image_index >= m_swapchain_render_finished_semaphores.size() ||
@@ -1312,7 +1315,7 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 			swapchain_image_index,
 			m_swapchain_render_finished_semaphores.size(),
 			m_swapchain_images_in_flight.size());
-		return;
+		return false;
 	}
 
 	VkFence image_in_flight_fence = m_swapchain_images_in_flight[swapchain_image_index];
@@ -1322,14 +1325,14 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 			write_log("VulkanRenderer: vkWaitForFences(image_in_flight) failed (VkResult=%d, image=%u)\n",
 				result,
 				swapchain_image_index);
-			return;
+			return false;
 		}
 	}
 
 	result = vkResetCommandBuffer(command_buffer, 0);
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkResetCommandBuffer failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	VkCommandBufferBeginInfo begin_info{};
@@ -1338,7 +1341,7 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 	result = vkBeginCommandBuffer(command_buffer, &begin_info);
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkBeginCommandBuffer failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	record_image_layout_transition(
@@ -1785,13 +1788,13 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 	result = vkEndCommandBuffer(command_buffer);
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkEndCommandBuffer failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	result = vkResetFences(m_device, 1, &frame_fence);
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkResetFences failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	VkSemaphore wait_semaphores[] = {m_image_available_semaphores[frame_index]};
@@ -1820,7 +1823,7 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 			write_log("VulkanRenderer: failed to recreate frame %u sync objects after submit failure\n",
 				frame_index);
 		}
-		return;
+		return false;
 	}
 
 	m_swapchain_images_in_flight[swapchain_image_index] = frame_fence;
@@ -1844,11 +1847,11 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 			"vkQueuePresentKHR out of date" :
 			"vkQueuePresentKHR suboptimal");
 		recreate_swapchain();
-		return;
+		return false;
 	}
 	if (result != VK_SUCCESS) {
 		write_log("VulkanRenderer: vkQueuePresentKHR failed (VkResult=%d)\n", result);
-		return;
+		return false;
 	}
 
 	if (!m_logged_first_present) {
@@ -1857,6 +1860,7 @@ void VulkanRenderer::record_and_submit(uint32_t slot_index)
 	}
 
 	m_current_frame = (m_current_frame + 1) % k_max_frames_in_flight;
+	return true;
 }
 
 // ============================================================================
@@ -2728,6 +2732,7 @@ void VulkanRenderer::stop_render_thread()
 
 	m_render_thread_running.store(false, std::memory_order_release);
 	m_render_thread_exit.store(false, std::memory_order_release);
+	m_present_retry_needed.store(false, std::memory_order_release);
 
 	// Reset slot states
 	for (auto& slot : m_frame_slots) {
@@ -2819,6 +2824,7 @@ void VulkanRenderer::render_thread_func(VulkanRenderer* self)
 			self->recreate_swapchain();
 			if (self->m_swapchain_recreate_requested) {
 				// Recreation failed, skip this frame
+				self->m_present_retry_needed.store(true, std::memory_order_release);
 				slot.has_frame = false;
 				slot.state.store(FrameSlot::State::FREE, std::memory_order_release);
 				self->m_consumer_index = (self->m_consumer_index + 1) % k_max_frames_in_flight;
@@ -2828,7 +2834,8 @@ void VulkanRenderer::render_thread_func(VulkanRenderer* self)
 		}
 
 		// Consume the frame
-		self->record_and_submit(self->m_consumer_index);
+		const bool presented = self->record_and_submit(self->m_consumer_index);
+		self->m_present_retry_needed.store(!presented, std::memory_order_release);
 
 		// Mark slot free and advance
 		slot.has_frame = false;

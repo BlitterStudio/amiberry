@@ -503,21 +503,25 @@ void SDLRenderer::render_onscreen_joystick(int monid)
 	}
 }
 
-void SDLRenderer::present_frame(int monid, int mode)
+bool SDLRenderer::present_frame(int monid, int mode)
 {
 	if (gfx_platform_present_frame(get_amiga_surface(monid))) {
-		return;
+		return true;
 	}
 
 	// Skip presentation if headless mode
 	if (currprefs.headless) {
-		return;
+		return false;
 	}
 
 	const AmigaMonitor* mon = &AMonitors[monid];
-	SDL_RenderPresent(mon->amiga_renderer);
+	if (!mon->amiga_renderer) {
+		return false;
+	}
+	const bool presented = SDL_RenderPresent(mon->amiga_renderer);
 	if (m_vsync.waitvblankthread_mode <= 0)
 		m_vsync.wait_vblank_timestamp = read_processor_time();
+	return presented;
 }
 
 // Shader management and bezel overlay: uses IRenderer defaults (no-op)
