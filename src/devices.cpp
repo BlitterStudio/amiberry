@@ -41,6 +41,7 @@
 #include "blitter.h"
 #include "xwin.h"
 #include "custom.h"
+#include "events.h"
 #ifdef SERIAL_PORT
 #include "serial.h"
 #endif
@@ -652,6 +653,10 @@ void devices_unpause(void)
 	pausevideograb(0);
 #endif
 	ethernet_pause(0);
+	// A deliberate pause is not a missed cycle-exact deadline.
+	if (currprefs.cpu_memory_cycle_exact && !cpu_threaded_run) {
+		vsyncmintime = vsyncmaxtime = vsyncwaittime = read_processor_time();
+	}
 }
 
 void devices_unsafeperiod(void)

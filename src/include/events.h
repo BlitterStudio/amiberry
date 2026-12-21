@@ -34,6 +34,7 @@ extern void compute_vsynctime(void);
 extern void init_eventtab(void);
 extern void do_cycles_ce(int cycles);
 extern void do_cycles_ce020(int cycles);
+extern int ce020_cycle_remainder;
 extern void events_schedule(void);
 extern void do_cycles_slow(int cycles_to_add);
 extern void do_cycles_normal(int cycles_to_add);

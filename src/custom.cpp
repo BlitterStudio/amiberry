@@ -286,6 +286,7 @@ static int cia_hsync;
 static int nosignal_cnt, nosignal_status;
 static bool nosignal_trigger;
 static bool nosignal_first;
+static int nosignal_log_cooldown;
 static bool syncs_stopped;
 int display_reset;
 static bool initial_frame;
@@ -4965,24 +4966,24 @@ static bool framewait(void)
 		idletime += tnow - start;
 		curr_time = tnow;
 		vsyncmintime = curr_time;
-		frame_time_t next = curr_time + vstb;
-#ifdef AMIBERRY
-		// Keep the software clock on its original cadence. Starting each
-		// period at wake-up adds scheduler jitter to every frame. Rebase
-		// after a stall rather than chasing more than 2 ms of lost time.
 		const frame_time_t late = curr_time - vsyncwaittime;
-		if (!cpu_threaded_run && !currprefs.turbo_emulation &&
-			late > 0 && late <= syncbase / 500 && late < vstb / 2)
-			next -= late;
-#endif
-		vsyncmaxtime = vsyncwaittime = next;
+		frame_time_t adjust = 0;
+		if (!cpu_threaded_run && !currprefs.turbo_emulation && late > 0) {
+			// Cycle-exact time follows the original deadline until rpt_vsync's
+			// clock discontinuity threshold. Other modes only absorb jitter.
+			if (currprefs.cpu_memory_cycle_exact ? late < syncbase
+				: late <= syncbase / 500 && late < vstb / 2) {
+				adjust = late;
+			}
+		}
+		vsyncmaxtime = vsyncwaittime = curr_time + vstb - adjust;
 		if (frame_rendered) {
 			show_screen(0, 0);
 			t += read_processor_time() - curr_time;
 		}
 		t += frameskipt_avg;
 
-		vsynctimeperline = (vstb - t) / FRAMEWAIT_SPLIT;
+		vsynctimeperline = (vstb - t - (currprefs.cpu_memory_cycle_exact ? adjust : 0)) / FRAMEWAIT_SPLIT;
 		if (vsynctimeperline < 1) {
 			vsynctimeperline = 1;
 		} else if (vsynctimeperline > vstb / FRAMEWAIT_SPLIT) {
@@ -5461,58 +5462,54 @@ static void handle_nosignal(void)
 	}
 }
 
+static void trigger_no_signal(const TCHAR *reason)
+{
+	nosignal_trigger = true;
+	if (!nosignal_log_cooldown) {
+		write_log(_T("No signal: %s\n"), reason);
+		nosignal_log_cooldown = 50;
+	}
+}
+
 static void check_no_signal(void)
 {
 	vsync_active_count += agnus_vsync;
 	vsyncp_active_count += agnus_pvsync;
 	// too long vertical sync
 	if (!beamcon0_has_vsync && vsync_active_count > 80) {
-		nosignal_trigger = true;
+		trigger_no_signal(_T("Too long VSYNC"));
 	}
 	if (beamcon0_has_vsync && vsyncp_active_count > 80) {
-		nosignal_trigger = true;
+		trigger_no_signal(_T("Too long programmed VSYNC"));
 	}
 
 	if (!nosignal_trigger) {
-
-		evt_t c = get_cycles();
-		evt_t cck = get_cck_cycles();
+		const evt_t cck = get_cck_cycles();
 
 		if (issyncstopped(bplcon0)) {
-			nosignal_trigger = true;
-		}
-		// Missing vsync
-		if (cck > agnus_vsync_start + 256 * 1000) {
-			nosignal_trigger = true;
-		}
-		// Missing hsync
-		if (cck > agnus_hsync_start + 400) {
-			nosignal_trigger = true;
-		}
-		// Inverted CSYNC
-		if ((beamcon0 & BEAMCON0_CSYTRUE) && (currprefs.cs_hvcsync == HVSYNC_CSYNC || currprefs.cs_hvcsync == HVSYNC_CSYNC_SYNC)) {
-			nosignal_trigger = true;
-		}
-		// BLANKEN set: horizontal blanking is merged with CSYNC
-		if ((beamcon0 & BEAMCON0_BLANKEN) && (currprefs.cs_hvcsync == HVSYNC_CSYNC || currprefs.cs_hvcsync == HVSYNC_CSYNC_SYNC)) {
-			nosignal_trigger = true;
-		}
-		if ((beamcon0 & BEAMCON0_CSCBEN) && (currprefs.cs_hvcsync == HVSYNC_HVSYNC || currprefs.cs_hvcsync == HVSYNC_HVSYNC_SYNC)) {
-			nosignal_trigger = true;
-		}
-		if (beamcon0 & BEAMCON0_VARBEAMEN) {
+			trigger_no_signal(_T("ERSY without genlock"));
+		} else if (cck > agnus_vsync_start + 256 * 1000) {
+			trigger_no_signal(_T("No VSYNC"));
+		} else if (cck > agnus_hsync_start + 400) {
+			trigger_no_signal(_T("No HSYNC"));
+		} else if ((beamcon0 & BEAMCON0_CSYTRUE) && (currprefs.cs_hvcsync == HVSYNC_CSYNC || currprefs.cs_hvcsync == HVSYNC_CSYNC_SYNC)) {
+			trigger_no_signal(_T("Inverted CSYNC"));
+		} else if ((beamcon0 & BEAMCON0_BLANKEN) && (currprefs.cs_hvcsync == HVSYNC_CSYNC || currprefs.cs_hvcsync == HVSYNC_CSYNC_SYNC)) {
+			trigger_no_signal(_T("CSYNC + BLANKEN"));
+		} else if ((beamcon0 & BEAMCON0_CSCBEN) && (currprefs.cs_hvcsync == HVSYNC_HVSYNC || currprefs.cs_hvcsync == HVSYNC_HVSYNC_SYNC)) {
+			trigger_no_signal(_T("CSCBEN"));
+		} else if (beamcon0 & BEAMCON0_VARBEAMEN) {
 			// CSY output is invalid (no vsync part included) if HTOTAL is too small + hardwired CSYNC.
-			int csyh = (beamcon0 & 0x20) ? 0x8c : 0x8d;
+			const int csyh = (beamcon0 & 0x20) ? 0x8c : 0x8d;
 			if (htotal < csyh && !(beamcon0 & BEAMCON0_VARCSYEN) && (currprefs.cs_hvcsync == HVSYNC_CSYNC || currprefs.cs_hvcsync == HVSYNC_CSYNC_SYNC)) {
-				nosignal_trigger = true;
+				trigger_no_signal(_T("Out of range CSYNC"));
 			}
-		}
-
-		if (nosignal_trigger && !nosignal_cnt) {
-			handle_nosignal();
 		}
 	}
 
+	if (nosignal_trigger && !nosignal_cnt) {
+		handle_nosignal();
+	}
 }
 
 static void virtual_vsync_check(void)
@@ -5567,6 +5564,9 @@ static void vsync_handler_post(void)
 
 	if (bogusframe > 0) {
 		bogusframe--;
+	}
+	if (nosignal_log_cooldown > 0) {
+		nosignal_log_cooldown--;
 	}
 
 	config_check_vsync();
@@ -6978,6 +6978,7 @@ void custom_reset(bool hardreset, bool keyboardreset)
 	nosignal_status = 0;
 	nosignal_trigger = false;
 	nosignal_first = false;
+	nosignal_log_cooldown = 0;
 
 	irq_forced_delay = 0;
 	irq_forced = 0;
@@ -10734,7 +10735,7 @@ static void decide_line_end(void)
 		// if too many hsync length changes, trigger nosignal state
 		hsync_change_count++;
 		if (hsync_change_count > 20) {
-			nosignal_trigger = true;
+			trigger_no_signal(_T("Unstable HSYNC"));
 		}
 	}
 	hautoscale_check();
@@ -11053,16 +11054,18 @@ static bool checkprevfieldlinestateequal(void)
 			ret = true;
 		} else if (type == LINETYPE_BORDER) {
 			if (1) {
-				bool brdblank = (bplcon0 & 1) && (bplcon3 & 0x20);
-				uae_u32 c = aga_mode ? agnus_colors.color_regs_aga[0] : agnus_colors.color_regs_ecs[0];
-				if (!always && c == l->color0 && brdblank == l->brdblank) {
+				const bool brdblank = (bplcon0 & 1) && (bplcon3 & 0x20);
+				const uae_u32 c = aga_mode ? agnus_colors.color_regs_aga[0] : agnus_colors.color_regs_ecs[0];
+				const bool same_border = c == l->color0 && brdblank == l->brdblank;
+				if (!always && same_border) {
 #ifdef AMIBERRY
 					perf_lines.skipped++;
 #endif
 					ret = true;
 				} else if (always || currprefs.cs_optimizations == DISPLAY_OPTIMIZATIONS_FULL) {
 					storelinestate();
-					ret = draw_border_fast(lvpos);
+					// Draw the changed border, but do not stay in equal-line mode.
+					ret = draw_border_fast(lvpos) && same_border;
 					if (doflickerfix_active()) {
 						if (scandb[lvpos].scandoubled_blank[lof_display]) {
 							draw_blank_fast(lvpos);
@@ -11586,8 +11589,6 @@ static void custom_trigger_start(void)
 	start_dmal();
 	check_bpl_vdiw();
 
-	int custom_fastmode_prev = custom_fastmode;
-
 	if (custom_disabled) {
 		if (!eventtab[ev_sync].active && !currprefs.cpu_memory_cycle_exact && currprefs.cs_optimizations < DISPLAY_OPTIMIZATIONS_NONE) {
 			custom_fastmode = 0;
@@ -11674,6 +11675,8 @@ static void custom_trigger_start(void)
 			add_vsync_linecnt();
 			check_vsyncs_fast();
 		}
+	} else {
+		custom_fastmode = 0;
 	}
 
 #if 0
@@ -12814,13 +12817,15 @@ static void sync_equalline_handler(void)
 
 	fast_lines_cnt++;
 
+	// Starting the next line can clear custom_fastmode before we finish this one.
+	const bool single_fast_line = custom_fastmode == 1;
 	custom_trigger_start();
 
 	if (eventtab[ev_sync].active) {
 		check_bpl_vdiw();
 		do_imm_dmal();
 	} else {
-		custom_fastmode_exit = custom_fastmode == 1 ? 2 : 1;
+		custom_fastmode_exit = single_fast_line ? 2 : 1;
 		custom_fastmode = -1;
 		str = quick_strobe();
 		denise_handle_quick_strobe_queue(str, display_hstart_fastmode, rga_denise_cycle);
@@ -13180,6 +13185,9 @@ void do_cycles_ce(int cycles)
 	extra_cycle = cycles;
 }
 
+// CPU time already charged but not yet advanced by a chipset cycle.
+int ce020_cycle_remainder;
+
 void do_cycles_ce020(int cycles)
 {
 	if (cpu_threaded_run && !is_mainthread()) {
@@ -13188,30 +13196,14 @@ void do_cycles_ce020(int cycles)
 		}
 		return;
 	}
-	static int extra;
 
-	cycles += extra;
-	extra = 0;
-	if (!cycles) {
-		return;
-	}
-#if 0
-	cc = get_cycles();
-#endif
+	cycles += ce020_cycle_remainder;
+	ce020_cycle_remainder = 0;
 	while (cycles >= CYCLE_UNIT) {
 		do_cck();
 		cycles -= CYCLE_UNIT;
 	}
-	extra += cycles;
-#if 0
-	if (cycles > 0) {
-		cc = get_cycles();
-		evt_t cc2 = cc + cycles;
-		if ((cc & ~(CYCLE_UNIT - 1)) != (cc2 & ~(CYCLE_UNIT - 1))) {
-			do_cck();
-		}
-	}
-#endif
+	ce020_cycle_remainder += cycles;
 }
 
 bool is_cycle_ce(uaecptr addr)
