@@ -104,7 +104,11 @@ android {
         }
     }
     namespace = 'com.blitterstudio.amiberry'
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            it.minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "com.blitterstudio.amiberry"
