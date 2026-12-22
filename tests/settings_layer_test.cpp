@@ -3080,8 +3080,20 @@ void check_reversed_volumes()
 	}
 	// Master, Paula, CD, AHI, MIDI, and a disk and an empty volume per drive.
 	CHECK(reversed == 13);
-	for (size_t i = 0; i < amiberry_host_settings_count(); i++)
-		CHECK(!amiberry_host_settings_at(i)->reversed);
+	// The host default that seeds the master volume is stored and shown the
+	// same way, and is the only reversed host setting.
+	for (size_t i = 0; i < amiberry_host_settings_count(); i++) {
+		const amiberry_setting_descriptor* d = amiberry_host_settings_at(i);
+		CHECK(d->reversed == !std::strcmp(d->id, "default_sound_volume"));
+	}
+	const amiberry_setting_descriptor* master = amiberry_host_settings_find("default_sound_volume");
+	CHECK(master && master->type == AMIBERRY_SETTING_INT && master->min == 0 && master->max == 100);
+	CHECK(master && !std::strcmp(master->default_value, "0"));
+	CHECK(master && !std::strcmp(master->label, amiberry_settings_find("sound_volume")->label));
+	CHECK(amiberry_host_settings_set("default_sound_volume", "101") == AMIBERRY_SETTINGS_INVALID_VALUE);
+	CHECK(amiberry_host_settings_set("default_sound_volume", "100") == AMIBERRY_SETTINGS_OK);
+	CHECK(amiberry_options.default_sound_volume == 100);
+	amiberry_options = {};
 }
 
 // The per-platform visibility mask: only known bits, the classic settings
@@ -3217,7 +3229,8 @@ void check_number_metadata()
 	CHECK(!std::strcmp(find("input.joystick_deadzone")->label, "Joystick dead zone"));
 
 	const struct { const char* id; const char* unit; bool level; } host_units[] = {
-		{"default_joystick_deadzone", "%", true}, {"input_default_mouse_speed", "%", false},
+		{"default_joystick_deadzone", "%", true}, {"default_sound_volume", "%", true},
+		{"input_default_mouse_speed", "%", false},
 		{"default_vkbd_transparency", "%", false}, {"default_whd_configdelay", "s", false},
 		{"default_width", "px", false}, {"default_height", "px", false},
 	};

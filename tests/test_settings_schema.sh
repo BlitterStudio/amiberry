@@ -178,6 +178,8 @@ assert host_by_id["gui_layout_scale"]["default"] == "100", host_by_id["gui_layou
 # A level a front end may show as a slider, with its unit.
 assert host_by_id["default_joystick_deadzone"]["level"] is True, host_by_id["default_joystick_deadzone"]
 assert host_by_id["default_joystick_deadzone"]["unit"] == "%", host_by_id["default_joystick_deadzone"]
+# A volume stored as attenuation says so, as the option it seeds does.
+assert [h["id"] for h in host if h.get("reversed")] == ["default_sound_volume"], "reversed host settings"
 assert host_by_id["use_adpf"]["type"] == "bool" and host_by_id["use_adpf"]["group"] == "global_advanced"
 # A default's machine option (target_default_options' copy): every named
 # option is one this export describes, and the defaults the launcher writes
@@ -204,6 +206,7 @@ assert sets == {
     "default_correct_aspect_ratio": "amiberry.gfx_correct_aspect",
     "default_auto_crop": "amiberry.gfx_auto_crop",
     "default_multithreaded_denise": "amiberry.multithreaded_denise",
+    "default_sound_volume": "sound_volume",
     "default_stereo_separation": "sound_stereo_separation",
     "default_sound_frequency": "sound_frequency",
     "default_sound_buffer": "sound_max_buff",
@@ -234,7 +237,8 @@ assert option_values == {
         "default_ar_key", "default_fullscreen_toggle_key", "default_screenshot_key", "default_retroarch_quit",
         "default_retroarch_menu", "default_retroarch_reset", "default_scaling_method",
         "default_gfx_autoresolution", "default_auto_crop", "default_multithreaded_denise",
-        "default_stereo_separation", "default_sound_frequency", "default_soundcard", "shader",
+        "default_sound_volume", "default_stereo_separation", "default_sound_frequency",
+        "default_soundcard", "shader",
         "shader_rtg",
         "custom_bezel")
 } | {
