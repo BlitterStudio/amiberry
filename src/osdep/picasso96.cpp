@@ -90,6 +90,9 @@
 #include "gfxboard.h"
 #include "devices.h"
 #include "statusline.h"
+#ifdef WITH_PPC
+#include "uae/ppc.h"
+#endif
 
 int debug_rtg_blitter = 3;
 
@@ -567,6 +570,8 @@ static void NOINLINE mark_dirty(int index, uae_u8* addr, int size)
 void picasso_mark_host_write(const uae_u8 *addr, uae_u32 size)
 {
 #if !defined(_WIN32) || defined(AMIBERRY)
+	if (!addr || size == 0)
+		return;
 	for (int i = 0; i < MAX_RTG_BOARDS; i++) {
 		const addrbank *bank = gfxmem_banks[i];
 		if (!bank || !bank->baseaddr || !dirty_page_map[i])
@@ -6859,8 +6864,13 @@ struct vram_shadow {
 };
 static vram_shadow vram_shadows[MAX_RTG_BOARDS][2];
 
-static bool jit_direct_vram_stores_possible()
+static bool direct_vram_stores_possible()
 {
+#ifdef WITH_PPC
+	// QEMU PPC maps RTG VRAM directly because the banks lack ABFLAG_PPCIOSPACE.
+	if (ppc_state)
+		return true;
+#endif
 #ifdef JIT
 	return currprefs.cachesize > 0 && canbang
 		&& (!currprefs.comptrustbyte || !currprefs.comptrustword
@@ -7047,7 +7057,7 @@ static void picasso_flushpixels(int index, uae_u8 *src, int off, bool render)
 				// and leave it stale.
 				if (split == 0) {
 					partial_gwwcnt = picasso_getwritewatch(index, off, (uae_u8***)&gwwbuf[index], &src_start[split]);
-					if (partial_gwwcnt >= 0 && jit_direct_vram_stores_possible()) {
+					if (partial_gwwcnt >= 0 && direct_vram_stores_possible()) {
 						const int drained = partial_gwwcnt;
 						for (int region = 0; region < 2 && src_start[region]; region++) {
 							partial_gwwcnt = queue_unmarked_vram_pages(index, region, src_start[region], src_end[region], drained, partial_gwwcnt);
