@@ -372,8 +372,23 @@ bool SDLRenderer::render_frame(int monid, int mode, int immediate)
         SDL_SetRenderDrawColor(mon->amiga_renderer, 0, 0, 0, 255);
         SDL_RenderClear(mon->amiga_renderer);
 
+        // Move pending dirty rects to local state under the mutex so texture
+        // uploads run without holding dirty_rects_mutex.
+        std::vector<SDL_Rect> dirty_rects;
+        bool full_render = false;
+        {
+            std::lock_guard<std::mutex> lock(mon->dirty_rects_mutex);
+            full_render = mon->full_render_needed || mon->dirty_rects.empty();
+            if (!full_render) {
+                dirty_rects.swap(mon->dirty_rects);
+            } else {
+                mon->dirty_rects.clear();
+            }
+            mon->full_render_needed = false;
+        }
+
         // If a full render is needed or there are no specific dirty rects, update the whole texture.
-        if (mon->full_render_needed || mon->dirty_rects.empty()) {
+        if (full_render) {
             if (surface) {
                 SDL_UpdateTexture(m_amiga_texture, NULL, surface->pixels, surface->pitch);
             }
@@ -383,14 +398,10 @@ bool SDLRenderer::render_frame(int monid, int mode, int immediate)
             const int bpp = fmt ? fmt->bytes_per_pixel : 4;
             const auto* base = static_cast<const uae_u8*>(surface->pixels);
             const int pitch = surface->pitch;
-            for (const auto& rect : mon->dirty_rects) {
+            for (const auto& rect : dirty_rects) {
                 SDL_UpdateTexture(m_amiga_texture, &rect, base + rect.y * pitch + rect.x * bpp, pitch);
             }
         }
-
-        // Clear the dirty rects list for the next frame.
-        mon->dirty_rects.clear();
-        mon->full_render_needed = false;
 
         AmiberryGfxRect source{0, 0, surface->w, surface->h};
         AmiberryGfxRect viewport{render_quad.x, render_quad.y, render_quad.w, render_quad.h};
@@ -503,21 +514,25 @@ void SDLRenderer::render_onscreen_joystick(int monid)
 	}
 }
 
-void SDLRenderer::present_frame(int monid, int mode)
+bool SDLRenderer::present_frame(int monid, int mode)
 {
 	if (gfx_platform_present_frame(get_amiga_surface(monid))) {
-		return;
+		return true;
 	}
 
 	// Skip presentation if headless mode
 	if (currprefs.headless) {
-		return;
+		return false;
 	}
 
 	const AmigaMonitor* mon = &AMonitors[monid];
-	SDL_RenderPresent(mon->amiga_renderer);
+	if (!mon->amiga_renderer) {
+		return false;
+	}
+	const bool presented = SDL_RenderPresent(mon->amiga_renderer);
 	if (m_vsync.waitvblankthread_mode <= 0)
 		m_vsync.wait_vblank_timestamp = read_processor_time();
+	return presented;
 }
 
 // Shader management and bezel overlay: uses IRenderer defaults (no-op)

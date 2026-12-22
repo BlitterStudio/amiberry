@@ -523,6 +523,8 @@ static void release_frame_buffers(struct AmigaMonitor* mon)
 
 void close_windows(struct AmigaMonitor* mon, const bool force_destroy_fullwindow)
 {
+	rtg_present_tracker_reset(mon->rtg_present_tracker);
+	amiberry_mark_rtg_full_render(mon);
 	if (currprefs.headless) {
 		write_log("Headless mode: Skipping SDL resource cleanup for monitor %d.\n", mon->monitor_id);
 		release_frame_buffers(mon);
@@ -1411,6 +1413,8 @@ bool doInit(AmigaMonitor* mon)
 
 	updatewinrect(mon, true);
 	mon->screen_is_initialized = 1;
+	rtg_present_tracker_reset(mon->rtg_present_tracker);
+	amiberry_mark_rtg_full_render(mon);
 
 	if (modechanged) {
 		init_colors(mon->monitor_id);

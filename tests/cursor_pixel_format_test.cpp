@@ -166,6 +166,22 @@ static void test_rtg_cursor_keeps_softsprite_fallback_disabled()
 		"RTG cursor must not force P96 software pointer fallback in 32-bit modes");
 }
 
+static void test_rtg_cursor_setup_follows_cursor_mode()
+{
+	expect_true(!amiberry_cursor_rtg_setup_needed(false, false, false, true),
+		"an existing overlay surface must not be rebuilt every frame");
+	expect_true(amiberry_cursor_rtg_setup_needed(false, false, false, false),
+		"a missing overlay surface must be built");
+	expect_true(!amiberry_cursor_rtg_setup_needed(true, true, true, false),
+		"an existing Host Only cursor must not be rebuilt every frame");
+	expect_true(amiberry_cursor_rtg_setup_needed(true, true, false, true),
+		"a missing Host Only cursor must be built");
+	expect_true(amiberry_cursor_rtg_setup_needed(false, true, true, true),
+		"leaving Host Only must rebuild the overlay, which Host Only never updates");
+	expect_true(amiberry_cursor_rtg_setup_needed(true, false, true, true),
+		"entering Host Only must rebuild the host cursor");
+}
+
 static void test_native_axis_clamp_uses_native_extent()
 {
 	bool out_of_bounds = true;
@@ -641,6 +657,7 @@ int main()
 	test_rtg_declared_hotspot_disables_live_tracking();
 	test_host_only_forces_separate_rtg_sprite();
 	test_rtg_cursor_keeps_softsprite_fallback_disabled();
+	test_rtg_cursor_setup_follows_cursor_mode();
 	test_native_axis_clamp_uses_native_extent();
 	test_mousehack_hotspot_matches_pointer_offset();
 	test_native_sprite_position_decoding();

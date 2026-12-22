@@ -67,6 +67,18 @@ def stop_code():
         0x4e72, 0x3700, 0x23fc, 0xbad, 0xdead, 0, 0x8000, 0x60fe)
 
 
+def stop_wake_code():
+    # STOP in plain supervisor mode, woken by the vertical blank interrupt,
+    # whose handler counts in RAM: the JIT's STOP fast path.
+    code = bytearray(counter_code()[:26] + words(
+        0x21fc, 3, 0x0100, 0x6c, 0x33fc, 0xc020, 0xdf, 0xf09a,
+        0x4e72, 0x2000, 0x60fa))
+    code.extend(bytes(0x100 - len(code)))
+    code.extend(words(0x52b9, 0, 0x8004, 0x33fc, 0x0020, 0xdf, 0xf09c,
+                      0x33fc, 0x0020, 0xdf, 0xf09c, 0x4e73))
+    return code
+
+
 def io_code():
     return counter_code()[:-2] + words(0x1239, 0xbf, 0xe001, 0x60f0)
 
@@ -123,7 +135,8 @@ class CpuThreadLiveTests(unittest.TestCase):
             work = Path(directory)
             code = {"counter": counter_code, "trace": trace_code,
                     "bus": bus_code,
-                    "stop": stop_code, "io": io_code}[kind]()
+                    "stop": stop_code, "stopwake": stop_wake_code,
+                    "io": io_code}[kind]()
             rom = work / "synthetic.rom"
             rom.write_bytes(rom_image(code))
             env = dict(os.environ, HOME=directory, XDG_RUNTIME_DIR=directory,
@@ -174,7 +187,12 @@ class CpuThreadLiveTests(unittest.TestCase):
                             self.request("RESET\tHARD")
                             time.sleep(0.3)
                             self.assertEqual(self.read(0x8000), 0x12345678)
-                if kind in ("counter", "io", "stop"):
+                if kind == "stopwake":
+                    # PAL vertical blanks arrive at 50 Hz.
+                    before = self.read(0x8004)
+                    time.sleep(0.5)
+                    self.assertGreaterEqual(self.read(0x8004) - before, 10)
+                if kind in ("counter", "io", "stop", "stopwake"):
                     self.request("PAUSE")
                     self.request("GET_STATUS")
                 self.request("QUIT")
@@ -198,7 +216,7 @@ class CpuThreadLiveTests(unittest.TestCase):
                 emu.proc.stdout.close()
 
     def test_execution_matrix(self):
-        for kind in ("counter", "trace", "bus", "stop", "io"):
+        for kind in ("counter", "trace", "bus", "stop", "stopwake", "io"):
             for threaded in (False, True):
                 for cache in (0, 8192):
                     with self.subTest(kind=kind, threaded=threaded, cache=cache):

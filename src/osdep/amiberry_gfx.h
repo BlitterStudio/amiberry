@@ -1,6 +1,10 @@
 #pragma once
 #include <SDL3/SDL.h>
+#include <atomic>
+#include <cstdint>
 #include <memory>
+#include <mutex>
+#include "rtg_present_state.h"
 #include "rtgmodes.h"
 #include "uae/types.h"
 #include <vector>
@@ -138,12 +142,16 @@ struct AmigaMonitor {
 	int scalepicasso;
 	bool rtg_locked;
 	uae_u8* rtg_locked_ptr;
+	std::atomic<SDL_ThreadID> rtg_lock_owner{0};
 	int p96_double_buffer_firstx, p96_double_buffer_lastx;
 	int p96_double_buffer_first, p96_double_buffer_last;
 	int p96_double_buffer_needs_flushing;
 
+	std::mutex dirty_rects_mutex;
 	std::vector<SDL_Rect> dirty_rects;
-	bool full_render_needed;
+	bool full_render_needed = false;
+	std::atomic<std::uint32_t> rtg_render_generation{0};
+	RtgPresentTracker rtg_present_tracker{};
 	SDL_Surface* statusline_surface;
 	SDL_Texture* statusline_texture;
 	struct winuae_currentmode currentmode;
@@ -158,6 +166,16 @@ struct AmigaMonitor {
 };
 extern struct AmigaMonitor* amon;
 extern struct AmigaMonitor AMonitors[MAX_AMIGAMONITORS];
+
+inline void amiberry_mark_rtg_full_render(AmigaMonitor* mon)
+{
+	if (!mon)
+		return;
+	std::lock_guard<std::mutex> lock(mon->dirty_rects_mutex);
+	mon->full_render_needed = true;
+	mon->dirty_rects.clear();
+	mon->rtg_render_generation.fetch_add(1, std::memory_order_release);
+}
 
 // SDL3: surface->format is an enum, not a pointer. Cache pixel format details in globals.
 extern int system_red_shift, system_green_shift, system_blue_shift;

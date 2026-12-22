@@ -55,7 +55,8 @@ public:
 
 	// Frame rendering (Phase 2: stubs)
 	bool render_frame(int monid, int mode, int immediate) override;
-	void present_frame(int monid, int mode) override;
+	bool present_frame(int monid, int mode) override;
+	bool needs_present_retry() const override { return m_present_retry_needed.load(std::memory_order_acquire); }
 
 	// Input coordinate translation
 	void get_gfx_offset(int monid, float src_w, float src_h, float src_x, float src_y,
@@ -68,6 +69,7 @@ public:
 	void destroy_shaders() override;
 	void clear_shader_cache() override;
 	bool has_valid_shader() const override;
+	bool has_active_shader(int monid) const override;
 
 	// Overlay rendering
 	void sync_osd_texture(int monid, int led_width, int led_height) override;
@@ -227,7 +229,7 @@ private:
 	void pause_render_thread();
 	void resume_render_thread();
 	static void render_thread_func(VulkanRenderer* self);
-	void record_and_submit(uint32_t slot_index);
+	bool record_and_submit(uint32_t slot_index);
 	std::mutex m_overlay_mutex; // protects overlay texture upload/read
 	bool allocate_frame_slot_staging(FrameSlot& slot, VkDeviceSize required_size);
 	void cleanup_frame_slot_staging(FrameSlot& slot);
@@ -270,6 +272,7 @@ private:
 	bool m_logged_first_submit = false;
 	bool m_logged_first_present = false;
 	std::atomic<bool> m_swapchain_recreate_requested{false};
+	std::atomic<bool> m_present_retry_needed{false};
 	bool m_logged_zero_extent_skip = false;
 	bool m_integer_scaling = false;
 	bool m_linear_filter = false;

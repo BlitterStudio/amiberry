@@ -544,12 +544,17 @@ static bool SDLCALL android_touch_event_filter(void*, SDL_Event* event)
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 	case SDL_EVENT_DID_ENTER_BACKGROUND:
 	case SDL_EVENT_WILL_ENTER_FOREGROUND:
-	case SDL_EVENT_DID_ENTER_FOREGROUND:
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
 	case SDL_EVENT_WINDOW_MINIMIZED:
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 		amiberry_android_clear_gui_swipe_filter();
 		android_touch_neutralization_pending.store(true, std::memory_order_release);
+		break;
+	case SDL_EVENT_DID_ENTER_FOREGROUND:
+		amiberry_android_clear_gui_swipe_filter();
+		android_touch_neutralization_pending.store(true, std::memory_order_release);
+		for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+			amiberry_mark_rtg_full_render(&AMonitors[i]);
 		break;
 	case SDL_EVENT_FINGER_CANCELED:
 		android_touch_neutralization_pending.store(true, std::memory_order_release);
@@ -690,6 +695,8 @@ static bool SDLCALL app_lifecycle_watch(void*, SDL_Event* event)
 		break;
 	case SDL_EVENT_DID_ENTER_FOREGROUND:
 		neutralize_touch_controls();
+		for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+			amiberry_mark_rtg_full_render(&AMonitors[i]);
 		if (background_pause.active) {
 			background_pause.active = false;
 			// Only the pause this set ends (not the settings UI's, say).
@@ -2945,10 +2952,11 @@ static void handle_minimized_event(const AmigaMonitor* mon)
 	}
 }
 
-static void handle_restored_event(const AmigaMonitor* mon)
+static void handle_restored_event(AmigaMonitor* mon)
 {
 	amiberry_active(mon, minimized);
 	unsetminimized(mon->monitor_id);
+	amiberry_mark_rtg_full_render(mon);
 }
 
 static void handle_moved_event(AmigaMonitor* mon)
@@ -2993,6 +3001,7 @@ static void handle_resized_event(AmigaMonitor* mon, int width, int height)
 		renderer->refresh_scaling_after_resize(mon->monitor_id);
 	// A running machine presents its next frame at the new size; a paused one
 	// has none coming, so repaint the retained frame now.
+	amiberry_mark_rtg_full_render(mon);
 	if (pause_emulation)
 		redraw_display(mon->monitor_id);
 }
@@ -3056,6 +3065,13 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 	case SDL_EVENT_WINDOW_RESTORED:
 		handle_restored_event(mon);
 		break;
+#ifndef LIBRETRO
+	case SDL_EVENT_WINDOW_EXPOSED:
+	case SDL_EVENT_WINDOW_SHOWN:
+	case SDL_EVENT_WINDOW_MAXIMIZED:
+		amiberry_mark_rtg_full_render(mon);
+		break;
+#endif
 	case SDL_EVENT_WINDOW_MOVED:
 		handle_moved_event(mon);
 		break;
@@ -3065,6 +3081,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 		// decision to re-probe against the new display's refresh rate.
 		amiberry_hw_vsync_pacing_invalidate();
 		amiberry_gui_geometry_invalidate(mon->monitor_id);
+		amiberry_mark_rtg_full_render(mon);
 		break;
 #endif
 	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -3091,6 +3108,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 			*p = GFX_FULLWINDOW;
 			set_config_changed();
 		}
+		amiberry_mark_rtg_full_render(mon);
 		break;
 	}
 	case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
@@ -3104,6 +3122,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 			*p = GFX_WINDOW;
 			set_config_changed();
 		}
+		amiberry_mark_rtg_full_render(mon);
 		break;
 	}
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -4506,6 +4525,12 @@ static void process_event(const SDL_Event& event)
 			// pacing decision to re-probe without waiting for the window to
 			// move or the Amiga target refresh to change.
 			amiberry_hw_vsync_pacing_invalidate();
+			break;
+
+		case SDL_EVENT_RENDER_TARGETS_RESET:
+		case SDL_EVENT_RENDER_DEVICE_RESET:
+			for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+				amiberry_mark_rtg_full_render(&AMonitors[i]);
 			break;
 #endif
 

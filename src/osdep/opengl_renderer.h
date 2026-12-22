@@ -129,13 +129,14 @@ public:
 
 	// Frame rendering
 	bool render_frame(int monid, int mode, int immediate) override;
-	void present_frame(int monid, int mode) override;
+	bool present_frame(int monid, int mode) override;
 
 	// Shader management
 	void destroy_shaders() override;
 	void clear_shader_cache() override;
 	void reset_state() override;
 	bool has_valid_shader() const override;
+	bool has_active_shader(int monid) const override;
 	bool has_shader_parameters() const override;
 
 	// Bezel overlay

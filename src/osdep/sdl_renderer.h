@@ -42,7 +42,7 @@ public:
 
 	// Frame rendering
 	bool render_frame(int monid, int mode, int immediate) override;
-	void present_frame(int monid, int mode) override;
+	bool present_frame(int monid, int mode) override;
 
 	// Shader management: uses IRenderer defaults (no-op)
 	// Bezel overlay: uses IRenderer defaults (no-op)

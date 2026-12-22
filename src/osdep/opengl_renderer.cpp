@@ -302,7 +302,7 @@ bool OpenGLRenderer::alloc_texture(int monid, int w, int h)
 	m_shader.loaded_for_rtg = shader_for_rtg;
 
 	// Force full render on next frame after shader switch
-	mon->full_render_needed = true;
+	amiberry_mark_rtg_full_render(mon);
 
 	// Ensure GL context is current before creating shaders
 	if (m_gl_context && mon->amiga_window) {
@@ -1069,11 +1069,11 @@ void OpenGLRenderer::render_shader_resolve(
 	glUseProgram(0);
 }
 
-void OpenGLRenderer::present_frame(int monid, int mode)
+bool OpenGLRenderer::present_frame(int monid, int mode)
 {
 	// Headless mode has no window or GL context to present to.
 	if (currprefs.headless)
-		return;
+		return false;
 
 	AmigaMonitor* mon = &AMonitors[monid];
 	SDL_Surface* surface = get_amiga_surface(monid);
@@ -1084,6 +1084,7 @@ void OpenGLRenderer::present_frame(int monid, int mode)
 	if (m_gl_context && mon->amiga_window) {
 		if (!SDL_GL_MakeCurrent(mon->amiga_window, m_gl_context)) {
 			write_log("SDL_GL_MakeCurrent failed: %s\n", SDL_GetError());
+			return false;
 		}
 	}
 	// The window's own framebuffer. It is 0 everywhere except iOS, where GL
@@ -1530,7 +1531,7 @@ void OpenGLRenderer::present_frame(int monid, int mode)
 	render_vkbd(monid);
 	render_onscreen_joystick(monid);
 
-	SDL_GL_SwapWindow(mon->amiga_window);
+	return SDL_GL_SwapWindow(mon->amiga_window);
 }
 
 // --- External shader rendering ---
@@ -1803,6 +1804,18 @@ bool OpenGLRenderer::has_valid_shader() const
 	return m_shader.crtemu != nullptr ||
 		   m_shader.external != nullptr ||
 		   m_shader.preset != nullptr;
+}
+
+bool OpenGLRenderer::has_active_shader(int monid) const
+{
+	if (monid >= 0 && monid < MAX_AMIGAMONITORS) {
+		const char* wanted = get_selected_shader_name(&AMonitors[monid]);
+		if (wanted && wanted[0] != '\0' && SDL_strcasecmp(wanted, "none") != 0)
+			return true;
+	}
+	return (m_shader.crtemu != nullptr && m_shader.crtemu->type != CRTEMU_TYPE_NONE)
+		|| m_shader.external != nullptr
+		|| m_shader.preset != nullptr;
 }
 
 bool OpenGLRenderer::has_shader_parameters() const

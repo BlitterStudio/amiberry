@@ -484,6 +484,7 @@ int check_prefs_changed_gfx()
 			if (!monitors[monid])
 				continue;
 			struct AmigaMonitor* mon = &AMonitors[monid];
+			amiberry_mark_rtg_full_render(mon);
 
 			if (c & 64) {
 				if (!unacquired) {
