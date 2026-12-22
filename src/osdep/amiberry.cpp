@@ -6654,6 +6654,12 @@ void target_default_options(uae_prefs* p, const int type)
 	if (amiberry_options.default_stereo_separation >= 0 && amiberry_options.default_stereo_separation <= 10)
 		p->sound_stereo_separation = amiberry_options.default_stereo_separation;
 
+	// Full volume (0) is what a fresh configuration already has. Leaving it
+	// alone keeps a volume set by hand when a preset or WHDLoad title is
+	// picked, as built_in_prefs() runs this over the current preferences.
+	if (amiberry_options.default_sound_volume > 0 && amiberry_options.default_sound_volume <= 100)
+		p->sound_volume_master = amiberry_options.default_sound_volume;
+
 	if (amiberry_options.default_sound_buffer > 0 && amiberry_options.default_sound_buffer <= 65536)
 		p->sound_maxbsiz = amiberry_options.default_sound_buffer;
 
@@ -8273,6 +8279,9 @@ static bool write_amiberry_settings()
 	// Default Stereo Separation
 	write_int_option("default_stereo_separation", amiberry_options.default_stereo_separation);
 
+	// Default master volume, as attenuation (0 = full volume, 100 = silent)
+	write_int_option("default_sound_volume", amiberry_options.default_sound_volume);
+
 	// Default Sound Frequency
 	write_int_option("default_sound_frequency", amiberry_options.default_sound_frequency);
 
@@ -8793,6 +8802,7 @@ static int parse_amiberry_settings_line(const char *path, char *linea)
 		amiberry_options.default_fullscreen_mode = amiberry_normalize_gfx_fullscreen_mode(
 			amiberry_options.default_fullscreen_mode);
 		ret |= cfgfile_intval(option, value, "default_stereo_separation", &amiberry_options.default_stereo_separation, 1);
+		ret |= cfgfile_intval(option, value, "default_sound_volume", &amiberry_options.default_sound_volume, 1);
 		ret |= cfgfile_intval(option, value, "default_sound_buffer", &amiberry_options.default_sound_buffer, 1);
 		ret |= cfgfile_intval(option, value, "default_sound_frequency", &amiberry_options.default_sound_frequency, 1);
 		ret |= cfgfile_intval(option, value, "default_joystick_deadzone", &amiberry_options.default_joystick_deadzone, 1);

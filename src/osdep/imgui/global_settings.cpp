@@ -592,6 +592,15 @@ void render_panel_global_settings()
 	});
 
 	render_group("Sound defaults", "GlobalSoundDefaults", [&]() {
+		// Stored as attenuation (0 is full), shown as volume, as in the Sound panel.
+		next_setting_row("Master volume");
+		ImGui::SetNextItemWidth(-1.0f);
+		int master_volume = 100 - std::clamp(amiberry_options.default_sound_volume, 0, 100);
+		if (ImGui::SliderInt("##value", &master_volume, 0, 100, "%d%%", ImGuiSliderFlags_AlwaysClamp))
+			amiberry_options.default_sound_volume = 100 - master_volume;
+		AmigaBevel(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), false);
+		finish_setting_row("Master volume for new configurations and WHDLoad titles. "
+			"A saved configuration keeps its own volume; use the Sound panel to change the current one.");
 		render_combo_row("Stereo separation", &amiberry_options.default_stereo_separation,
 			stereo_separation_options, IM_ARRAYSIZE(stereo_separation_options),
 			"Default stereo separation between the left and right channels.");

@@ -91,6 +91,7 @@ class HostSettingsSchemaTest {
 				"default_correct_aspect_ratio" to "amiberry.gfx_correct_aspect",
 				"default_auto_crop" to "amiberry.gfx_auto_crop",
 				"default_multithreaded_denise" to "amiberry.multithreaded_denise",
+				"default_sound_volume" to "sound_volume",
 				"default_stereo_separation" to "sound_stereo_separation",
 				"default_sound_frequency" to "sound_frequency",
 				"default_sound_buffer" to "sound_max_buff",
@@ -174,6 +175,11 @@ class HostSettingsSchemaTest {
 		assertEquals(true, deadzone?.level)
 		assertEquals(0.0, deadzone?.min)
 		assertEquals(100.0, deadzone?.max)
+		// Stored as attenuation, shown as volume.
+		val volume = schema.hostSetting("default_sound_volume")
+		assertEquals("%", volume?.unit)
+		assertEquals(true, volume?.level)
+		assertEquals(true, volume?.reversed)
 	}
 
 	/**
