@@ -38,6 +38,9 @@ struct SettingsRootView: View {
 			if collapsed, searching {
 				// The detail column is not on screen while the user types.
 				SearchResultsView(query: search, model: model)
+					.safeAreaInset(edge: .top, spacing: 0) {
+						ApplyBanner(model: model)
+					}
 			} else {
 				pageList
 			}
