@@ -416,6 +416,24 @@ static void fsave_set_exponent_bit15(void)
 	fsave_data.ete15 = (fsave_data.et[0] & 0x40000000) == 0;
 }
 
+// Derive the 68040 frame fields that the state file does not store.
+static void fsave_derive_68040_fields(void)
+{
+	fsave_set_exponent_bit15();
+	// Of the unimplemented instruction frames, only those of packed operands
+	// have E1 set; they have STAG = 7.
+	fsave_data.u = regs.fpu_exp_state == 1 && (!fsave_data.e1 || fsave_data.stag == 7);
+	fsave_data.nmexc = 0;
+	if (fsave_data.e3) {
+		if (regs.fpsr & FPSR_OVFL) {
+			fsave_data.nmexc = NMEXC_E3_OVFL;
+		}
+	} else if (regs.fpu_exp_state == 2) {
+		fsave_data.nmexc = NMEXC_UNSUPP;
+	}
+	fsave_data.fpsr_shadow = 0;
+}
+
 static uae_u32 get_ftag(fpdata *src, int size)
 {
 	fpp_is_init(src);
@@ -5045,11 +5063,7 @@ uae_u8 *restore_fpu (uae_u8 *src)
 			fsave_data.grs = restore_u32();
 			fsave_data.wbte15 = restore_u32();
 			fsave_data.wbtm66 = restore_u32();
-			// derive the fields that the state file does not store
-			fsave_set_exponent_bit15();
-			fsave_data.u = regs.fpu_exp_state == 1 && !fsave_data.e1;
-			fsave_data.nmexc = regs.fpu_exp_state == 2 && !fsave_data.e3 ? NMEXC_UNSUPP : 0;
-			fsave_data.fpsr_shadow = 0;
+			fsave_derive_68040_fields();
 		}
 	}
 	write_log(_T("FPU: %d\n"), currprefs.fpu_model);

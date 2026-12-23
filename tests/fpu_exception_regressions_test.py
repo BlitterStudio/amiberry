@@ -24,6 +24,7 @@ class FpuExceptionRegressions(unittest.TestCase):
             "static void fp_unimp_instruction_exception_pending(",
             "void fpuop_trapcc (", "void fpuop_bcc(",
             "static uae_u32 fpsr_get_vector(",
+            "static void fsave_set_exponent_bit15(", "static void fsave_derive_68040_fields(",
             "static void fpu_restore_68040_frame(", "void fpuop_restore (",
         ))
         driver = r"""
@@ -57,6 +58,7 @@ struct {
 #define FPSR_OVFL 0x00001000
 #define FPSR_UNFL 0x00000800
 #define NMEXC_UNSUPP 0x0210
+#define NMEXC_E3_OVFL 0x0040
 static void reset_fsave_data() { fsave_data = {}; }
 static bool support_exceptions = true, fpu_mmu_fixup;
 static int warned, vector, condition;
@@ -217,6 +219,32 @@ int main()
         }
     }
     currprefs.fpu_no_unimplemented = true;
+
+    // The 68040 frame fields derived when loading a state file.
+    struct Derived040 {
+        int state;
+        uae_u32 e1, e3, stag, fpsr, u, nmexc;
+    };
+    for (Derived040 t : {
+             Derived040{1, 0, 0, 0, 0, 1, 0},               // unimplemented instruction
+             Derived040{1, 1, 0, 7, 0, 1, 0},               // the same, packed operand
+             Derived040{1, 1, 0, 0, 0x2000, 0, 0},          // E1 operand error
+             Derived040{2, 1, 0, 5, 0, 0, NMEXC_UNSUPP},    // unimplemented data type
+             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_E3_OVFL},
+             Derived040{2, 0, 1, 0, 0x0800, 0, 0}}) {       // E3 underflow
+        regs = {};
+        regs.fpu_exp_state = t.state;
+        regs.fpsr = t.fpsr;
+        fsave_data = {};
+        fsave_data.e1 = t.e1;
+        fsave_data.e3 = t.e3;
+        fsave_data.stag = t.stag;
+        fsave_data.et[0] = 0x3fff0000;
+        fsave_data.fpt[0] = 0x40000000;
+        fsave_derive_68040_fields();
+        assert(fsave_data.u == t.u && fsave_data.nmexc == t.nmexc);
+        assert(fsave_data.ete15 == 1 && fsave_data.fpte15 == 0);
+    }
     currprefs.fpu_model = 68060;
     regs = {};
     condition = 0;
