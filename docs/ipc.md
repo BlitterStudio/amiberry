@@ -526,6 +526,9 @@ frames, so it is also accepted when the CPU is not threaded.
 Use `SAVESTATE` and `LOADSTATE`. Note that `SAVESTATE` and `QUICKSAVE` are
 refused while the CPU is stopped by the debugger (native or GDB); resume
 execution or `PAUSE` first so the snapshot is taken at a clean frame boundary.
+`QUIT` is accepted during a stop; with `statefile_quit` set, the emulation
+runs to the next frame start before that file is written, so it holds a state
+up to one frame later than the stop.
 `input sequence` is refused. Its steps advance from the frame hook only while
 a GDB client is connected. Use `input event`.
 

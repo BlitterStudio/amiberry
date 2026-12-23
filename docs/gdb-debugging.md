@@ -181,3 +181,16 @@ conditions, exception selection, entry state, history recording, the watch
 event log, captured output, and held input. Breakpoints and watchpoints set
 from Amiberry's own debugger stay in place. A hard reset of the emulated
 machine closes the connection.
+
+## Quitting while stopped
+
+A state file describes the machine at the start of a frame, so every save is
+taken there. If Amiberry quits while a client holds the CPU stopped and
+`statefile_quit` is set, the emulation leaves the stop, runs the rest of the
+current frame and writes the file at the next frame start. The saved CPU and
+memory state is then up to one frame later than the state the client last
+read. The same applies to a stop in Amiberry's own debugger.
+
+To keep a state that matches what the client shows, use `monitor checkpoint
+save` before quitting: it stops again right after the save, so the registers
+and memory read afterwards are the ones in the file.
