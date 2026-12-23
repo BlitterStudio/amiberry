@@ -109,10 +109,10 @@ int main()
         regs = {};
         regs.fp_unimp_pend = 1;
         assert(fp_exception_pending(false, false));
-        // The 68040 takes it as a pre-instruction exception of the next
-        // instruction, except for FMOVE out.
-        assert(vector == 55 && regs.fp_exception && regs.fpu_exp_pre == (model == 68040));
-        assert(regs.instruction_pc == (model == 68040 ? pc : 0));
+        // The 68040 and 68060 take it as a pre-instruction exception of the
+        // next instruction, except for FMOVE out.
+        assert(vector == 55 && regs.fp_exception && regs.fpu_exp_pre == (model != 68882));
+        assert(regs.instruction_pc == (model != 68882 ? pc : 0));
         assert(!regs.fp_unimp_pend);
         regs = {};
         regs.fp_unimp_pend = 1;

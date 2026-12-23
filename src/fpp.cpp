@@ -485,9 +485,11 @@ static bool fp_exception_pending_slow(bool pre, bool source_ea_completed)
 			}
 			mmufixup[0].reg = -1;
 		}
-		if (currprefs.cpu_model == 68040 && !pre && !fsave_data.t) {
+		if (!pre && !fsave_data.t && (currprefs.cpu_model == 68040
+			|| (currprefs.cpu_model == 68060 && regs.fp_unimp_pend != 2))) {
 			// A pre-instruction exception of the next instruction, except
-			// for FMOVE to memory or a data register.
+			// for FMOVE to memory or a data register, and for packed
+			// operands on the 68060.
 			pre = true;
 			regs.instruction_pc = m68k_getpc();
 		}
@@ -1302,6 +1304,13 @@ static void fp_unimp_datatype(uae_u16 opcode, uae_u16 extra, uae_u32 ea, bool ea
 		} else {
 			fsave_data.v = 7; // vector & 0x7
 			fpp_from_exten_fmovem(src, &fsave_data.eo[0], &fsave_data.eo[1], &fsave_data.eo[2]);
+			if (opclass == 3) {
+				fsave_data.t = 1;
+			} else if (opclass == 2 && get_ftag(src, size) == 5) {
+				// single and double denormals: with the integer bit set
+				fsave_data.eo[0] = (fsave_data.eo[0] & 0x80000000) | ((size == 1) ? 0x3f800000 : 0x3c000000);
+				fsave_data.eo[1] |= 0x80000000;
+			}
 		}
 	} else if (currprefs.cpu_model == 68040) {
 		// fsave data for 68040
@@ -1326,7 +1335,8 @@ static void fp_unimp_datatype(uae_u16 opcode, uae_u16 extra, uae_u32 ea, bool ea
 				fpp_from_exten_fmovem(src, &fsave_data.et[0], &fsave_data.et[1], &fsave_data.et[2]);
 				fsave_data.stag = get_ftag(src, (opclass == 0) ? 0xffffffff : size);
 				if (fsave_data.stag == 5) {
-					fsave_data.et[0] = (size == 1) ? 0x3f800000 : 0x3c000000; // exponent for denormalized single and double
+					// exponent for denormalized single and double
+					fsave_data.et[0] = (fsave_data.et[0] & 0x80000000) | ((size == 1) ? 0x3f800000 : 0x3c000000);
 				}
 				if (fp_is_dyadic(extra)) {
 					fpp_from_exten_fmovem(&regs.fp[reg], &fsave_data.fpt[0], &fsave_data.fpt[1], &fsave_data.fpt[2]);
