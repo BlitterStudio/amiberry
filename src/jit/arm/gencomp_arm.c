@@ -620,6 +620,8 @@ static void genastore(const char *from, amodes mode, const char *reg, wordsizes 
 }
 
 static void gen_move16(uae_u32 opcode, struct instr *curi) {
+	mayfail;
+	comprintf("\tif (special_mem) {\n\t\tFAIL(1);\n\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n\t\treturn 0;\n\t}\n");
 	comprintf("\tint src=scratchie++;\n");
 	comprintf("\tint dst=scratchie++;\n");
 
@@ -627,25 +629,26 @@ static void gen_move16(uae_u32 opcode, struct instr *curi) {
 	if (masked_op == 0xf620) {
 		// POSTINCREMENT SOURCE AND DESTINATION version
 		comprintf("\t uae_u16 dstreg = ((%s)>>12) & 0x07;\n", gen_nextiword());
-		comprintf("\t jnf_MOVE(src, srcreg + 8);");
-		comprintf("\t jnf_MOVE(dst, dstreg + 8);");
+		comprintf("\t jnf_MOVE(src, srcreg + 8);\n");
+		comprintf("\t jnf_MOVE(dst, dstreg + 8);\n");
+		comprintf("\t jnf_MOVE16(dst, src);\n");
 		comprintf("\t if (srcreg != dstreg)\n");
-		comprintf("\t   jnf_ADD_imm(srcreg + 8, srcreg + 8, 16);");
-		comprintf("\t jnf_ADD_imm(dstreg + 8, dstreg + 8, 16);");
+		comprintf("\t   jnf_ADD_im8(srcreg + 8, srcreg + 8, 16);\n");
+		comprintf("\t jnf_ADD_im8(dstreg + 8, dstreg + 8, 16);\n");
 	} else {
 		/* Other variants */
 		genamode(curi->smode, "srcreg", curi->size, "src", 0, 2);
 		genamode(curi->dmode, "dstreg", curi->size, "dst", 0, 2);
+		comprintf("\t jnf_MOVE16(dst, src);\n");
 		switch (masked_op) {
 			case 0xf600:
-			comprintf("\t jnf_ADD_imm(srcreg + 8, srcreg + 8, 16);");
+			comprintf("\t jnf_ADD_im8(srcreg + 8, srcreg + 8, 16);\n");
 			break;
 			case 0xf608:
-			comprintf("\t jnf_ADD_imm(dstreg + 8, dstreg + 8, 16);");
+			comprintf("\t jnf_ADD_im8(dstreg + 8, dstreg + 8, 16);\n");
 			break;
 		}
 	}
-	comprintf("\t jnf_MOVE16(dst, src);");
 }
 
 static void genmovemel(uae_u16 opcode) {
@@ -655,28 +658,35 @@ static void genmovemel(uae_u16 opcode) {
 	comprintf("\tsigned char offset=0;\n");
 	genamode(table68k[opcode].dmode, "dstreg", table68k[opcode].size, "src", 2,
 			1);
-	comprintf("\tget_n_addr(srca,native);\n");
-
-	comprintf("\tfor (i=0;i<16;i++) {\n"
-			"\t\tif ((mask>>i)&1) {\n");
-	switch (table68k[opcode].size) {
-	case sz_long:
-		comprintf("\t\t\tmov_l_rR(i,native,offset);\n"
-				"\t\t\tmid_bswap_32(i);\n"
-				"\t\t\toffset+=4;\n");
-		break;
-	case sz_word:
+	if (table68k[opcode].size == sz_long) {
+		comprintf("\tif (!special_mem && !jit_distrust_size(2)) {\n");
+		comprintf("\t\tget_n_addr(srca,native);\n");
+		if (table68k[opcode].dmode == Aipi)
+			comprintf("\t\temit_mvmel_l_fast(native, mask, srca, &offset);\n");
+		else
+			comprintf("\t\temit_mvmel_l_fast(native, mask, -1, &offset);\n");
+		comprintf("\t} else {\n");
+		comprintf("\t\tint tmp=scratchie++;\n"
+				"\t\tmov_l_rr(tmp,srca);\n"
+				"\t\tfor (i=0;i<16;i++) {\n"
+				"\t\t\tif ((mask>>i)&1) {\n"
+				"\t\t\t\treadlong(tmp,i);\n"
+				"\t\t\t\tarm_ADD_l_ri8(tmp,4);\n"
+				"\t\t\t\toffset+=4;\n"
+				"\t\t\t}\n"
+				"\t\t}\n"
+				"\t}\n");
+	} else {
+		comprintf("\tget_n_addr(srca,native);\n");
+		comprintf("\tfor (i=0;i<16;i++) {\n"
+				"\t\tif ((mask>>i)&1) {\n");
 		comprintf("\t\t\tmov_w_rR(i,native,offset);\n"
 				"\t\t\tmid_bswap_16(i);\n"
 				"\t\t\tsign_extend_16_rr(i,i);\n"
 				"\t\t\toffset+=2;\n");
-		break;
-	default:
-		assert(0);
-		break;
+		comprintf("\t\t}\n"
+				"\t}");
 	}
-	comprintf("\t\t}\n"
-			"\t}");
 	if (table68k[opcode].dmode == Aipi) {
 		comprintf("\t\t\tlea_l_brr(8+dstreg,srca,offset);\n");
 	}
@@ -692,7 +702,7 @@ static void genmovemle(uae_u16 opcode) {
 			1);
 
 	if (table68k[opcode].dmode == Apdi) {
-		comprintf("\tif (!special_mem && !(mask & (1 << (7 - dstreg)))) {\n");
+		comprintf("\tif (!special_mem && !jit_distrust_size(2) && !(mask & (1 << (7 - dstreg)))) {\n");
 		comprintf("\t\tget_n_addr(srca,native);\n");
 		comprintf("\t\tfor (i=0;i<16;i++) {\n"
 				"\t\t\tif ((mask>>i)&1) {\n");
@@ -758,30 +768,30 @@ static void genmovemle(uae_u16 opcode) {
 		return;
 	}
 
-	comprintf("\tget_n_addr(srca,native);\n");
-
-	comprintf("\tfor (i=0;i<16;i++) {\n"
-			"\t\tif ((mask>>i)&1) {\n");
-	switch (table68k[opcode].size) {
-	case sz_long:
-		comprintf("\t\t\tmov_l_rr(tmp,i);\n"
-				"\t\t\tmid_bswap_32(tmp);\n"
-				"\t\t\tmov_l_Rr(native,tmp,offset);\n"
-				"\t\t\toffset+=4;\n");
-		break;
-	case sz_word:
+	if (table68k[opcode].size == sz_long) {
+		comprintf("\tif (!special_mem && !jit_distrust_size(2)) {\n");
+		comprintf("\t\tget_n_addr(srca,native);\n");
+		comprintf("\t\temit_mvmle_l_fast(native, mask, &offset);\n");
+		comprintf("\t} else {\n");
+		comprintf("\t\tmov_l_rr(tmp,srca);\n"
+				"\t\tfor (i=0;i<16;i++) {\n"
+				"\t\t\tif ((mask>>i)&1) {\n"
+				"\t\t\t\twritelong(tmp,i);\n"
+				"\t\t\t\tarm_ADD_l_ri8(tmp,4);\n"
+				"\t\t\t}\n"
+				"\t\t}\n"
+				"\t}\n");
+	} else {
+		comprintf("\tget_n_addr(srca,native);\n");
+		comprintf("\tfor (i=0;i<16;i++) {\n"
+				"\t\tif ((mask>>i)&1) {\n");
 		comprintf("\t\t\tmov_l_rr(tmp,i);\n"
 				"\t\t\tmid_bswap_16(tmp);\n"
 				"\t\t\tmov_w_Rr(native,tmp,offset);\n"
 				"\t\t\toffset+=2;\n");
-		break;
-	default:
-		assert(0);
-		break;
+		comprintf("\t\t}\n"
+				"\t}");
 	}
-
-	comprintf("\t\t}\n"
-			"\t}");
 }
 
 static void duplicate_carry(void) {
@@ -807,14 +817,14 @@ typedef enum {
 
 
 static void gen_abcd(uae_u32 opcode, struct instr *curi, const char* ssize) {
-#if 0
-#else
 	(void) opcode;
-	(void) curi;
 	(void) ssize;
-	failure;
-	/* No BCD maths for me.... */
-#endif
+	mayfail;
+	isaddx;
+	if (curi->smode == Dreg)
+		comprintf("\treturn comp_bcd_reg_pair(opcode, false);\n");
+	else
+		comprintf("\treturn comp_bcd_mem_pair(opcode, false);\n");
 }
 
 static void gen_add(uae_u32 opcode, struct instr *curi, const char* ssize) {
@@ -1667,14 +1677,18 @@ static void gen_mulu(uae_u32 opcode, struct instr *curi, const char* ssize) {
 }
 
 static void gen_nbcd(uae_u32 opcode, struct instr *curi, const char* ssize) {
-#if 0
-#else
 	(void) opcode;
-	(void) curi;
 	(void) ssize;
-	failure;
-	/* Nope! */
-#endif
+	mayfail;
+	isaddx;
+	switch (curi->smode) {
+	case Dreg: case Aind: case Aipi: case Apdi: case Ad16: case Ad8r: case absw: case absl:
+		comprintf("\treturn comp_nbcd_common(opcode);\n");
+		break;
+	default:
+		failure;
+		break;
+	}
 }
 
 static void gen_neg(uae_u32 opcode, struct instr *curi, const char* ssize) {
@@ -1895,25 +1909,16 @@ static void gen_roxl(uae_u32 opcode, struct instr *curi, const char* ssize) {
 static void gen_roxlw(uae_u32 opcode, struct instr *curi, const char* ssize) {
 	(void) opcode;
 	(void) ssize;
+	mayfail;
 	isaddx;
-	comprintf("\t dont_care_flags();\n");
-	genamode(curi->smode, "srcreg", curi->size, "src", 1, 0);
-	start_brace();
-	comprintf("\t int tmp = scratchie++;\n");
-
-	if (!noflags) {
-		comprintf("\t make_flags_live();\n");
-		comprintf("\t restore_carry();\n"); /* Reload the X flag into C */
-		comprintf("\t start_needflags();\n");
-		comprintf("\t jff_ROXLW(tmp,src);\n");
-		comprintf("\t live_flags();\n");
-		comprintf("\t end_needflags();\n");
-		duplicate_carry();
-	} else {
-		comprintf("\t restore_carry();\n"); /* Reload the X flag into C */
-		comprintf("\t jnf_ROXLW(tmp,src);\n");
+	switch (curi->smode) {
+	case Aind: case Aipi: case Apdi: case Ad16: case Ad8r: case absw: case absl:
+		comprintf("\treturn comp_roxw_mem_common(opcode, true, %s);\n", noflags ? "false" : "true");
+		break;
+	default:
+		failure;
+		break;
 	}
-	genastore("tmp", curi->smode, "srcreg", curi->size, "src");
 }
 
 static void gen_roxr(uae_u32 opcode, struct instr *curi, const char* ssize) {
@@ -1952,36 +1957,27 @@ static void gen_roxr(uae_u32 opcode, struct instr *curi, const char* ssize) {
 static void gen_roxrw(uae_u32 opcode, struct instr *curi, const char* ssize) {
 	(void) opcode;
 	(void) ssize;
+	mayfail;
 	isaddx;
-	comprintf("\t dont_care_flags();\n");
-	genamode(curi->smode, "srcreg", curi->size, "src", 1, 0);
-	start_brace();
-	comprintf("\t int tmp = scratchie++;\n");
-
-	if (!noflags) {
-		comprintf("\t make_flags_live();\n");
-		comprintf("\t restore_carry();\n"); /* Reload the X flag into C */
-		comprintf("\t start_needflags();\n");
-		comprintf("\t jff_ROXRW(tmp,src);\n");
-		comprintf("\t live_flags();\n");
-		comprintf("\t end_needflags();\n");
-		duplicate_carry();
-	} else {
-		comprintf("\t restore_carry();\n"); /* Reload the X flag into C */
-		comprintf("\t jnf_ROXRW(tmp,src);\n");
+	switch (curi->smode) {
+	case Aind: case Aipi: case Apdi: case Ad16: case Ad8r: case absw: case absl:
+		comprintf("\treturn comp_roxw_mem_common(opcode, false, %s);\n", noflags ? "false" : "true");
+		break;
+	default:
+		failure;
+		break;
 	}
-	genastore("tmp", curi->smode, "srcreg", curi->size, "src");
 }
 
 static void gen_sbcd(uae_u32 opcode, struct instr *curi, const char* ssize) {
-#if 0
-#else
 	(void) opcode;
-	(void) curi;
 	(void) ssize;
-	failure;
-	/* I don't think so! */
-#endif
+	mayfail;
+	isaddx;
+	if (curi->smode == Dreg)
+		comprintf("\treturn comp_bcd_reg_pair(opcode, true);\n");
+	else
+		comprintf("\treturn comp_bcd_mem_pair(opcode, true);\n");
 }
 
 static void gen_scc(uae_u32 opcode, struct instr *curi, const char* ssize) {
@@ -2307,13 +2303,13 @@ gen_opcode(unsigned long int opcode) {
 		/* The next two are coded a little unconventional, but they are doing
 		 * weird things... */
 	case i_MVPRM:
-		isjump;
-		failure;
+		mayfail;
+		comprintf("\treturn comp_movep_common(opcode, true, %s);\n", curi->size == sz_long ? "true" : "false");
 		break;
 
 	case i_MVPMR:
-		isjump;
-		failure;
+		mayfail;
+		comprintf("\treturn comp_movep_common(opcode, false, %s);\n", curi->size == sz_long ? "true" : "false");
 		break;
 
 	case i_MOVE:
@@ -2429,6 +2425,14 @@ gen_opcode(unsigned long int opcode) {
 		break;
 
 	case i_RTS:
+		comprintf("\tif (try_register_rts_fast() || try_register_rts_ras()) {\n"
+				"\t\tint newad=scratchie++;\n"
+				"\t\treadlong(15,newad);\n"
+				"\t\tmov_l_mr((uintptr)&regs.scratchregs[0],newad);\n"
+				"\t\tm68k_pc_offset=0;\n"
+				"\t\tarm_ADD_l_ri8(15,4);\n"
+				"\t\treturn 0;\n"
+				"\t}\n");
 		comprintf("\tint newad=scratchie++;\n"
 				"\treadlong(15,newad);\n"
 				"\tmov_l_mr((uintptr)&regs.pc,newad);\n"
@@ -2460,6 +2464,12 @@ gen_opcode(unsigned long int opcode) {
 				"\tmov_l_ri(ret,retadd);\n"
 				"\tsub_l_ri(15,4);\n"
 				"\twritelong_clobber(15,ret);\n");
+		if (curi->smode == Aind || curi->smode == Ad16)
+			comprintf("\tif (try_register_jsr_fast(retadd, (uintptr)comp_pc_p + m68k_pc_offset, m68k_pc_offset - m68k_pc_offset_thisinst)) {\n"
+					"\t\tmov_l_mr((uintptr)&regs.scratchregs[0], srca);\n"
+					"\t\tm68k_pc_offset=0;\n"
+					"\t\treturn 0;\n"
+					"\t}\n");
 		comprintf("\tmov_l_mr((uintptr)&regs.pc,srca);\n"
 				"\tget_n_addr_jmp(srca,PC_P);\n"
 				"\tmov_l_mr((uintptr)&regs.pc_oldp,PC_P);\n"
@@ -2470,6 +2480,11 @@ gen_opcode(unsigned long int opcode) {
 	case i_JMP:
 		isjump;
 		genamode(curi->smode, "srcreg", curi->size, "src", 0, 0);
+		if (curi->smode == Aind || curi->smode == Ad16 || curi->smode == Ad8r)
+			comprintf("\tif (try_register_jmp_fast(srca)) {\n"
+					"\t\tm68k_pc_offset=0;\n"
+					"\t\treturn 0;\n"
+					"\t}\n");
 		comprintf("\tmov_l_mr((uintptr)&regs.pc,srca);\n"
 				"\tget_n_addr_jmp(srca,PC_P);\n"
 				"\tmov_l_mr((uintptr)&regs.pc_oldp,PC_P);\n"
@@ -2494,6 +2509,7 @@ gen_opcode(unsigned long int opcode) {
 				"\tmov_l_ri(ret,retadd);\n"
 				"\tsub_l_ri(15,4);\n"
 				"\twritelong_clobber(15,ret);\n");
+		comprintf("\tregister_bsr_ret_hint(retadd, (uintptr)comp_pc_p + m68k_pc_offset, m68k_pc_offset - m68k_pc_offset_thisinst);\n");
 		comprintf("\tarm_ADD_l_ri(src,m68k_pc_offset_thisinst+2);\n");
 		comprintf("\tm68k_pc_offset=0;\n");
 		comprintf("\tarm_ADD_l(PC_P,src);\n");
@@ -2601,13 +2617,20 @@ gen_opcode(unsigned long int opcode) {
 		break;
 
 	case i_DIVU:
-		isjump;
-		failure;
-		break;
-
 	case i_DIVS:
 		isjump;
-		failure;
+		mayfail;
+		if (noflags) {
+			failure;
+			break;
+		}
+		comprintf("\tif (currprefs.cpu_model >= 68040) save_flags();\n");
+		comprintf("\tdont_care_flags();\n");
+		genamode(curi->smode, "srcreg", sz_word, "src", 1, 0);
+		comprintf("\tint dst=dstreg;\n");
+		comprintf("\tregister_possible_exception();\n");
+		comprintf("\tjff_%s(dst,src);\n", curi->mnemo == i_DIVU ? "DIVU" : "DIVS");
+		comprintf("\tlive_flags();\n");
 		break;
 
 	case i_MULU:
@@ -2624,8 +2647,17 @@ gen_opcode(unsigned long int opcode) {
 		break;
 
 	case i_CHK2:
-		isjump;
-		failure;
+		mayfail;
+		switch (curi->smode) {
+		case Aind: case Ad16: case Ad8r: case absw: case absl: case PC16: case PC8r:
+			comprintf("\treturn comp_chk2_common(opcode, %d, %s);\n",
+				curi->size == sz_byte ? 0 : (curi->size == sz_word ? 1 : 2),
+				noflags ? "false" : "true");
+			break;
+		default:
+			failure;
+			break;
+		}
 		break;
 
 	case i_ASR:
@@ -2703,11 +2735,24 @@ gen_opcode(unsigned long int opcode) {
 		break;
 
 	case i_CAS:
-		failure;
+		mayfail;
+		switch (curi->smode) {
+		case Aind: case Aipi: case Apdi: case Ad16: case Ad8r: case absw: case absl:
+			comprintf("\treturn comp_cas_common(opcode, %d, %s);\n",
+				curi->size == sz_byte ? 0 : (curi->size == sz_word ? 1 : 2),
+				noflags ? "false" : "true");
+			break;
+		default:
+			failure;
+			break;
+		}
 		break;
 
 	case i_CAS2:
-		failure;
+		mayfail;
+		comprintf("\treturn comp_cas2_common(opcode, %d, %s);\n",
+			curi->size == sz_word ? 1 : 2,
+			noflags ? "false" : "true");
 		break;
 
 	case i_MOVES:
@@ -2741,28 +2786,75 @@ gen_opcode(unsigned long int opcode) {
 
 	case i_DIVL:
 		isjump;
-		failure;
+		mayfail;
+		if (noflags) {
+			failure;
+			break;
+		}
+		comprintf("\tif (currprefs.cpu_model >= 68040) save_flags();\n");
+		comprintf("\tdont_care_flags();\n");
+		comprintf("\tuae_u16 extra=%s;\n", gen_nextiword());
+		comprintf("\tint r2=(extra>>12)&7;\n");
+		comprintf("\tint r3=extra&7;\n");
+		comprintf("\tif ((extra & 0x0400) && currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented) {\n");
+		comprintf("\t  FAIL(1);\n\t  m68k_pc_offset=m68k_pc_offset_thisinst;\n\t  return 0;\n\t}\n");
+		genamode(curi->dmode, "dstreg", sz_long, "dst", 1, 0);
+		comprintf("\tregister_possible_exception();\n");
+		comprintf("\tif (extra & 0x0400) {\n");
+		comprintf("\t  if (extra & 0x0800) jff_DIVLS64(r2,dst,r3);\n");
+		comprintf("\t  else jff_DIVLU64(r2,dst,r3);\n");
+		comprintf("\t} else {\n");
+		comprintf("\t  if (extra & 0x0800) jff_DIVLS32(r2,dst,r3);\n");
+		comprintf("\t  else jff_DIVLU32(r2,dst,r3);\n");
+		comprintf("\t}\n");
+		comprintf("\tlive_flags();\n");
 		break;
 
 	case i_MULL:
 		gen_mull(opcode, curi, ssize);
 		break;
 
-	case i_BFTST:
 	case i_BFEXTU:
-	case i_BFCHG:
 	case i_BFEXTS:
-	case i_BFCLR:
 	case i_BFFFO:
-	case i_BFSET:
+	case i_BFTST: {
+		mayfail;
+		int kind = (curi->mnemo == i_BFEXTU) ? 0 : (curi->mnemo == i_BFEXTS) ? 1 : (curi->mnemo == i_BFFFO) ? 2 : 3;
+		switch (curi->dmode) {
+		case Dreg: case Aind: case Ad16: case Ad8r: case absw: case absl: case PC16: case PC8r:
+			comprintf("\treturn comp_bfread_common(opcode, %d, %s);\n", kind, noflags ? "false" : "true");
+			break;
+		default:
+			failure;
+			break;
+		}
+		break;
+	}
+	case i_BFCHG:
+	case i_BFCLR:
+	case i_BFSET: {
+		mayfail;
+		int kind = (curi->mnemo == i_BFCHG) ? 0 : (curi->mnemo == i_BFCLR) ? 1 : 2;
+		switch (curi->dmode) {
+		case Dreg: case Aind: case Ad16: case Ad8r: case absw: case absl:
+			comprintf("\treturn comp_bfrmw_common(opcode, %d, %s);\n", kind, noflags ? "false" : "true");
+			break;
+		default:
+			failure;
+			break;
+		}
+		break;
+	}
 	case i_BFINS:
 		failure;
 		break;
 	case i_PACK:
-		failure;
+		mayfail;
+		comprintf("\treturn comp_pack_unpk_common(opcode, false, %s);\n", curi->smode == Dreg ? "false" : "true");
 		break;
 	case i_UNPK:
-		failure;
+		mayfail;
+		comprintf("\treturn comp_pack_unpk_common(opcode, true, %s);\n", curi->smode == Dreg ? "false" : "true");
 		break;
 	case i_TAS:
 		failure;
@@ -3057,6 +3149,587 @@ static void generate_compemu_includes(FILE * f) {
 	fprintf(f, "#undef GENCOMP_BINOP3\n");
 	fprintf(f, "\n");
 }
+
+static void generate_compemu_helpers(FILE * f) {
+	fprintf(f, "static void emit_mvmle_l_fast(int native, uae_u16 mask, signed char* out_offset)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tint rlist[16];\n");
+	fprintf(f, "\tint n = 0;\n");
+	fprintf(f, "\tfor (int i = 0; i < 16; i++) {\n");
+	fprintf(f, "\t\tif ((mask >> i) & 1)\n");
+	fprintf(f, "\t\t\trlist[n++] = i;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tsigned char offset = 0;\n");
+	fprintf(f, "\tfor (int k = 0; k < n; ) {\n");
+	fprintf(f, "\t\tif (k + 1 < n) {\n");
+	fprintf(f, "\t\t\tjnf_MVMLE_l2(native, rlist[k], rlist[k + 1], offset);\n");
+	fprintf(f, "\t\t\toffset += 8;\n");
+	fprintf(f, "\t\t\tk += 2;\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tjnf_MVMLE_l(native, rlist[k], offset);\n");
+	fprintf(f, "\t\t\toffset += 4;\n");
+	fprintf(f, "\t\t\tk += 1;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (out_offset)\n");
+	fprintf(f, "\t\t*out_offset = offset;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static void emit_mvmel_l_fast(int native, uae_u16 mask, int skip_reg, signed char* out_offset)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tint rlist[16];\n");
+	fprintf(f, "\tint n = 0;\n");
+	fprintf(f, "\tfor (int i = 0; i < 16; i++) {\n");
+	fprintf(f, "\t\tif ((mask >> i) & 1)\n");
+	fprintf(f, "\t\t\trlist[n++] = i;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tsigned char offset = 0;\n");
+	fprintf(f, "\tfor (int k = 0; k < n; ) {\n");
+	fprintf(f, "\t\tif (rlist[k] == skip_reg) {\n");
+	fprintf(f, "\t\t\toffset += 4;\n");
+	fprintf(f, "\t\t\tk += 1;\n");
+	fprintf(f, "\t\t} else if (k + 1 < n && rlist[k + 1] != skip_reg) {\n");
+	fprintf(f, "\t\t\tjnf_MVMEL_l2(rlist[k], rlist[k + 1], native, offset);\n");
+	fprintf(f, "\t\t\toffset += 8;\n");
+	fprintf(f, "\t\t\tk += 2;\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tjnf_MVMEL_l(rlist[k], native, offset);\n");
+	fprintf(f, "\t\t\toffset += 4;\n");
+	fprintf(f, "\t\t\tk += 1;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (out_offset)\n");
+	fprintf(f, "\t\t*out_offset = offset;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_bfread_common(uae_u32 opcode, int kind, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u16 extra = comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tint dstreg = (extra >> 12) & 7;\n");
+	fprintf(f, "\tbool dyn_off = (extra & 0x0800) != 0;\n");
+	fprintf(f, "\tint offs = dyn_off ? ((extra >> 6) & 7) : ((extra >> 6) & 0x1f);\n");
+	fprintf(f, "\tbool dyn_wid = (extra & 0x0020) != 0;\n");
+	fprintf(f, "\tint wid = dyn_wid ? (extra & 7) : (((extra - 1) & 0x1f) + 1);\n");
+	fprintf(f, "\tuae_u8 mode = (uae_u8)(kind | (need_flags ? 0x04 : 0) | (dyn_off ? 0x08 : 0) | (dyn_wid ? 0x10 : 0));\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tint ea_reg  = opcode & 7;\n");
+	fprintf(f, "\tif (ea_mode == 0x00) { // Dn\n");
+	fprintf(f, "\t\tif (kind == 3 && !need_flags) {\n");
+	fprintf(f, "\t\t\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tif (need_flags) dont_care_flags();\n");
+	fprintf(f, "\t\tj_BFREAD_reg(dstreg, ea_reg, offs, wid, mode);\n");
+	fprintf(f, "\t\tif (need_flags) live_flags();\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tif ((dyn_off || dyn_wid) && ((special_mem & S_READ) || jit_distrust_size(0))) {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tint dsta = alloc_scratch();\n");
+	fprintf(f, "\t\tif (ea_mode == 0x10) { // (An)\n");
+	fprintf(f, "\t\t\tmov_l_rr(dsta, ea_reg + 8);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x28) { // (d16,An)\n");
+	fprintf(f, "\t\t\tlea_l_brr(dsta, 8 + ea_reg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x30) { // (d8,An,Xn)\n");
+	fprintf(f, "\t\t\tcalc_disp_ea_020(ea_reg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), dsta);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 0) { // (xxx).W\n");
+	fprintf(f, "\t\t\tmov_l_ri(dsta, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 1) { // (xxx).L\n");
+	fprintf(f, "\t\t\tmov_l_ri(dsta, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 2) { // (d16,PC)\n");
+	fprintf(f, "\t\t\tuae_u32 address = start_pc + ((char *)comp_pc_p - (char *)start_pc_p) + m68k_pc_offset;\n");
+	fprintf(f, "\t\t\tuae_s32 PC16off = (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\t\t\tmov_l_ri(dsta, address + PC16off);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 3) { // (d8,PC,Xn)\n");
+	fprintf(f, "\t\t\tint pctmp = alloc_scratch();\n");
+	fprintf(f, "\t\t\tuae_u32 address = start_pc + ((char *)comp_pc_p - (char *)start_pc_p) + m68k_pc_offset;\n");
+	fprintf(f, "\t\t\tmov_l_ri(pctmp, address);\n");
+	fprintf(f, "\t\t\tcalc_disp_ea_020(pctmp, comp_get_iword((m68k_pc_offset += 2) - 2), dsta);\n");
+	fprintf(f, "\t\t\trelease_scratch(pctmp);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\n");
+	fprintf(f, "\t\tif (dyn_off || dyn_wid) {\n");
+	fprintf(f, "\t\t\tif (need_flags) dont_care_flags();\n");
+	fprintf(f, "\t\t\tj_BFREAD_mem_dyn(dstreg, dsta, offs, wid, mode);\n");
+	fprintf(f, "\t\t\tif (need_flags) live_flags();\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tif (offs >= 8)\n");
+	fprintf(f, "\t\t\t\tarm_ADD_l_ri8(dsta, offs >> 3);\n");
+	fprintf(f, "\n");
+	fprintf(f, "\t\t\tint src1 = alloc_scratch();\n");
+	fprintf(f, "\t\t\tint src2 = src1;\n");
+	fprintf(f, "\t\t\tint nbytes = ((offs & 7) + wid + 7) >> 3;\n");
+	fprintf(f, "\t\t\tif (nbytes == 1) {\n");
+	fprintf(f, "\t\t\t\treadbyte(dsta, src1);\n");
+	fprintf(f, "\t\t\t\tmode |= 0x80;\n");
+	fprintf(f, "\t\t\t} else if (nbytes == 2) {\n");
+	fprintf(f, "\t\t\t\treadword(dsta, src1);\n");
+	fprintf(f, "\t\t\t\tmode |= 0x40;\n");
+	fprintf(f, "\t\t\t} else if (nbytes == 3) {\n");
+	fprintf(f, "\t\t\t\treadword(dsta, src1);\n");
+	fprintf(f, "\t\t\t\tarm_ADD_l_ri8(dsta, 2);\n");
+	fprintf(f, "\t\t\t\tsrc2 = alloc_scratch();\n");
+	fprintf(f, "\t\t\t\treadbyte(dsta, src2);\n");
+	fprintf(f, "\t\t\t\tmode |= 0xe0; // has_src2 (0x20) + size_sel=3 (0xc0)\n");
+	fprintf(f, "\t\t\t} else if (nbytes == 4) {\n");
+	fprintf(f, "\t\t\t\treadlong(dsta, src1);\n");
+	fprintf(f, "\t\t\t} else {\n");
+	fprintf(f, "\t\t\t\treadlong(dsta, src1);\n");
+	fprintf(f, "\t\t\t\tarm_ADD_l_ri8(dsta, 4);\n");
+	fprintf(f, "\t\t\t\tsrc2 = alloc_scratch();\n");
+	fprintf(f, "\t\t\t\treadbyte(dsta, src2);\n");
+	fprintf(f, "\t\t\t\tmode |= 0x20;\n");
+	fprintf(f, "\t\t\t}\n");
+	fprintf(f, "\t\t\tif (need_flags) dont_care_flags();\n");
+	fprintf(f, "\t\t\tj_BFREAD_mem(dstreg, src1, src2, offs, wid, mode);\n");
+	fprintf(f, "\t\t\tif (need_flags) live_flags();\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_bfrmw_common(uae_u32 opcode, int kind, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u16 extra = comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tbool dyn_off = (extra & 0x0800) != 0;\n");
+	fprintf(f, "\tint offs = dyn_off ? ((extra >> 6) & 7) : ((extra >> 6) & 0x1f);\n");
+	fprintf(f, "\tbool dyn_wid = (extra & 0x0020) != 0;\n");
+	fprintf(f, "\tint wid = dyn_wid ? (extra & 7) : (((extra - 1) & 0x1f) + 1);\n");
+	fprintf(f, "\tuae_u8 mode = (uae_u8)(kind | (need_flags ? 0x04 : 0) | (dyn_off ? 0x08 : 0) | (dyn_wid ? 0x10 : 0));\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tint ea_reg  = opcode & 7;\n");
+	fprintf(f, "\tif (ea_mode == 0x00) {\n");
+	fprintf(f, "\t\tif (need_flags) dont_care_flags();\n");
+	fprintf(f, "\t\tj_BFRMW_reg(ea_reg, offs, wid, mode);\n");
+	fprintf(f, "\t\tif (need_flags) live_flags();\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tif (special_mem || jit_distrust_size(0) || jit_distrust_size(1) || jit_distrust_size(2) || currprefs.address_space_24) {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tint dsta = alloc_scratch();\n");
+	fprintf(f, "\t\tif (ea_mode == 0x10) {\n");
+	fprintf(f, "\t\t\tmov_l_rr(dsta, ea_reg + 8);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x28) {\n");
+	fprintf(f, "\t\t\tlea_l_brr(dsta, 8 + ea_reg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x30) {\n");
+	fprintf(f, "\t\t\tcalc_disp_ea_020(ea_reg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), dsta);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 0) {\n");
+	fprintf(f, "\t\t\tmov_l_ri(dsta, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 1) {\n");
+	fprintf(f, "\t\t\tmov_l_ri(dsta, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tif (need_flags) dont_care_flags();\n");
+	fprintf(f, "\t\tj_BFRMW_mem(dsta, offs, wid, mode);\n");
+	fprintf(f, "\t\tif (need_flags) live_flags();\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_roxw_mem_common(uae_u32 opcode, bool left, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tuae_s32 srcreg = opcode & 7;\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tint srca;\n");
+	fprintf(f, "\tif (ea_mode == 0x10 || ea_mode == 0x18) {\n");
+	fprintf(f, "\t\tsrca = srcreg + 8;\n");
+	fprintf(f, "\t} else if (ea_mode == 0x20) {\n");
+	fprintf(f, "\t\tsrca = srcreg + 8;\n");
+	fprintf(f, "\t\tarm_SUB_l_ri8(srca, 2);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x28) {\n");
+	fprintf(f, "\t\tsrca = alloc_scratch();\n");
+	fprintf(f, "\t\tlea_l_brr(srca, 8 + srcreg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x30) {\n");
+	fprintf(f, "\t\tsrca = alloc_scratch();\n");
+	fprintf(f, "\t\tcalc_disp_ea_020(8 + srcreg, comp_get_iword((m68k_pc_offset += 2) - 2), srca);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && srcreg == 0) {\n");
+	fprintf(f, "\t\tsrca = alloc_scratch();\n");
+	fprintf(f, "\t\tmov_l_ri(srca, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && srcreg == 1) {\n");
+	fprintf(f, "\t\tsrca = alloc_scratch();\n");
+	fprintf(f, "\t\tmov_l_ri(srca, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tint src = alloc_scratch();\n");
+	fprintf(f, "\treadword(srca, src);\n");
+	fprintf(f, "\tint cnt = alloc_scratch();\n");
+	fprintf(f, "\tmov_l_ri(cnt, 1);\n");
+	fprintf(f, "\tif (need_flags) {\n");
+	fprintf(f, "\t\tdont_care_flags();\n");
+	fprintf(f, "\t\tif (left) jff_ROXL_w(src, cnt);\n");
+	fprintf(f, "\t\telse jff_ROXR_w(src, cnt);\n");
+	fprintf(f, "\t\tlive_flags();\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tif (left) jnf_ROXL_w(src, cnt);\n");
+	fprintf(f, "\t\telse jnf_ROXR_w(src, cnt);\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\trelease_scratch(cnt);\n");
+	fprintf(f, "\twriteword(srca, src);\n");
+	fprintf(f, "\tif (ea_mode == 0x18)\n");
+	fprintf(f, "\t\tarm_ADD_l_ri8(srcreg + 8, 2);\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_movep_common(uae_u32 opcode, bool to_mem, bool is_long)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tif ((currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented)\n");
+	fprintf(f, "\t\t|| special_mem || jit_distrust_size(0)) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tint dx = (opcode >> 9) & 7;\n");
+	fprintf(f, "\tint ay = opcode & 7;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_s32 disp = (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tint ea = alloc_scratch();\n");
+	fprintf(f, "\tlea_l_brr(ea, 8 + ay, disp);\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tif (!to_mem) {\n");
+	fprintf(f, "\t\tint acc = alloc_scratch();\n");
+	fprintf(f, "\t\tint tmp = alloc_scratch();\n");
+	fprintf(f, "\t\treadbyte(ea, acc);\n");
+	fprintf(f, "\t\tif (!is_long) {\n");
+	fprintf(f, "\t\t\tjnf_LSL_l_imm(acc, 8);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\treadbyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tjnf_OR_l(acc, tmp);\n");
+	fprintf(f, "\t\t\tjnf_MOVE_w(dx, acc);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tjnf_LSL_l_imm(acc, 24);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\treadbyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tjnf_LSL_l_imm(tmp, 16);\n");
+	fprintf(f, "\t\t\tjnf_OR_l(acc, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\treadbyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tjnf_LSL_l_imm(tmp, 8);\n");
+	fprintf(f, "\t\t\tjnf_OR_l(acc, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\treadbyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tjnf_OR_l(acc, tmp);\n");
+	fprintf(f, "\t\t\tjnf_MOVE_l(dx, acc);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tint tmp = alloc_scratch();\n");
+	fprintf(f, "\t\tif (!is_long) {\n");
+	fprintf(f, "\t\t\tmov_l_rr(tmp, dx);\n");
+	fprintf(f, "\t\t\tjnf_LSR_l_imm(tmp, 8);\n");
+	fprintf(f, "\t\t\twritebyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\twritebyte(ea, dx);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tmov_l_rr(tmp, dx);\n");
+	fprintf(f, "\t\t\tjnf_LSR_l_imm(tmp, 24);\n");
+	fprintf(f, "\t\t\twritebyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\tmov_l_rr(tmp, dx);\n");
+	fprintf(f, "\t\t\tjnf_LSR_l_imm(tmp, 16);\n");
+	fprintf(f, "\t\t\twritebyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\tmov_l_rr(tmp, dx);\n");
+	fprintf(f, "\t\t\tjnf_LSR_l_imm(tmp, 8);\n");
+	fprintf(f, "\t\t\twritebyte(ea, tmp);\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea, 2);\n");
+	fprintf(f, "\t\t\twritebyte(ea, dx);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_pack_unpk_common(uae_u32 opcode, bool is_unpk, bool is_mem)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tif (is_mem && (special_mem || jit_distrust_size(0) || jit_distrust_size(1))) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tint srcreg = opcode & 7;\n");
+	fprintf(f, "\tint dstreg = (opcode >> 9) & 7;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u16 adj = (uae_u16)comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tint val = alloc_scratch();\n");
+	fprintf(f, "\tint tmp = alloc_scratch();\n");
+	fprintf(f, "\n");
+	fprintf(f, "\tif (!is_unpk) {\n");
+	fprintf(f, "\t\tif (!is_mem) {\n");
+	fprintf(f, "\t\t\tmov_l_rr(val, srcreg);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tarm_SUB_l_ri8(8 + srcreg, 2);\n");
+	fprintf(f, "\t\t\treadword(8 + srcreg, val);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tif (adj) jnf_ADD_l_imm(val, adj);\n");
+	fprintf(f, "\t\tmov_l_rr(tmp, val);\n");
+	fprintf(f, "\t\tjnf_LSR_l_imm(tmp, 4);\n");
+	fprintf(f, "\t\tjnf_AND_l_imm(tmp, 0xf0);\n");
+	fprintf(f, "\t\tjnf_AND_l_imm(val, 0x0f);\n");
+	fprintf(f, "\t\tjnf_OR_l(val, tmp);\n");
+	fprintf(f, "\t\tif (!is_mem) {\n");
+	fprintf(f, "\t\t\tjnf_MOVE_b(dstreg, val);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tarm_SUB_l_ri8(8 + dstreg, (dstreg == 7) ? 2 : 1);\n");
+	fprintf(f, "\t\t\twritebyte(8 + dstreg, val);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tif (!is_mem) {\n");
+	fprintf(f, "\t\t\tmov_l_rr(val, srcreg);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tarm_SUB_l_ri8(8 + srcreg, (srcreg == 7) ? 2 : 1);\n");
+	fprintf(f, "\t\t\treadbyte(8 + srcreg, val);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tmov_l_rr(tmp, val);\n");
+	fprintf(f, "\t\tjnf_LSL_l_imm(tmp, 4);\n");
+	fprintf(f, "\t\tjnf_AND_l_imm(tmp, 0xf00);\n");
+	fprintf(f, "\t\tjnf_AND_l_imm(val, 0x0f);\n");
+	fprintf(f, "\t\tjnf_OR_l(val, tmp);\n");
+	fprintf(f, "\t\tif (adj) jnf_ADD_l_imm(val, adj);\n");
+	fprintf(f, "\t\tif (!is_mem) {\n");
+	fprintf(f, "\t\t\tjnf_MOVE_w(dstreg, val);\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tarm_SUB_l_ri8(8 + dstreg, 2);\n");
+	fprintf(f, "\t\t\twriteword(8 + dstreg, val);\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_bcd_reg_pair(uae_u32 opcode, bool is_sub)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tint srcreg = opcode & 7;\n");
+	fprintf(f, "\tint dstreg = (opcode >> 9) & 7;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tmake_flags_live();\n");
+	fprintf(f, "\tif (is_sub) jff_SBCD_b(dstreg, srcreg);\n");
+	fprintf(f, "\telse jff_ABCD_b(dstreg, srcreg);\n");
+	fprintf(f, "\tlive_flags();\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_bcd_mem_pair(uae_u32 opcode, bool is_sub)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tif (special_mem || jit_distrust_size(0)) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tint srcreg = opcode & 7;\n");
+	fprintf(f, "\tint dstreg = (opcode >> 9) & 7;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tint src = alloc_scratch();\n");
+	fprintf(f, "\tint dst = alloc_scratch();\n");
+	fprintf(f, "\tarm_SUB_l_ri8(8 + srcreg, (srcreg == 7) ? 2 : 1);\n");
+	fprintf(f, "\treadbyte(8 + srcreg, src);\n");
+	fprintf(f, "\tarm_SUB_l_ri8(8 + dstreg, (dstreg == 7) ? 2 : 1);\n");
+	fprintf(f, "\treadbyte(8 + dstreg, dst);\n");
+	fprintf(f, "\tmake_flags_live();\n");
+	fprintf(f, "\tif (is_sub) jff_SBCD_b(dst, src);\n");
+	fprintf(f, "\telse jff_ABCD_b(dst, src);\n");
+	fprintf(f, "\tlive_flags();\n");
+	fprintf(f, "\twritebyte(8 + dstreg, dst);\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_nbcd_common(uae_u32 opcode)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tint ea_reg = opcode & 7;\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tif (ea_mode == 0x00) {\n");
+	fprintf(f, "\t\tmake_flags_live();\n");
+	fprintf(f, "\t\tjff_NBCD_b(ea_reg);\n");
+	fprintf(f, "\t\tlive_flags();\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tif (special_mem || jit_distrust_size(0)) {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tint ea;\n");
+	fprintf(f, "\t\tint inc = (ea_reg == 7) ? 2 : 1;\n");
+	fprintf(f, "\t\tif (ea_mode == 0x10 || ea_mode == 0x18) {\n");
+	fprintf(f, "\t\t\tea = ea_reg + 8;\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x20) {\n");
+	fprintf(f, "\t\t\tea = ea_reg + 8;\n");
+	fprintf(f, "\t\t\tarm_SUB_l_ri8(ea, inc);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x28) {\n");
+	fprintf(f, "\t\t\tea = alloc_scratch();\n");
+	fprintf(f, "\t\t\tlea_l_brr(ea, 8 + ea_reg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x30) {\n");
+	fprintf(f, "\t\t\tea = alloc_scratch();\n");
+	fprintf(f, "\t\t\tcalc_disp_ea_020(8 + ea_reg, comp_get_iword((m68k_pc_offset += 2) - 2), ea);\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 0) {\n");
+	fprintf(f, "\t\t\tea = alloc_scratch();\n");
+	fprintf(f, "\t\t\tmov_l_ri(ea, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t\t} else if (ea_mode == 0x38 && ea_reg == 1) {\n");
+	fprintf(f, "\t\t\tea = alloc_scratch();\n");
+	fprintf(f, "\t\t\tmov_l_ri(ea, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t\t} else {\n");
+	fprintf(f, "\t\t\tFAIL(1);\n");
+	fprintf(f, "\t\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\t\treturn 0;\n");
+	fprintf(f, "\t\t}\n");
+	fprintf(f, "\t\tint val = alloc_scratch();\n");
+	fprintf(f, "\t\treadbyte(ea, val);\n");
+	fprintf(f, "\t\tmake_flags_live();\n");
+	fprintf(f, "\t\tjff_NBCD_b(val);\n");
+	fprintf(f, "\t\tlive_flags();\n");
+	fprintf(f, "\t\twritebyte(ea, val);\n");
+	fprintf(f, "\t\tif (ea_mode == 0x18)\n");
+	fprintf(f, "\t\t\tarm_ADD_l_ri8(ea_reg + 8, inc);\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_cas_common(uae_u32 opcode, int sz, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tif ((sz > 0 && currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented)\n");
+	fprintf(f, "\t\t|| special_mem || jit_distrust_size(sz)) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u16 extra = comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tint rc = extra & 7;\n");
+	fprintf(f, "\tint ru = (extra >> 6) & 7;\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tint ea_reg = opcode & 7;\n");
+	fprintf(f, "\tint inc = (sz == 0) ? ((ea_reg == 7) ? 2 : 1) : ((sz == 1) ? 2 : 4);\n");
+	fprintf(f, "\tint ea = alloc_scratch();\n");
+	fprintf(f, "\tif (ea_mode == 0x10) {\n");
+	fprintf(f, "\t\tmov_l_rr(ea, ea_reg + 8);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x18) {\n");
+	fprintf(f, "\t\tmov_l_rr(ea, ea_reg + 8);\n");
+	fprintf(f, "\t\tarm_ADD_l_ri8(ea_reg + 8, inc);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x20) {\n");
+	fprintf(f, "\t\tarm_SUB_l_ri8(ea_reg + 8, inc);\n");
+	fprintf(f, "\t\tmov_l_rr(ea, ea_reg + 8);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x28) {\n");
+	fprintf(f, "\t\tlea_l_brr(ea, 8 + ea_reg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x30) {\n");
+	fprintf(f, "\t\tcalc_disp_ea_020(8 + ea_reg, comp_get_iword((m68k_pc_offset += 2) - 2), ea);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 0) {\n");
+	fprintf(f, "\t\tmov_l_ri(ea, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 1) {\n");
+	fprintf(f, "\t\tmov_l_ri(ea, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tdont_care_flags();\n");
+	fprintf(f, "\tj_CAS(rc, ru, ea, (uae_u8)(sz | (need_flags ? 4 : 0)));\n");
+	fprintf(f, "\tif (need_flags) live_flags();\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_cas2_common(uae_u32 opcode, int sz, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\t(void)opcode;\n");
+	fprintf(f, "\tif ((currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented)\n");
+	fprintf(f, "\t\t|| special_mem || jit_distrust_size(sz)) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u32 extra = comp_get_ilong((m68k_pc_offset += 4) - 4);\n");
+	fprintf(f, "\tint rn1 = (extra >> 28) & 15;\n");
+	fprintf(f, "\tint rn2 = (extra >> 12) & 15;\n");
+	fprintf(f, "\tint dc1 = (extra >> 16) & 7;\n");
+	fprintf(f, "\tint dc2 = extra & 7;\n");
+	fprintf(f, "\tint du1 = (extra >> 22) & 7;\n");
+	fprintf(f, "\tint du2 = (extra >> 6) & 7;\n");
+	fprintf(f, "\tdont_care_flags();\n");
+	fprintf(f, "\tj_CAS2(dc1, dc2, du1, du2, rn1, rn2, (uae_u8)(sz | (need_flags ? 4 : 0)));\n");
+	fprintf(f, "\tif (need_flags) live_flags();\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+	fprintf(f, "static uae_u32 comp_chk2_common(uae_u32 opcode, int sz, bool need_flags)\n");
+	fprintf(f, "{\n");
+	fprintf(f, "\tif ((currprefs.cpu_model == 68060 && currprefs.int_no_unimplemented)\n");
+	fprintf(f, "\t\t|| (need_flags && currprefs.cpu_model != 68040)\n");
+	fprintf(f, "\t\t|| special_mem || jit_distrust_size(sz)) {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tuae_u32 m68k_pc_offset_thisinst = m68k_pc_offset;\n");
+	fprintf(f, "\tm68k_pc_offset += 2;\n");
+	fprintf(f, "\tuae_u16 extra = comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\tint reg = (extra >> 12) & 15;\n");
+	fprintf(f, "\tbool is_areg = (extra & 0x8000) != 0;\n");
+	fprintf(f, "\tbool is_chk2 = (extra & 0x0800) != 0;\n");
+	fprintf(f, "\tint ea_mode = opcode & 0x38;\n");
+	fprintf(f, "\tint ea_reg = opcode & 7;\n");
+	fprintf(f, "\tint ea = alloc_scratch();\n");
+	fprintf(f, "\tif (ea_mode == 0x10) {\n");
+	fprintf(f, "\t\tmov_l_rr(ea, ea_reg + 8);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x28) {\n");
+	fprintf(f, "\t\tlea_l_brr(ea, 8 + ea_reg, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x30) {\n");
+	fprintf(f, "\t\tcalc_disp_ea_020(8 + ea_reg, comp_get_iword((m68k_pc_offset += 2) - 2), ea);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 0) {\n");
+	fprintf(f, "\t\tmov_l_ri(ea, (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 1) {\n");
+	fprintf(f, "\t\tmov_l_ri(ea, comp_get_ilong((m68k_pc_offset += 4) - 4));\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 2) {\n");
+	fprintf(f, "\t\tuae_u32 address = start_pc + ((char *)comp_pc_p - (char *)start_pc_p) + m68k_pc_offset;\n");
+	fprintf(f, "\t\tuae_s32 PC16off = (uae_s32)(uae_s16)comp_get_iword((m68k_pc_offset += 2) - 2);\n");
+	fprintf(f, "\t\tmov_l_ri(ea, address + PC16off);\n");
+	fprintf(f, "\t} else if (ea_mode == 0x38 && ea_reg == 3) {\n");
+	fprintf(f, "\t\tint pctmp = alloc_scratch();\n");
+	fprintf(f, "\t\tuae_u32 address = start_pc + ((char *)comp_pc_p - (char *)start_pc_p) + m68k_pc_offset;\n");
+	fprintf(f, "\t\tmov_l_ri(pctmp, address);\n");
+	fprintf(f, "\t\tcalc_disp_ea_020(pctmp, comp_get_iword((m68k_pc_offset += 2) - 2), ea);\n");
+	fprintf(f, "\t\trelease_scratch(pctmp);\n");
+	fprintf(f, "\t} else {\n");
+	fprintf(f, "\t\tFAIL(1);\n");
+	fprintf(f, "\t\tm68k_pc_offset = m68k_pc_offset_thisinst;\n");
+	fprintf(f, "\t\treturn 0;\n");
+	fprintf(f, "\t}\n");
+	fprintf(f, "\tif (need_flags) make_flags_live();\n");
+	fprintf(f, "\telse dont_care_flags();\n");
+	fprintf(f, "\tj_CHK2(reg, ea, (uae_u8)(sz | (is_areg ? 4 : 0) | (is_chk2 ? 8 : 0) | (need_flags ? 16 : 0)));\n");
+	fprintf(f, "\tif (need_flags) live_flags();\n");
+	fprintf(f, "\tif (is_chk2) may_raise_exception = true;\n");
+	fprintf(f, "\tif (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();\n");
+	fprintf(f, "\treturn 0;\n");
+	fprintf(f, "}\n");
+	fprintf(f, "\n");
+}
+
 
 static void generate_compstbl_includes(FILE * f) {
 	fprintf(f, "#include \"sysconfig.h\"\n");
@@ -3455,6 +4128,7 @@ int main(void)
 	}
 
 	generate_compemu_includes(stdout);
+	generate_compemu_helpers(stdout);
 	generate_compstbl_includes(stblfile);
 
 	noflags = 0;

@@ -4031,6 +4031,128 @@ MIDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg,
 }
 MENDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg, IM8 mode))
 
+/* Dynamic-offset and/or dynamic-width memory BFEXTU/BFEXTS/BFFFO/BFTST (direct RAM).
+ * Reads only the exact ((b + w + 7) >> 3) bytes covered by the bitfield (1..5),
+ * never touching adjacent banks or unmapped bytes past the end of the field. */
+MIDFUNC(5,j_BFREAD_mem_dyn,(W4 dst, RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+{
+	const int kind = mode & 3;
+	const bool set_flags = (mode & 0x04) != 0;
+	const bool dyn_off   = (mode & 0x08) != 0;
+	const bool dyn_wid   = (mode & 0x10) != 0;
+
+	if (!set_flags)
+		clobber_flags();
+
+	const bool dst_aliases = (kind != 3) && (
+		(dst == ea)
+		|| (dyn_off && dst == offs_arg)
+		|| (dyn_wid && dst == wid_arg));
+
+	int r_ea = readreg(ea);
+	int r_off = -1;
+	int r_wid = -1;
+	if (dyn_off)
+		r_off = (offs_arg == ea) ? r_ea : readreg(offs_arg);
+	if (dyn_wid)
+		r_wid = (wid_arg == ea) ? r_ea : ((dyn_off && wid_arg == offs_arg) ? r_off : readreg(wid_arg));
+
+	if (dyn_off) {
+		ASR_wwi(REG_WORK4, r_off, 3);
+		ADD_www(REG_WORK4, r_ea, REG_WORK4);
+	} else {
+		const int byte_off = (int)(offs_arg >> 3);
+		if (byte_off == 0)
+			MOV_ww(REG_WORK4, r_ea);
+		else if (byte_off > 0 && byte_off <= 0xfff)
+			ADD_wwi(REG_WORK4, r_ea, byte_off);
+		else {
+			LOAD_U32(REG_WORK1, (uae_u32)byte_off);
+			ADD_www(REG_WORK4, r_ea, REG_WORK1);
+		}
+	}
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK4, REG_WORK4, 0, 24);
+		ADD_xxx(REG_WORK4, R_MEMSTART, REG_WORK4);
+	} else {
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, REG_WORK4, EX_UXTW);
+	}
+
+	// w in 1..32 -> REG_WORK2, b in 0..7 -> REG_WORK3
+	if (dyn_wid) {
+		SUB_wwi(REG_WORK2, r_wid, 1);
+		AND_ww1f(REG_WORK2, REG_WORK2);
+		ADD_wwi(REG_WORK2, REG_WORK2, 1);
+	} else {
+		MOV_wi(REG_WORK2, (uae_u32)wid_arg);
+	}
+	if (dyn_off)
+		UBFX_wwii(REG_WORK3, r_off, 0, 3);
+	else
+		MOV_wi(REG_WORK3, (uae_u32)(offs_arg & 7));
+
+	// nbytes = (b + w + 7) >> 3 (1..5)
+	ADD_www(REG_WORK2, REG_WORK2, REG_WORK3);
+	ADD_wwi(REG_WORK2, REG_WORK2, 7);
+	LSR_wwi(REG_WORK2, REG_WORK2, 3);
+
+	// Read exact nbytes big-endian bytes into REG_WORK1
+	MOV_wi(REG_WORK1, 0);
+	uae_u32* loop_top = (uae_u32*)get_target();
+	LDRB_wXi(REG_WORK3, REG_WORK4, 0);
+	ADD_xxi(REG_WORK4, REG_WORK4, 1);
+	ORR_xxxLSLi(REG_WORK1, REG_WORK3, REG_WORK1, 8);
+	SUBS_wwi(REG_WORK2, REG_WORK2, 1);
+	uae_u32* br_loop = (uae_u32*)get_target();
+	BNE_i(0);
+	write_jmp_target(br_loop, (uintptr)loop_top);
+
+	// Align first bit of field to bit 31 of W(REG_WORK1):
+	// shift = 64 + b - nbytes * 8 (always in 24..63), then LSR 32.
+	if (dyn_wid) {
+		SUB_wwi(REG_WORK4, r_wid, 1);
+		AND_ww1f(REG_WORK4, REG_WORK4);
+		ADD_wwi(REG_WORK4, REG_WORK4, 1);
+	} else {
+		MOV_wi(REG_WORK4, (uae_u32)wid_arg);
+	}
+	if (dyn_off)
+		UBFX_wwii(REG_WORK3, r_off, 0, 3);
+	else
+		MOV_wi(REG_WORK3, (uae_u32)(offs_arg & 7));
+	ADD_www(REG_WORK4, REG_WORK4, REG_WORK3);
+	ADD_wwi(REG_WORK4, REG_WORK4, 7);
+	LSR_wwi(REG_WORK4, REG_WORK4, 3);
+	LSL_wwi(REG_WORK4, REG_WORK4, 3);
+	ADD_wwi(REG_WORK3, REG_WORK3, 64);
+	SUB_www(REG_WORK3, REG_WORK3, REG_WORK4);
+	LSL_xxx(REG_WORK1, REG_WORK1, REG_WORK3);
+	LSR_xxi(REG_WORK1, REG_WORK1, 32);
+
+	if (kind == 3) {
+		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
+		if (dyn_wid && wid_arg != ea && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+		if (dyn_off && offs_arg != ea) unlock2(r_off);
+		unlock2(r_ea);
+	} else if (dst_aliases) {
+		emit_bfread_finish(REG_WORK1, r_off, r_wid, offs_arg, wid_arg, mode);
+		if (dyn_wid && wid_arg != ea && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+		if (dyn_off && offs_arg != ea) unlock2(r_off);
+		unlock2(r_ea);
+		int rd = writereg(dst);
+		MOV_ww(rd, REG_WORK1);
+		unlock2(rd);
+	} else {
+		int rd = writereg(dst);
+		emit_bfread_finish(rd, r_off, r_wid, offs_arg, wid_arg, mode);
+		unlock2(rd);
+		if (dyn_wid && wid_arg != ea && !(dyn_off && wid_arg == offs_arg)) unlock2(r_wid);
+		if (dyn_off && offs_arg != ea) unlock2(r_off);
+		unlock2(r_ea);
+	}
+}
+MENDFUNC(5,j_BFREAD_mem_dyn,(W4 dst, RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode))
+
 /* mode: bits 0..1 = kind (0=BFCHG, 1=BFCLR, 2=BFSET), bit 2 = set_flags,
  *       bit 3 = dyn_off, bit 4 = dyn_wid */
 MIDFUNC(4,j_BFRMW_reg,(RW4 dst, IM32 offs_arg, IM32 wid_arg, IM8 mode))

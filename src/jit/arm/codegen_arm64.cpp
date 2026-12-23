@@ -1082,7 +1082,12 @@ LENDFUNC(NONE,NONE,3,raw_fpowx_rr,(uae_u32 x, FW d, FR s))
 LOWFUNC(NONE,WRITE,2,raw_fp_from_exten_mr,(RR4 adr, FR s))
 {
 	FMOV_xd(REG_WORK1, s);
-	ADD_xxx(REG_WORK4, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK4, adr, 0, 24);
+		ADD_xxx(REG_WORK4, REG_WORK4, R_MEMSTART);
+	} else {
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, adr, EX_UXTW);
+	}
 
 	UBFX_xxii(REG_WORK2, REG_WORK1, 52, 11); // biased exponent
 	uae_u32* branchadd_expzero = (uae_u32*)get_target();
@@ -1167,7 +1172,12 @@ LOWFUNC(NONE,READ,2,raw_fp_to_exten_rm,(FW d, RR4 adr))
 	 * and two rounding bits (the second one sticky) are formed in integers,
 	 * and N_even * 2^-1074 + (N & 1, rounding bits) * 2^-1076 is rounded by
 	 * one fused multiply-add. */
-	ADD_xxx(REG_WORK3, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK3, adr, 0, 24);
+		ADD_xxx(REG_WORK3, REG_WORK3, R_MEMSTART);
+	} else {
+		ADD_xxwEX(REG_WORK3, R_MEMSTART, adr, EX_UXTW);
+	}
 
 	LDUR_xXi(REG_WORK1, REG_WORK3, 4);
 	REV_xx(REG_WORK1, REG_WORK1);				// mantissa with the explicit bit
@@ -1326,13 +1336,23 @@ LENDFUNC(NONE,READ,2,raw_fp_to_exten_rm,(FW d, RR4 adr))
 LOWFUNC(NONE,WRITE,2,raw_fp_from_double_mr,(RR4 adr, FR s))
 {
 	REV64_dd(SCRATCH_F64_1, s);
-	STR_dXx(SCRATCH_F64_1, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK1, adr, 0, 24);
+		STR_dXx(SCRATCH_F64_1, REG_WORK1, R_MEMSTART);
+	} else {
+		STR_dXx(SCRATCH_F64_1, adr, R_MEMSTART);
+	}
 }
 LENDFUNC(NONE,WRITE,2,raw_fp_from_double_mr,(RR4 adr, FR s))
 
 LOWFUNC(NONE,READ,2,raw_fp_to_double_rm,(FW d, RR4 adr))
 {
-	LDR_dXx(d, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK1, adr, 0, 24);
+		LDR_dXx(d, REG_WORK1, R_MEMSTART);
+	} else {
+		LDR_dXx(d, adr, R_MEMSTART);
+	}
 	REV64_dd(d, d);
 }
 LENDFUNC(NONE,READ,2,raw_fp_to_double_rm,(FW d, RR4 adr))

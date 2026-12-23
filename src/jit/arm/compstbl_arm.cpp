@@ -33,47 +33,15 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_b0_0_comp_ff, 176, 0x00000002 }, /* OR */
 { op_b8_0_comp_ff, 184, 0x00000002 }, /* OR */
 { op_b9_0_comp_ff, 185, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_00d0_0_comp_ff, 208, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 208, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00e8_0_comp_ff, 232, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 232, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f0_0_comp_ff, 240, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 240, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f8_0_comp_ff, 248, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 248, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f9_0_comp_ff, 249, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 249, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00fa_0_comp_ff, 250, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 250, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00fb_0_comp_ff, 251, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 251, 0x00000001 }, /* CHK2 */
-#endif
 { op_100_0_comp_ff, 256, 0x00000000 }, /* BTST */
-#ifdef CPU_AARCH64
 { op_0108_0_comp_ff, 264, 0x00000003 }, /* MVPMR */
-#else
-{ NULL, 264, 0x00000001 }, /* MVPMR */
-#endif
 { op_110_0_comp_ff, 272, 0x00000000 }, /* BTST */
 { op_118_0_comp_ff, 280, 0x00000000 }, /* BTST */
 { op_120_0_comp_ff, 288, 0x00000000 }, /* BTST */
@@ -85,11 +53,7 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_13b_0_comp_ff, 315, 0x00000002 }, /* BTST */
 { op_13c_0_comp_ff, 316, 0x00000002 }, /* BTST */
 { op_140_0_comp_ff, 320, 0x00000000 }, /* BCHG */
-#ifdef CPU_AARCH64
 { op_0148_0_comp_ff, 328, 0x00000003 }, /* MVPMR */
-#else
-{ NULL, 328, 0x00000001 }, /* MVPMR */
-#endif
 { op_150_0_comp_ff, 336, 0x00000000 }, /* BCHG */
 { op_158_0_comp_ff, 344, 0x00000000 }, /* BCHG */
 { op_160_0_comp_ff, 352, 0x00000000 }, /* BCHG */
@@ -98,11 +62,7 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_178_0_comp_ff, 376, 0x00000002 }, /* BCHG */
 { op_179_0_comp_ff, 377, 0x00000002 }, /* BCHG */
 { op_180_0_comp_ff, 384, 0x00000000 }, /* BCLR */
-#ifdef CPU_AARCH64
 { op_0188_0_comp_ff, 392, 0x00000003 }, /* MVPRM */
-#else
-{ NULL, 392, 0x00000001 }, /* MVPRM */
-#endif
 { op_190_0_comp_ff, 400, 0x00000000 }, /* BCLR */
 { op_198_0_comp_ff, 408, 0x00000000 }, /* BCLR */
 { op_1a0_0_comp_ff, 416, 0x00000000 }, /* BCLR */
@@ -111,11 +71,7 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_1b8_0_comp_ff, 440, 0x00000002 }, /* BCLR */
 { op_1b9_0_comp_ff, 441, 0x00000002 }, /* BCLR */
 { op_1c0_0_comp_ff, 448, 0x00000000 }, /* BSET */
-#ifdef CPU_AARCH64
 { op_01c8_0_comp_ff, 456, 0x00000003 }, /* MVPRM */
-#else
-{ NULL, 456, 0x00000001 }, /* MVPRM */
-#endif
 { op_1d0_0_comp_ff, 464, 0x00000000 }, /* BSET */
 { op_1d8_0_comp_ff, 472, 0x00000000 }, /* BSET */
 { op_1e0_0_comp_ff, 480, 0x00000000 }, /* BSET */
@@ -149,41 +105,13 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_2b0_0_comp_ff, 688, 0x00000002 }, /* AND */
 { op_2b8_0_comp_ff, 696, 0x00000002 }, /* AND */
 { op_2b9_0_comp_ff, 697, 0x00000002 }, /* AND */
-#ifdef CPU_AARCH64
 { op_02d0_0_comp_ff, 720, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 720, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02e8_0_comp_ff, 744, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 744, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f0_0_comp_ff, 752, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 752, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f8_0_comp_ff, 760, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 760, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f9_0_comp_ff, 761, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 761, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02fa_0_comp_ff, 762, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 762, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02fb_0_comp_ff, 763, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 763, 0x00000001 }, /* CHK2 */
-#endif
 { op_400_0_comp_ff, 1024, 0x00000002 }, /* SUB */
 { op_410_0_comp_ff, 1040, 0x00000002 }, /* SUB */
 { op_418_0_comp_ff, 1048, 0x00000002 }, /* SUB */
@@ -208,41 +136,13 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_4b0_0_comp_ff, 1200, 0x00000002 }, /* SUB */
 { op_4b8_0_comp_ff, 1208, 0x00000002 }, /* SUB */
 { op_4b9_0_comp_ff, 1209, 0x00000002 }, /* SUB */
-#ifdef CPU_AARCH64
 { op_04d0_0_comp_ff, 1232, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1232, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04e8_0_comp_ff, 1256, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1256, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f0_0_comp_ff, 1264, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1264, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f8_0_comp_ff, 1272, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1272, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f9_0_comp_ff, 1273, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1273, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04fa_0_comp_ff, 1274, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1274, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04fb_0_comp_ff, 1275, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1275, 0x00000001 }, /* CHK2 */
-#endif
 { op_600_0_comp_ff, 1536, 0x00000002 }, /* ADD */
 { op_610_0_comp_ff, 1552, 0x00000002 }, /* ADD */
 { op_618_0_comp_ff, 1560, 0x00000002 }, /* ADD */
@@ -336,41 +236,13 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_ab0_0_comp_ff, 2736, 0x00000002 }, /* EOR */
 { op_ab8_0_comp_ff, 2744, 0x00000002 }, /* EOR */
 { op_ab9_0_comp_ff, 2745, 0x00000002 }, /* EOR */
-#ifdef CPU_AARCH64
 { op_0ad0_0_comp_ff, 2768, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2768, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ad8_0_comp_ff, 2776, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2776, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ae0_0_comp_ff, 2784, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2784, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ae8_0_comp_ff, 2792, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2792, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af0_0_comp_ff, 2800, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2800, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af8_0_comp_ff, 2808, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2808, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af9_0_comp_ff, 2809, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2809, 0x00000000 }, /* CAS */
-#endif
 { op_c00_0_comp_ff, 3072, 0x00000002 }, /* CMP */
 { op_c10_0_comp_ff, 3088, 0x00000002 }, /* CMP */
 { op_c18_0_comp_ff, 3096, 0x00000002 }, /* CMP */
@@ -401,46 +273,14 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_cb9_0_comp_ff, 3257, 0x00000002 }, /* CMP */
 { op_cba_0_comp_ff, 3258, 0x00000002 }, /* CMP */
 { op_cbb_0_comp_ff, 3259, 0x00000002 }, /* CMP */
-#ifdef CPU_AARCH64
 { op_0cd0_0_comp_ff, 3280, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3280, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cd8_0_comp_ff, 3288, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3288, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ce0_0_comp_ff, 3296, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3296, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ce8_0_comp_ff, 3304, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3304, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf0_0_comp_ff, 3312, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3312, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf8_0_comp_ff, 3320, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3320, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf9_0_comp_ff, 3321, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3321, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cfc_0_comp_ff, 3324, 0x00000002 }, /* CAS2 */
-#else
-{ NULL, 3324, 0x00000000 }, /* CAS2 */
-#endif
 { NULL, 3600, 0x00000001 }, /* MOVES */
 { NULL, 3608, 0x00000001 }, /* MOVES */
 { NULL, 3616, 0x00000001 }, /* MOVES */
@@ -462,46 +302,14 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 3760, 0x00000001 }, /* MOVES */
 { NULL, 3768, 0x00000001 }, /* MOVES */
 { NULL, 3769, 0x00000001 }, /* MOVES */
-#ifdef CPU_AARCH64
 { op_0ed0_0_comp_ff, 3792, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3792, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ed8_0_comp_ff, 3800, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3800, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ee0_0_comp_ff, 3808, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3808, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ee8_0_comp_ff, 3816, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3816, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef0_0_comp_ff, 3824, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3824, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef8_0_comp_ff, 3832, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3832, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef9_0_comp_ff, 3833, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3833, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0efc_0_comp_ff, 3836, 0x00000002 }, /* CAS2 */
-#else
-{ NULL, 3836, 0x00000000 }, /* CAS2 */
-#endif
 { op_1000_0_comp_ff, 4096, 0x00000000 }, /* MOVE */
 { op_1010_0_comp_ff, 4112, 0x00000000 }, /* MOVE */
 { op_1018_0_comp_ff, 4120, 0x00000000 }, /* MOVE */
@@ -969,47 +777,15 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { NULL, 18170, 0x00000001 }, /* MV2SR */
 { NULL, 18171, 0x00000001 }, /* MV2SR */
 { NULL, 18172, 0x00000001 }, /* MV2SR */
-#ifdef CPU_AARCH64
 { op_4800_0_comp_ff, 18432, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18432, 0x00000000 }, /* NBCD */
-#endif
 { op_4808_0_comp_ff, 18440, 0x00000002 }, /* LINK */
-#ifdef CPU_AARCH64
 { op_4810_0_comp_ff, 18448, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18448, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4818_0_comp_ff, 18456, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18456, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4820_0_comp_ff, 18464, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18464, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4828_0_comp_ff, 18472, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18472, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4830_0_comp_ff, 18480, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18480, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4838_0_comp_ff, 18488, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18488, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4839_0_comp_ff, 18489, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18489, 0x00000000 }, /* NBCD */
-#endif
 { op_4840_0_comp_ff, 18496, 0x00000000 }, /* SWAP */
 { NULL, 18504, 0x00000001 }, /* BKPT */
 { op_4850_0_comp_ff, 18512, 0x00000000 }, /* PEA */
@@ -1481,16 +1257,8 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_80fa_0_comp_ff, 33018, 0x00000002 }, /* DIVU */
 { op_80fb_0_comp_ff, 33019, 0x00000002 }, /* DIVU */
 { op_80fc_0_comp_ff, 33020, 0x00000002 }, /* DIVU */
-#ifdef CPU_AARCH64
 { op_8100_0_comp_ff, 33024, 0x00000008 }, /* SBCD */
-#else
-{ NULL, 33024, 0x00000000 }, /* SBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_8108_0_comp_ff, 33032, 0x00000008 }, /* SBCD */
-#else
-{ NULL, 33032, 0x00000000 }, /* SBCD */
-#endif
 { op_8110_0_comp_ff, 33040, 0x00000000 }, /* OR */
 { op_8118_0_comp_ff, 33048, 0x00000000 }, /* OR */
 { op_8120_0_comp_ff, 33056, 0x00000000 }, /* OR */
@@ -1498,16 +1266,8 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_8130_0_comp_ff, 33072, 0x00000002 }, /* OR */
 { op_8138_0_comp_ff, 33080, 0x00000002 }, /* OR */
 { op_8139_0_comp_ff, 33081, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_8140_0_comp_ff, 33088, 0x00000002 }, /* PACK */
-#else
-{ NULL, 33088, 0x00000000 }, /* PACK */
-#endif
-#ifdef CPU_AARCH64
 { op_8148_0_comp_ff, 33096, 0x00000002 }, /* PACK */
-#else
-{ NULL, 33096, 0x00000000 }, /* PACK */
-#endif
 { op_8150_0_comp_ff, 33104, 0x00000000 }, /* OR */
 { op_8158_0_comp_ff, 33112, 0x00000000 }, /* OR */
 { op_8160_0_comp_ff, 33120, 0x00000000 }, /* OR */
@@ -1515,16 +1275,8 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_8170_0_comp_ff, 33136, 0x00000002 }, /* OR */
 { op_8178_0_comp_ff, 33144, 0x00000002 }, /* OR */
 { op_8179_0_comp_ff, 33145, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_8180_0_comp_ff, 33152, 0x00000002 }, /* UNPK */
-#else
-{ NULL, 33152, 0x00000000 }, /* UNPK */
-#endif
-#ifdef CPU_AARCH64
 { op_8188_0_comp_ff, 33160, 0x00000002 }, /* UNPK */
-#else
-{ NULL, 33160, 0x00000000 }, /* UNPK */
-#endif
 { op_8190_0_comp_ff, 33168, 0x00000000 }, /* OR */
 { op_8198_0_comp_ff, 33176, 0x00000000 }, /* OR */
 { op_81a0_0_comp_ff, 33184, 0x00000000 }, /* OR */
@@ -1759,16 +1511,8 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_c0fa_0_comp_ff, 49402, 0x00000002 }, /* MULU */
 { op_c0fb_0_comp_ff, 49403, 0x00000002 }, /* MULU */
 { op_c0fc_0_comp_ff, 49404, 0x00000002 }, /* MULU */
-#ifdef CPU_AARCH64
 { op_c100_0_comp_ff, 49408, 0x00000008 }, /* ABCD */
-#else
-{ NULL, 49408, 0x00000000 }, /* ABCD */
-#endif
-#ifdef CPU_AARCH64
 { op_c108_0_comp_ff, 49416, 0x00000008 }, /* ABCD */
-#else
-{ NULL, 49416, 0x00000000 }, /* ABCD */
-#endif
 { op_c110_0_comp_ff, 49424, 0x00000000 }, /* AND */
 { op_c118_0_comp_ff, 49432, 0x00000000 }, /* AND */
 { op_c120_0_comp_ff, 49440, 0x00000000 }, /* AND */
@@ -1966,76 +1710,20 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_e3f0_0_comp_ff, 58352, 0x00000002 }, /* LSLW */
 { op_e3f8_0_comp_ff, 58360, 0x00000002 }, /* LSLW */
 { op_e3f9_0_comp_ff, 58361, 0x00000002 }, /* LSLW */
-#ifdef CPU_AARCH64
 { op_e4d0_0_comp_ff, 58576, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58576, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4d8_0_comp_ff, 58584, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58584, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4e0_0_comp_ff, 58592, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58592, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4e8_0_comp_ff, 58600, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58600, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f0_0_comp_ff, 58608, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58608, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f8_0_comp_ff, 58616, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58616, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f9_0_comp_ff, 58617, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58617, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5d0_0_comp_ff, 58832, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58832, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5d8_0_comp_ff, 58840, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58840, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5e0_0_comp_ff, 58848, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58848, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5e8_0_comp_ff, 58856, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58856, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f0_0_comp_ff, 58864, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58864, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f8_0_comp_ff, 58872, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58872, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f9_0_comp_ff, 58873, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58873, 0x0000000a }, /* ROXLW */
-#endif
 { op_e6d0_0_comp_ff, 59088, 0x00000000 }, /* RORW */
 { op_e6d8_0_comp_ff, 59096, 0x00000000 }, /* RORW */
 { op_e6e0_0_comp_ff, 59104, 0x00000000 }, /* RORW */
@@ -2050,47 +1738,14 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_e7f0_0_comp_ff, 59376, 0x00000002 }, /* ROLW */
 { op_e7f8_0_comp_ff, 59384, 0x00000002 }, /* ROLW */
 { op_e7f9_0_comp_ff, 59385, 0x00000002 }, /* ROLW */
-#ifdef CPU_AARCH64
 { op_e8c0_0_comp_ff, 59584, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59584, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8d0_0_comp_ff, 59600, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59600, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8e8_0_comp_ff, 59624, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59624, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f0_0_comp_ff, 59632, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59632, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f8_0_comp_ff, 59640, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59640, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f9_0_comp_ff, 59641, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59641, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8fa_0_comp_ff, 59642, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59642, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8fb_0_comp_ff, 59643, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59643, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e9c0_0_comp_ff, 59840, 0x00000002 }, /* BFEXTU */
 { op_e9d0_0_comp_ff, 59856, 0x00000002 }, /* BFEXTU */
 { op_e9e8_0_comp_ff, 59880, 0x00000002 }, /* BFEXTU */
@@ -2099,47 +1754,12 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_e9f9_0_comp_ff, 59897, 0x00000002 }, /* BFEXTU */
 { op_e9fa_0_comp_ff, 59898, 0x00000002 }, /* BFEXTU */
 { op_e9fb_0_comp_ff, 59899, 0x00000002 }, /* BFEXTU */
-#else
-{ NULL, 59840, 0x00000000 }, /* BFEXTU */
-{ NULL, 59856, 0x00000000 }, /* BFEXTU */
-{ NULL, 59880, 0x00000000 }, /* BFEXTU */
-{ NULL, 59888, 0x00000000 }, /* BFEXTU */
-{ NULL, 59896, 0x00000000 }, /* BFEXTU */
-{ NULL, 59897, 0x00000000 }, /* BFEXTU */
-{ NULL, 59898, 0x00000000 }, /* BFEXTU */
-{ NULL, 59899, 0x00000000 }, /* BFEXTU */
-#endif
-#ifdef CPU_AARCH64
 { op_eac0_0_comp_ff, 60096, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60096, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_ead0_0_comp_ff, 60112, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60112, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eae8_0_comp_ff, 60136, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60136, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf0_0_comp_ff, 60144, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60144, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf8_0_comp_ff, 60152, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60152, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf9_0_comp_ff, 60153, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60153, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_ebc0_0_comp_ff, 60352, 0x00000002 }, /* BFEXTS */
 { op_ebd0_0_comp_ff, 60368, 0x00000002 }, /* BFEXTS */
 { op_ebe8_0_comp_ff, 60392, 0x00000002 }, /* BFEXTS */
@@ -2148,47 +1768,12 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_ebf9_0_comp_ff, 60409, 0x00000002 }, /* BFEXTS */
 { op_ebfa_0_comp_ff, 60410, 0x00000002 }, /* BFEXTS */
 { op_ebfb_0_comp_ff, 60411, 0x00000002 }, /* BFEXTS */
-#else
-{ NULL, 60352, 0x00000000 }, /* BFEXTS */
-{ NULL, 60368, 0x00000000 }, /* BFEXTS */
-{ NULL, 60392, 0x00000000 }, /* BFEXTS */
-{ NULL, 60400, 0x00000000 }, /* BFEXTS */
-{ NULL, 60408, 0x00000000 }, /* BFEXTS */
-{ NULL, 60409, 0x00000000 }, /* BFEXTS */
-{ NULL, 60410, 0x00000000 }, /* BFEXTS */
-{ NULL, 60411, 0x00000000 }, /* BFEXTS */
-#endif
-#ifdef CPU_AARCH64
 { op_ecc0_0_comp_ff, 60608, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60608, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecd0_0_comp_ff, 60624, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60624, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ece8_0_comp_ff, 60648, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60648, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf0_0_comp_ff, 60656, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60656, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf8_0_comp_ff, 60664, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60664, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf9_0_comp_ff, 60665, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60665, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_edc0_0_comp_ff, 60864, 0x00000002 }, /* BFFFO */
 { op_edd0_0_comp_ff, 60880, 0x00000002 }, /* BFFFO */
 { op_ede8_0_comp_ff, 60904, 0x00000002 }, /* BFFFO */
@@ -2197,46 +1782,12 @@ extern const struct comptbl op_smalltbl_0_comp_ff[] = { { op_0_0_comp_ff, 0, 0x0
 { op_edf9_0_comp_ff, 60921, 0x00000002 }, /* BFFFO */
 { op_edfa_0_comp_ff, 60922, 0x00000002 }, /* BFFFO */
 { op_edfb_0_comp_ff, 60923, 0x00000002 }, /* BFFFO */
-#else
-{ NULL, 60864, 0x00000000 }, /* BFFFO */
-{ NULL, 60880, 0x00000000 }, /* BFFFO */
-{ NULL, 60904, 0x00000000 }, /* BFFFO */
-{ NULL, 60912, 0x00000000 }, /* BFFFO */
-{ NULL, 60920, 0x00000000 }, /* BFFFO */
-{ NULL, 60921, 0x00000000 }, /* BFFFO */
-{ NULL, 60922, 0x00000000 }, /* BFFFO */
-{ NULL, 60923, 0x00000000 }, /* BFFFO */
-#endif
-#ifdef CPU_AARCH64
 { op_eec0_0_comp_ff, 61120, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61120, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eed0_0_comp_ff, 61136, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61136, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eee8_0_comp_ff, 61160, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61160, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef0_0_comp_ff, 61168, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61168, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef8_0_comp_ff, 61176, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61176, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef9_0_comp_ff, 61177, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61177, 0x00000000 }, /* BFSET */
-#endif
 { op_efc0_0_comp_ff, 61376, 0x00000002 }, /* BFINS */
 { op_efd0_0_comp_ff, 61392, 0x00000002 }, /* BFINS */
 { op_efe8_0_comp_ff, 61416, 0x00000002 }, /* BFINS */
@@ -2350,47 +1901,15 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_b0_0_comp_nf, 176, 0x00000002 }, /* OR */
 { op_b8_0_comp_nf, 184, 0x00000002 }, /* OR */
 { op_b9_0_comp_nf, 185, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_00d0_0_comp_nf, 208, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 208, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00e8_0_comp_nf, 232, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 232, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f0_0_comp_nf, 240, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 240, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f8_0_comp_nf, 248, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 248, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00f9_0_comp_nf, 249, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 249, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00fa_0_comp_nf, 250, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 250, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_00fb_0_comp_nf, 251, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 251, 0x00000001 }, /* CHK2 */
-#endif
 { op_100_0_comp_nf, 256, 0x00000000 }, /* BTST */
-#ifdef CPU_AARCH64
 { op_0108_0_comp_nf, 264, 0x00000003 }, /* MVPMR */
-#else
-{ NULL, 264, 0x00000001 }, /* MVPMR */
-#endif
 { op_110_0_comp_nf, 272, 0x00000000 }, /* BTST */
 { op_118_0_comp_nf, 280, 0x00000000 }, /* BTST */
 { op_120_0_comp_nf, 288, 0x00000000 }, /* BTST */
@@ -2402,11 +1921,7 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_13b_0_comp_nf, 315, 0x00000002 }, /* BTST */
 { op_13c_0_comp_nf, 316, 0x00000002 }, /* BTST */
 { op_140_0_comp_nf, 320, 0x00000000 }, /* BCHG */
-#ifdef CPU_AARCH64
 { op_0148_0_comp_nf, 328, 0x00000003 }, /* MVPMR */
-#else
-{ NULL, 328, 0x00000001 }, /* MVPMR */
-#endif
 { op_150_0_comp_nf, 336, 0x00000000 }, /* BCHG */
 { op_158_0_comp_nf, 344, 0x00000000 }, /* BCHG */
 { op_160_0_comp_nf, 352, 0x00000000 }, /* BCHG */
@@ -2415,11 +1930,7 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_178_0_comp_nf, 376, 0x00000002 }, /* BCHG */
 { op_179_0_comp_nf, 377, 0x00000002 }, /* BCHG */
 { op_180_0_comp_nf, 384, 0x00000000 }, /* BCLR */
-#ifdef CPU_AARCH64
 { op_0188_0_comp_nf, 392, 0x00000003 }, /* MVPRM */
-#else
-{ NULL, 392, 0x00000001 }, /* MVPRM */
-#endif
 { op_190_0_comp_nf, 400, 0x00000000 }, /* BCLR */
 { op_198_0_comp_nf, 408, 0x00000000 }, /* BCLR */
 { op_1a0_0_comp_nf, 416, 0x00000000 }, /* BCLR */
@@ -2428,11 +1939,7 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_1b8_0_comp_nf, 440, 0x00000002 }, /* BCLR */
 { op_1b9_0_comp_nf, 441, 0x00000002 }, /* BCLR */
 { op_1c0_0_comp_nf, 448, 0x00000000 }, /* BSET */
-#ifdef CPU_AARCH64
 { op_01c8_0_comp_nf, 456, 0x00000003 }, /* MVPRM */
-#else
-{ NULL, 456, 0x00000001 }, /* MVPRM */
-#endif
 { op_1d0_0_comp_nf, 464, 0x00000000 }, /* BSET */
 { op_1d8_0_comp_nf, 472, 0x00000000 }, /* BSET */
 { op_1e0_0_comp_nf, 480, 0x00000000 }, /* BSET */
@@ -2466,41 +1973,13 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_2b0_0_comp_nf, 688, 0x00000002 }, /* AND */
 { op_2b8_0_comp_nf, 696, 0x00000002 }, /* AND */
 { op_2b9_0_comp_nf, 697, 0x00000002 }, /* AND */
-#ifdef CPU_AARCH64
 { op_02d0_0_comp_nf, 720, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 720, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02e8_0_comp_nf, 744, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 744, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f0_0_comp_nf, 752, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 752, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f8_0_comp_nf, 760, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 760, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02f9_0_comp_nf, 761, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 761, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02fa_0_comp_nf, 762, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 762, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_02fb_0_comp_nf, 763, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 763, 0x00000001 }, /* CHK2 */
-#endif
 { op_400_0_comp_nf, 1024, 0x00000002 }, /* SUB */
 { op_410_0_comp_nf, 1040, 0x00000002 }, /* SUB */
 { op_418_0_comp_nf, 1048, 0x00000002 }, /* SUB */
@@ -2525,41 +2004,13 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_4b0_0_comp_nf, 1200, 0x00000002 }, /* SUB */
 { op_4b8_0_comp_nf, 1208, 0x00000002 }, /* SUB */
 { op_4b9_0_comp_nf, 1209, 0x00000002 }, /* SUB */
-#ifdef CPU_AARCH64
 { op_04d0_0_comp_nf, 1232, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1232, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04e8_0_comp_nf, 1256, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1256, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f0_0_comp_nf, 1264, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1264, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f8_0_comp_nf, 1272, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1272, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04f9_0_comp_nf, 1273, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1273, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04fa_0_comp_nf, 1274, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1274, 0x00000001 }, /* CHK2 */
-#endif
-#ifdef CPU_AARCH64
 { op_04fb_0_comp_nf, 1275, 0x00000003 }, /* CHK2 */
-#else
-{ NULL, 1275, 0x00000001 }, /* CHK2 */
-#endif
 { op_600_0_comp_nf, 1536, 0x00000002 }, /* ADD */
 { op_610_0_comp_nf, 1552, 0x00000002 }, /* ADD */
 { op_618_0_comp_nf, 1560, 0x00000002 }, /* ADD */
@@ -2653,41 +2104,13 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_ab0_0_comp_nf, 2736, 0x00000002 }, /* EOR */
 { op_ab8_0_comp_nf, 2744, 0x00000002 }, /* EOR */
 { op_ab9_0_comp_nf, 2745, 0x00000002 }, /* EOR */
-#ifdef CPU_AARCH64
 { op_0ad0_0_comp_nf, 2768, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2768, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ad8_0_comp_nf, 2776, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2776, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ae0_0_comp_nf, 2784, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2784, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ae8_0_comp_nf, 2792, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2792, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af0_0_comp_nf, 2800, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2800, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af8_0_comp_nf, 2808, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2808, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0af9_0_comp_nf, 2809, 0x00000002 }, /* CAS */
-#else
-{ NULL, 2809, 0x00000000 }, /* CAS */
-#endif
 { op_c00_0_comp_nf, 3072, 0x00000002 }, /* CMP */
 { op_c10_0_comp_nf, 3088, 0x00000002 }, /* CMP */
 { op_c18_0_comp_nf, 3096, 0x00000002 }, /* CMP */
@@ -2718,46 +2141,14 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_cb9_0_comp_nf, 3257, 0x00000002 }, /* CMP */
 { op_cba_0_comp_nf, 3258, 0x00000002 }, /* CMP */
 { op_cbb_0_comp_nf, 3259, 0x00000002 }, /* CMP */
-#ifdef CPU_AARCH64
 { op_0cd0_0_comp_nf, 3280, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3280, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cd8_0_comp_nf, 3288, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3288, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ce0_0_comp_nf, 3296, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3296, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ce8_0_comp_nf, 3304, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3304, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf0_0_comp_nf, 3312, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3312, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf8_0_comp_nf, 3320, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3320, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cf9_0_comp_nf, 3321, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3321, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0cfc_0_comp_nf, 3324, 0x00000002 }, /* CAS2 */
-#else
-{ NULL, 3324, 0x00000000 }, /* CAS2 */
-#endif
 { NULL, 3600, 0x00000001 }, /* MOVES */
 { NULL, 3608, 0x00000001 }, /* MOVES */
 { NULL, 3616, 0x00000001 }, /* MOVES */
@@ -2779,46 +2170,14 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 3760, 0x00000001 }, /* MOVES */
 { NULL, 3768, 0x00000001 }, /* MOVES */
 { NULL, 3769, 0x00000001 }, /* MOVES */
-#ifdef CPU_AARCH64
 { op_0ed0_0_comp_nf, 3792, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3792, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ed8_0_comp_nf, 3800, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3800, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ee0_0_comp_nf, 3808, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3808, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ee8_0_comp_nf, 3816, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3816, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef0_0_comp_nf, 3824, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3824, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef8_0_comp_nf, 3832, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3832, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0ef9_0_comp_nf, 3833, 0x00000002 }, /* CAS */
-#else
-{ NULL, 3833, 0x00000000 }, /* CAS */
-#endif
-#ifdef CPU_AARCH64
 { op_0efc_0_comp_nf, 3836, 0x00000002 }, /* CAS2 */
-#else
-{ NULL, 3836, 0x00000000 }, /* CAS2 */
-#endif
 { op_1000_0_comp_nf, 4096, 0x00000000 }, /* MOVE */
 { op_1010_0_comp_nf, 4112, 0x00000000 }, /* MOVE */
 { op_1018_0_comp_nf, 4120, 0x00000000 }, /* MOVE */
@@ -3286,47 +2645,15 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { NULL, 18170, 0x00000001 }, /* MV2SR */
 { NULL, 18171, 0x00000001 }, /* MV2SR */
 { NULL, 18172, 0x00000001 }, /* MV2SR */
-#ifdef CPU_AARCH64
 { op_4800_0_comp_nf, 18432, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18432, 0x00000000 }, /* NBCD */
-#endif
 { op_4808_0_comp_nf, 18440, 0x00000002 }, /* LINK */
-#ifdef CPU_AARCH64
 { op_4810_0_comp_nf, 18448, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18448, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4818_0_comp_nf, 18456, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18456, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4820_0_comp_nf, 18464, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18464, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4828_0_comp_nf, 18472, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18472, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4830_0_comp_nf, 18480, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18480, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4838_0_comp_nf, 18488, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18488, 0x00000000 }, /* NBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_4839_0_comp_nf, 18489, 0x00000008 }, /* NBCD */
-#else
-{ NULL, 18489, 0x00000000 }, /* NBCD */
-#endif
 { op_4840_0_comp_nf, 18496, 0x00000000 }, /* SWAP */
 { NULL, 18504, 0x00000001 }, /* BKPT */
 { op_4850_0_comp_nf, 18512, 0x00000000 }, /* PEA */
@@ -3798,16 +3125,8 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_80fa_0_comp_nf, 33018, 0x00000002 }, /* DIVU */
 { op_80fb_0_comp_nf, 33019, 0x00000002 }, /* DIVU */
 { op_80fc_0_comp_nf, 33020, 0x00000002 }, /* DIVU */
-#ifdef CPU_AARCH64
 { op_8100_0_comp_nf, 33024, 0x00000008 }, /* SBCD */
-#else
-{ NULL, 33024, 0x00000000 }, /* SBCD */
-#endif
-#ifdef CPU_AARCH64
 { op_8108_0_comp_nf, 33032, 0x00000008 }, /* SBCD */
-#else
-{ NULL, 33032, 0x00000000 }, /* SBCD */
-#endif
 { op_8110_0_comp_nf, 33040, 0x00000000 }, /* OR */
 { op_8118_0_comp_nf, 33048, 0x00000000 }, /* OR */
 { op_8120_0_comp_nf, 33056, 0x00000000 }, /* OR */
@@ -3815,16 +3134,8 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_8130_0_comp_nf, 33072, 0x00000002 }, /* OR */
 { op_8138_0_comp_nf, 33080, 0x00000002 }, /* OR */
 { op_8139_0_comp_nf, 33081, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_8140_0_comp_nf, 33088, 0x00000002 }, /* PACK */
-#else
-{ NULL, 33088, 0x00000000 }, /* PACK */
-#endif
-#ifdef CPU_AARCH64
 { op_8148_0_comp_nf, 33096, 0x00000002 }, /* PACK */
-#else
-{ NULL, 33096, 0x00000000 }, /* PACK */
-#endif
 { op_8150_0_comp_nf, 33104, 0x00000000 }, /* OR */
 { op_8158_0_comp_nf, 33112, 0x00000000 }, /* OR */
 { op_8160_0_comp_nf, 33120, 0x00000000 }, /* OR */
@@ -3832,16 +3143,8 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_8170_0_comp_nf, 33136, 0x00000002 }, /* OR */
 { op_8178_0_comp_nf, 33144, 0x00000002 }, /* OR */
 { op_8179_0_comp_nf, 33145, 0x00000002 }, /* OR */
-#ifdef CPU_AARCH64
 { op_8180_0_comp_nf, 33152, 0x00000002 }, /* UNPK */
-#else
-{ NULL, 33152, 0x00000000 }, /* UNPK */
-#endif
-#ifdef CPU_AARCH64
 { op_8188_0_comp_nf, 33160, 0x00000002 }, /* UNPK */
-#else
-{ NULL, 33160, 0x00000000 }, /* UNPK */
-#endif
 { op_8190_0_comp_nf, 33168, 0x00000000 }, /* OR */
 { op_8198_0_comp_nf, 33176, 0x00000000 }, /* OR */
 { op_81a0_0_comp_nf, 33184, 0x00000000 }, /* OR */
@@ -4076,16 +3379,8 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_c0fa_0_comp_nf, 49402, 0x00000002 }, /* MULU */
 { op_c0fb_0_comp_nf, 49403, 0x00000002 }, /* MULU */
 { op_c0fc_0_comp_nf, 49404, 0x00000002 }, /* MULU */
-#ifdef CPU_AARCH64
 { op_c100_0_comp_nf, 49408, 0x00000008 }, /* ABCD */
-#else
-{ NULL, 49408, 0x00000000 }, /* ABCD */
-#endif
-#ifdef CPU_AARCH64
 { op_c108_0_comp_nf, 49416, 0x00000008 }, /* ABCD */
-#else
-{ NULL, 49416, 0x00000000 }, /* ABCD */
-#endif
 { op_c110_0_comp_nf, 49424, 0x00000000 }, /* AND */
 { op_c118_0_comp_nf, 49432, 0x00000000 }, /* AND */
 { op_c120_0_comp_nf, 49440, 0x00000000 }, /* AND */
@@ -4283,76 +3578,20 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_e3f0_0_comp_nf, 58352, 0x00000002 }, /* LSLW */
 { op_e3f8_0_comp_nf, 58360, 0x00000002 }, /* LSLW */
 { op_e3f9_0_comp_nf, 58361, 0x00000002 }, /* LSLW */
-#ifdef CPU_AARCH64
 { op_e4d0_0_comp_nf, 58576, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58576, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4d8_0_comp_nf, 58584, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58584, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4e0_0_comp_nf, 58592, 0x00000008 }, /* ROXRW */
-#else
-{ NULL, 58592, 0x00000008 }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4e8_0_comp_nf, 58600, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58600, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f0_0_comp_nf, 58608, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58608, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f8_0_comp_nf, 58616, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58616, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e4f9_0_comp_nf, 58617, 0x0000000a }, /* ROXRW */
-#else
-{ NULL, 58617, 0x0000000a }, /* ROXRW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5d0_0_comp_nf, 58832, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58832, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5d8_0_comp_nf, 58840, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58840, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5e0_0_comp_nf, 58848, 0x00000008 }, /* ROXLW */
-#else
-{ NULL, 58848, 0x00000008 }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5e8_0_comp_nf, 58856, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58856, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f0_0_comp_nf, 58864, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58864, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f8_0_comp_nf, 58872, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58872, 0x0000000a }, /* ROXLW */
-#endif
-#ifdef CPU_AARCH64
 { op_e5f9_0_comp_nf, 58873, 0x0000000a }, /* ROXLW */
-#else
-{ NULL, 58873, 0x0000000a }, /* ROXLW */
-#endif
 { op_e6d0_0_comp_nf, 59088, 0x00000000 }, /* RORW */
 { op_e6d8_0_comp_nf, 59096, 0x00000000 }, /* RORW */
 { op_e6e0_0_comp_nf, 59104, 0x00000000 }, /* RORW */
@@ -4367,47 +3606,14 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_e7f0_0_comp_nf, 59376, 0x00000002 }, /* ROLW */
 { op_e7f8_0_comp_nf, 59384, 0x00000002 }, /* ROLW */
 { op_e7f9_0_comp_nf, 59385, 0x00000002 }, /* ROLW */
-#ifdef CPU_AARCH64
 { op_e8c0_0_comp_nf, 59584, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59584, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8d0_0_comp_nf, 59600, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59600, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8e8_0_comp_nf, 59624, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59624, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f0_0_comp_nf, 59632, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59632, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f8_0_comp_nf, 59640, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59640, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8f9_0_comp_nf, 59641, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59641, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8fa_0_comp_nf, 59642, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59642, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e8fb_0_comp_nf, 59643, 0x00000002 }, /* BFTST */
-#else
-{ NULL, 59643, 0x00000000 }, /* BFTST */
-#endif
-#ifdef CPU_AARCH64
 { op_e9c0_0_comp_nf, 59840, 0x00000002 }, /* BFEXTU */
 { op_e9d0_0_comp_nf, 59856, 0x00000002 }, /* BFEXTU */
 { op_e9e8_0_comp_nf, 59880, 0x00000002 }, /* BFEXTU */
@@ -4416,47 +3622,12 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_e9f9_0_comp_nf, 59897, 0x00000002 }, /* BFEXTU */
 { op_e9fa_0_comp_nf, 59898, 0x00000002 }, /* BFEXTU */
 { op_e9fb_0_comp_nf, 59899, 0x00000002 }, /* BFEXTU */
-#else
-{ NULL, 59840, 0x00000000 }, /* BFEXTU */
-{ NULL, 59856, 0x00000000 }, /* BFEXTU */
-{ NULL, 59880, 0x00000000 }, /* BFEXTU */
-{ NULL, 59888, 0x00000000 }, /* BFEXTU */
-{ NULL, 59896, 0x00000000 }, /* BFEXTU */
-{ NULL, 59897, 0x00000000 }, /* BFEXTU */
-{ NULL, 59898, 0x00000000 }, /* BFEXTU */
-{ NULL, 59899, 0x00000000 }, /* BFEXTU */
-#endif
-#ifdef CPU_AARCH64
 { op_eac0_0_comp_nf, 60096, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60096, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_ead0_0_comp_nf, 60112, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60112, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eae8_0_comp_nf, 60136, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60136, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf0_0_comp_nf, 60144, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60144, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf8_0_comp_nf, 60152, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60152, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_eaf9_0_comp_nf, 60153, 0x00000002 }, /* BFCHG */
-#else
-{ NULL, 60153, 0x00000000 }, /* BFCHG */
-#endif
-#ifdef CPU_AARCH64
 { op_ebc0_0_comp_nf, 60352, 0x00000002 }, /* BFEXTS */
 { op_ebd0_0_comp_nf, 60368, 0x00000002 }, /* BFEXTS */
 { op_ebe8_0_comp_nf, 60392, 0x00000002 }, /* BFEXTS */
@@ -4465,47 +3636,12 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_ebf9_0_comp_nf, 60409, 0x00000002 }, /* BFEXTS */
 { op_ebfa_0_comp_nf, 60410, 0x00000002 }, /* BFEXTS */
 { op_ebfb_0_comp_nf, 60411, 0x00000002 }, /* BFEXTS */
-#else
-{ NULL, 60352, 0x00000000 }, /* BFEXTS */
-{ NULL, 60368, 0x00000000 }, /* BFEXTS */
-{ NULL, 60392, 0x00000000 }, /* BFEXTS */
-{ NULL, 60400, 0x00000000 }, /* BFEXTS */
-{ NULL, 60408, 0x00000000 }, /* BFEXTS */
-{ NULL, 60409, 0x00000000 }, /* BFEXTS */
-{ NULL, 60410, 0x00000000 }, /* BFEXTS */
-{ NULL, 60411, 0x00000000 }, /* BFEXTS */
-#endif
-#ifdef CPU_AARCH64
 { op_ecc0_0_comp_nf, 60608, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60608, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecd0_0_comp_nf, 60624, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60624, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ece8_0_comp_nf, 60648, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60648, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf0_0_comp_nf, 60656, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60656, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf8_0_comp_nf, 60664, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60664, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_ecf9_0_comp_nf, 60665, 0x00000002 }, /* BFCLR */
-#else
-{ NULL, 60665, 0x00000000 }, /* BFCLR */
-#endif
-#ifdef CPU_AARCH64
 { op_edc0_0_comp_nf, 60864, 0x00000002 }, /* BFFFO */
 { op_edd0_0_comp_nf, 60880, 0x00000002 }, /* BFFFO */
 { op_ede8_0_comp_nf, 60904, 0x00000002 }, /* BFFFO */
@@ -4514,46 +3650,12 @@ extern const struct comptbl op_smalltbl_0_comp_nf[] = { { op_0_0_comp_nf, 0, 0x0
 { op_edf9_0_comp_nf, 60921, 0x00000002 }, /* BFFFO */
 { op_edfa_0_comp_nf, 60922, 0x00000002 }, /* BFFFO */
 { op_edfb_0_comp_nf, 60923, 0x00000002 }, /* BFFFO */
-#else
-{ NULL, 60864, 0x00000000 }, /* BFFFO */
-{ NULL, 60880, 0x00000000 }, /* BFFFO */
-{ NULL, 60904, 0x00000000 }, /* BFFFO */
-{ NULL, 60912, 0x00000000 }, /* BFFFO */
-{ NULL, 60920, 0x00000000 }, /* BFFFO */
-{ NULL, 60921, 0x00000000 }, /* BFFFO */
-{ NULL, 60922, 0x00000000 }, /* BFFFO */
-{ NULL, 60923, 0x00000000 }, /* BFFFO */
-#endif
-#ifdef CPU_AARCH64
 { op_eec0_0_comp_nf, 61120, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61120, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eed0_0_comp_nf, 61136, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61136, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eee8_0_comp_nf, 61160, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61160, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef0_0_comp_nf, 61168, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61168, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef8_0_comp_nf, 61176, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61176, 0x00000000 }, /* BFSET */
-#endif
-#ifdef CPU_AARCH64
 { op_eef9_0_comp_nf, 61177, 0x00000002 }, /* BFSET */
-#else
-{ NULL, 61177, 0x00000000 }, /* BFSET */
-#endif
 { op_efc0_0_comp_nf, 61376, 0x00000002 }, /* BFINS */
 { op_efd0_0_comp_nf, 61392, 0x00000002 }, /* BFINS */
 { op_efe8_0_comp_nf, 61416, 0x00000002 }, /* BFINS */

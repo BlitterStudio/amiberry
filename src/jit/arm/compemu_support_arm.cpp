@@ -4626,6 +4626,8 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                         uintptr ras_offs = offsetof(struct regstruct, jit_ras_ret_pc);
                         IM32 cyc = scaled_cycles(totcycles);
                         LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
+                        uae_u32* branch_odd = (uae_u32*)get_target();
+                        TBNZ_wii(REG_WORK1, 0, 0);
                         LDR_wXi(REG_WORK2, R_REGSTRUCT, ras_offs);
                         CMP_ww(REG_WORK1, REG_WORK2);
                         uae_u32* branch_slow = (uae_u32*)get_target();
@@ -4654,6 +4656,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                             write_jmp_target(branchadd, (uintptr)popall_indirect_jmp);
                         }
 
+                        write_jmp_target(branch_odd, (uintptr)get_target());
                         write_jmp_target(branch_slow, (uintptr)get_target());
                         LOAD_U32(REG_WORK2, cyc);
                         {

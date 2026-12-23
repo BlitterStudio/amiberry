@@ -28,7 +28,7 @@ static inline bool fpp_direct_unsafe(void)
 #ifdef JIT_ALWAYS_DISTRUST
 	return true;
 #else
-	return currprefs.comptrustlong != 0 || currprefs.address_space_24;
+	return jit_distrust_size(2);
 #endif
 }
 

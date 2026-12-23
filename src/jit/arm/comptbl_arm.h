@@ -1493,7 +1493,6 @@ extern compop_func op_e7e8_0_comp_ff;
 extern compop_func op_e7f0_0_comp_ff;
 extern compop_func op_e7f8_0_comp_ff;
 extern compop_func op_e7f9_0_comp_ff;
-#ifdef CPU_AARCH64
 extern compop_func op_e9c0_0_comp_ff;
 extern compop_func op_e9d0_0_comp_ff;
 extern compop_func op_e9e8_0_comp_ff;
@@ -1622,7 +1621,6 @@ extern compop_func op_eee8_0_comp_ff;
 extern compop_func op_eef0_0_comp_ff;
 extern compop_func op_eef8_0_comp_ff;
 extern compop_func op_eef9_0_comp_ff;
-#endif
 extern compop_func op_efc0_0_comp_ff;
 extern compop_func op_efd0_0_comp_ff;
 extern compop_func op_efe8_0_comp_ff;
@@ -3149,7 +3147,6 @@ extern compop_func op_e7e8_0_comp_nf;
 extern compop_func op_e7f0_0_comp_nf;
 extern compop_func op_e7f8_0_comp_nf;
 extern compop_func op_e7f9_0_comp_nf;
-#ifdef CPU_AARCH64
 extern compop_func op_e9c0_0_comp_nf;
 extern compop_func op_e9d0_0_comp_nf;
 extern compop_func op_e9e8_0_comp_nf;
@@ -3278,7 +3275,6 @@ extern compop_func op_eee8_0_comp_nf;
 extern compop_func op_eef0_0_comp_nf;
 extern compop_func op_eef8_0_comp_nf;
 extern compop_func op_eef9_0_comp_nf;
-#endif
 extern compop_func op_efc0_0_comp_nf;
 extern compop_func op_efd0_0_comp_nf;
 extern compop_func op_efe8_0_comp_nf;
