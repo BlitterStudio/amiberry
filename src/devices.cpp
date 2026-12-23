@@ -374,6 +374,9 @@ void devices_vsync_pre(void)
 	inputdevice_vsync();
 	filesys_vsync();
 	sampler_vsync();
+#ifdef PARALLEL_PORT
+	printer_vsync();
+#endif
 	clipboard_vsync();
 	statusline_vsync();
 
