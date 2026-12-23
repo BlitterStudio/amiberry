@@ -259,12 +259,18 @@ enum Alerts {
 /// keeps UIKit from delivering the next one, and an alert cannot be answered.
 @MainActor
 func afterTap(_ action: @escaping @MainActor () -> Void) {
-	Task { @MainActor in
-		await EmulationOverlay.shared.settle()
-		// Not from this task: it runs in a main queue block, and a nested run
-		// loop does not serve the main queue while one is running.
+	Task { @MainActor in await fromRunLoop(action) }
+}
+
+/// Runs `action`, which may wait with FilePanels or Alerts, for a task. Not
+/// inside the task: that can be a main queue block, and a nested run loop
+/// does not serve the main queue while one is running.
+@MainActor
+func fromRunLoop<Value: Sendable>(_ action: @escaping @MainActor () -> Value) async -> Value {
+	await EmulationOverlay.shared.settle()
+	return await withCheckedContinuation { continuation in
 		RunLoop.main.perform(inModes: [.default]) {
-			MainActor.assumeIsolated { action() }
+			MainActor.assumeIsolated { continuation.resume(returning: action()) }
 		}
 	}
 }
@@ -343,14 +349,18 @@ enum FilePanels {
 			let warning = original == nil
 				? "Guest writes change the original. Use a disposable image for this trial. Save states are unavailable while it is attached."
 				: "Amiberry can only reconnect the same file."
-			guard !Task.isCancelled, Alerts.confirm(
-				title: title,
-				message: "Choose the folder containing the hardfile, then select the raw .hdf in that folder. \(warning)",
-				action: "Choose Folder\u{2026}"),
-				let folder = pick(types: [.folder], startingAt: "")
-			else { return nil }
-			let type = UTType(filenameExtension: "hdf") ?? .data
-			guard let file = pick(types: [type], startingAt: "", many: false, directory: folder).first else { return nil }
+			guard !Task.isCancelled else { return nil }
+			let picked: (folder: URL, file: URL)? = await fromRunLoop {
+				guard Alerts.confirm(
+					title: title,
+					message: "Choose the folder containing the hardfile, then select the raw .hdf in that folder. \(warning)",
+					action: "Choose Folder\u{2026}"),
+					let folder = pick(types: [.folder], startingAt: "")
+				else { return nil }
+				let type = UTType(filenameExtension: "hdf") ?? .data
+				return pick(types: [type], startingAt: "", many: false, directory: folder).first.map { (folder, $0) }
+			}
+			guard let (folder, file) = picked else { return nil }
 			let reference = try await Task.detached(priority: .userInitiated) {
 				try ExternalHardfiles.remember(folder: folder, file: file, replacing: original)
 			}.value
@@ -358,7 +368,8 @@ enum FilePanels {
 		} catch {
 			if !Task.isCancelled {
 				let errorTitle = original == nil ? "Cannot Attach Original" : "Cannot Locate Original"
-				Alerts.show(title: errorTitle, message: error.localizedDescription, buttons: ["OK"])
+				let message = error.localizedDescription
+				_ = await fromRunLoop { Alerts.show(title: errorTitle, message: message, buttons: ["OK"]) }
 			}
 			return nil
 		}
