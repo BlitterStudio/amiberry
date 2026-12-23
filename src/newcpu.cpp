@@ -3629,7 +3629,7 @@ static void ExceptionX (int nr, uaecptr address, uaecptr oldpc)
 			if (currprefs.cpu_model == 68030)
 				Exception_mmu030(nr);
 			else
-				Exception_mmu(nr, m68k_getpc());
+				Exception_mmu(nr, regs.instruction_pc);
 		} else {
 			Exception_normal(nr);
 		}
