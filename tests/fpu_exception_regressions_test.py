@@ -23,7 +23,8 @@ class FpuExceptionRegressions(unittest.TestCase):
             "static inline bool fp_exception_pending(bool pre, bool source_ea_completed)",
             "static void fp_unimp_instruction_exception_pending(",
             "void fpuop_trapcc (", "void fpuop_bcc(",
-            "void fpuop_restore (",
+            "static uae_u32 fpsr_get_vector(",
+            "static void fpu_restore_68040_frame(", "void fpuop_restore (",
         ))
         driver = r"""
 #include <cassert>
@@ -49,10 +50,17 @@ struct {
     fpdata fp[8];
 } regs;
 struct { int reg; uae_u32 value; } mmufixup[1];
-struct { uae_u32 eo[3], et[3], fpt[3], cmdreg1b, ccr; } fsave_data;
+struct {
+    uae_u32 ccr, eo[3], v, fpiarcu, cmdreg3b, cmdreg1b, stag, dtag, e1, e3, t;
+    uae_u32 fpt[3], et[3], wbt[3], grs, wbte15, wbtm66, fpte15, ete15, u, nmexc, fpsr_shadow;
+} fsave_data;
+#define FPSR_OVFL 0x00001000
+#define FPSR_UNFL 0x00000800
+#define NMEXC_UNSUPP 0x0210
+static void reset_fsave_data() { fsave_data = {}; }
 static bool support_exceptions = true, fpu_mmu_fixup;
 static int warned, vector, condition;
-static uae_u32 pc = 0x200, frame;
+static uae_u32 pc = 0x200, frame[0x64 / 4];
 static void Exception(int v) { assert(regs.fp_exception); vector = v; }
 static void Exception_cpu_oldpc(int v, uaecptr) { Exception(v); }
 static bool fault_if_no_fpu_u(uae_u32, uae_u16, uaecptr, bool, uaecptr) { return false; }
@@ -64,7 +72,11 @@ static void fpu_op_illg(uae_u32, uaecptr, bool, uaecptr) { assert(false); }
 static void m68k_setpc(uaecptr p) { pc = p; }
 static uaecptr m68k_getpc() { return pc; }
 static int get_fp_ad(uae_u32, uaecptr *ad, bool *) { *ad = 0x100; return 1; }
-static uae_u32 x_cp_get_long(uaecptr ad) { return ad == 0x100 ? frame : 0; }
+static uae_u32 x_cp_get_long(uaecptr ad)
+{
+    assert(ad >= 0x100 && ad < 0x100 + sizeof(frame));
+    return frame[(ad - 0x100) / 4];
+}
 static int get_fpu_version(int model) { return model == 68040 ? 0x40 : 0x1f; }
 static void fpu_null() { regs.fpu_state = 0; }
 static void fpp_to_exten_fmovem(fpdata *, uae_u32, uae_u32, uae_u32) {}
@@ -73,7 +85,6 @@ static void fpsr_clear_status() {}
 static bool fp_arithmetic(fpdata *, fpdata *, int) { return false; }
 static bool fpsr_check_arithmetic_exception(
     uae_u32, fpdata *, uae_u32, uae_u16, uae_u32, bool, uaecptr) { return false; }
-static int fpsr_get_vector(uae_u32) { return 0; }
 // Cycle-exact FPU timing does not take part in these checks.
 static void fpu_timing_begin() {}
 static void fpu_timing_cond(int, int) {}
@@ -96,8 +107,17 @@ int main()
         regs = {};
         regs.fp_unimp_pend = 1;
         assert(fp_exception_pending(false, false));
-        assert(vector == 55 && regs.fp_exception && !regs.fpu_exp_pre);
+        // The 68040 takes it as a pre-instruction exception of the next
+        // instruction, except for FMOVE out.
+        assert(vector == 55 && regs.fp_exception && regs.fpu_exp_pre == (model == 68040));
+        assert(regs.instruction_pc == (model == 68040 ? pc : 0));
         assert(!regs.fp_unimp_pend);
+        regs = {};
+        regs.fp_unimp_pend = 1;
+        fsave_data.t = 1;
+        assert(fp_exception_pending(false, false));
+        assert(vector == 55 && !regs.fpu_exp_pre);
+        fsave_data = {};
         if (model == 68060) {
             // A consumed source EA keeps its An update for a mid-instruction
             // trap; a pre-instruction trap and an unconsumed EA roll it back.
@@ -137,10 +157,66 @@ int main()
         currprefs.fpu_model = bad.model;
         regs = {};
         vector = 0;
-        frame = bad.frame;
+        frame[0] = bad.frame;
         fpuop_restore(0xf350);
         assert(vector == 14 && regs.fp_exception);
     }
+
+    // FRESTORE of a 68040 frame: E1 and E3 make the exception pending again.
+    enum { E1 = 0x04000000, E3 = 0x02000000, U = 0x00200000, UNSUPP = 0x02100000 };
+    struct Frame040 {
+        uae_u32 header, fpsr, fpcr, shadow, nmexc, e;
+        bool no_unimplemented;
+        int state, exp_pend, unimp_pend;
+    };
+    currprefs.fpu_model = currprefs.cpu_model = 68040;
+    for (Frame040 t : {
+             // enabled overflow, from the FPSR and from the shadow FPSR
+             Frame040{0x40600000, 0x1000, 0x1000, 0, 0, E3, true, 2, 53, 0},
+             Frame040{0x40600000, 0, 0x1000, 0x1000, 0, E3, true, 2, 53, 0},
+             // the shadow FPSR is ignored without E3
+             Frame040{0x40600000, 0, 0x1000, 0x1000, 0, E1, true, 2, 0, 0},
+             // disabled overflow: nonmaskable only with fpu_no_unimplemented
+             Frame040{0x40600000, 0x1000, 0, 0, 0, E3, true, 2, 53, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, 0, E3, false, 2, 0, 0},
+             // the handler cleared E1 and E3
+             Frame040{0x40600000, 0x1000, 0x1000, 0x1000, 0, 0, true, 0, 0, 0},
+             // unimplemented data type
+             Frame040{0x40600000, 0, 0, 0, UNSUPP, E1, true, 2, 0, 1},
+             Frame040{0x40600000, 0, 0, 0, UNSUPP, 0, true, 0, 0, 0},
+             // unimplemented instruction, both frame sizes
+             Frame040{0x40280000, 0x1000, 0x1000, 0, 0, U, true, 1, 0, 0},
+             Frame040{0x40300000, 0x1000, 0x1000, 0, 0, U, true, 1, 0, 0},
+             Frame040{0x40280000, 0x2000, 0x2000, 0, 0, E1, true, 1, 52, 0},
+             // idle and null frames cancel a pending exception
+             Frame040{0x40000000, 0x1000, 0x1000, 0, 0, 0, true, 0, 0, 0}}) {
+        const unsigned size = (t.header >> 16) & 0xff;
+        uae_u32 busy[0x64 / 4] = {};
+        busy[0x24 / 4] = t.shadow;
+        busy[0x38 / 4] = t.nmexc;
+        busy[0x40 / 4] = 0x54230000;
+        busy[0x48 / 4] = t.e;
+        busy[0x60 / 4] = 0x12345678;
+        frame[0] = t.header;
+        for (unsigned i = 0; i < size / 4; i++) {
+            frame[1 + i] = busy[(0x64 - size) / 4 + i];
+        }
+        regs = {};
+        regs.fpsr = t.fpsr;
+        regs.fpcr = t.fpcr;
+        regs.fp_exp_pend = 49;
+        regs.fp_unimp_pend = 1;
+        currprefs.fpu_no_unimplemented = t.no_unimplemented;
+        fpuop_restore(0xf358);
+        assert(!regs.fp_exception && regs.fpu_state == 1);
+        assert(regs.fpu_exp_state == t.state);
+        assert(regs.fp_exp_pend == t.exp_pend && regs.fp_unimp_pend == t.unimp_pend);
+        assert(regs.a[0] == 0x104 + size);
+        if (size) {
+            assert(fsave_data.cmdreg1b == 0x5423 && fsave_data.et[2] == 0x12345678);
+        }
+    }
+    currprefs.fpu_no_unimplemented = true;
     currprefs.fpu_model = 68060;
     regs = {};
     condition = 0;

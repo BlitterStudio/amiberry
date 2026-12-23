@@ -3426,6 +3426,8 @@ floatx80 floatx80_move( floatx80 a, float_status *status )
     return roundAndPackFloatx80( status->floatx80_rounding_precision, aSign, aExp, aSig, 0, status );
 }
 
+// eSign is the inverted bit 15 of a 68040 internal exponent (ETE15, FPTE15).
+// The exponent is negative if both eSign and bit 14 are set.
 floatx80 floatx80_denormalize( floatx80 a, flag eSign)
 {
 	flag aSign;
@@ -3437,7 +3439,7 @@ floatx80 floatx80_denormalize( floatx80 a, flag eSign)
 	aExp = extractFloatx80Exp( a );
 	aSign = extractFloatx80Sign( a );
 	
-	if ( eSign ) {
+	if ( eSign && aExp >= 0x4000 ) {
 		shiftCount = 0x8000 - aExp;
 		aExp = 0;
 		if (shiftCount > 63) {
