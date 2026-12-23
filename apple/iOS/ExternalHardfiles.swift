@@ -20,7 +20,7 @@ nonisolated enum ExternalHardfiles {
 			let wasPumping = pumpingUIKit
 			pumpingUIKit = true
 			defer { pumpingUIKit = wasPumping }
-			CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true)
+			CFRunLoopRunInMode(.defaultMode, seconds, true)
 		}
 	}
 
@@ -366,8 +366,8 @@ nonisolated enum ExternalHardfiles {
 		func wait() throws -> Value {
 			if let completionSource {
 				let loop = CFRunLoopGetMain()
-				CFRunLoopAddSource(loop, completionSource, kCFRunLoopDefaultMode)
-				defer { CFRunLoopRemoveSource(loop, completionSource, kCFRunLoopDefaultMode) }
+				CFRunLoopAddSource(loop, completionSource, .defaultMode)
+				defer { CFRunLoopRemoveSource(loop, completionSource, .defaultMode) }
 				// UIKit must deliver backgrounding so it can cancel coordination.
 				// Do not run ModalWait's autosave hook: the core may be mid-reset.
 				while done.wait(timeout: .now()) == .timedOut {
