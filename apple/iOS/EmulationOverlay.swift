@@ -78,6 +78,26 @@ final class EmulationOverlay {
 		return top
 	}
 
+	/// Waits until the topmost controller is out of any transition and has
+	/// stayed the same for a few turns: a menu whose item was just chosen is
+	/// still on top, and takes what it presents away with it.
+	func settle() async {
+		var last: UIViewController?
+		var turns = 0
+		for _ in 0..<40 {
+			var top = window?.rootViewController
+			while let presented = top?.presentedViewController { top = presented }
+			if let top, top === last, !top.isBeingPresented, !top.isBeingDismissed {
+				turns += 1
+				if turns == 3 { return }
+			} else {
+				last = top
+				turns = 0
+			}
+			try? await Task.sleep(for: .milliseconds(50))
+		}
+	}
+
 	func presentSettings(_ controller: UIViewController) -> Bool {
 		hideKeyboard()
 		guard let presenter = presenter() else { return false }

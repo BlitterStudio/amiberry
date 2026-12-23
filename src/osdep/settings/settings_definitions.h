@@ -449,6 +449,7 @@ struct mount_controller {
 // machine; a null p exports every controller a machine can configure.
 std::vector<mount_controller> mount_controllers(const uae_prefs* p);
 bool mount_rdb_geometry(const char* path, uaedev_config_info& ci);
+void apply_mount_rdb_geometry(uaedev_config_info& ci, int block_size);
 
 // A host setting (settings_host.cpp) as the Android build has it, for the
 // schema export: its default there where it differs from the building

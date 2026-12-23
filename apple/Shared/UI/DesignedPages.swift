@@ -449,6 +449,7 @@ extension SettingsPage {
 struct DesignedSections: View {
 	let page: SettingsPage
 	let model: SettingsWindowModel
+	let mounts: MountPresentation
 
 	var body: some View {
 		ForEach(page.layout ?? []) { section in
@@ -467,7 +468,7 @@ struct DesignedSections: View {
 			case let .growing(ids):
 				GrowingSection(title: section.title, ids: ids, model: model)
 			case .mounts:
-				MountSections(model: model)
+				MountSections(model: model, mounts: mounts)
 			case .customControls:
 				CustomControlsSections(store: model.store)
 			case .boards:

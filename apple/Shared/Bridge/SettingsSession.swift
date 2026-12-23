@@ -288,6 +288,24 @@ public final class SettingsSession {
 		return entry
 	}
 
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	/// Reads only the external image; nil means it could not be probed.
+	nonisolated static func probeExternalHardfile(at path: String) -> Int32? {
+		var rdbBlockSize: Int32 = 0
+		guard amiberry_settings_probe_external_hdf(path, &rdbBlockSize) == AMIBERRY_SETTINGS_OK else { return nil }
+		return rdbBlockSize
+	}
+
+	func defaultExternalHardfileMount(path: String, rdbBlockSize: Int32) throws -> String {
+		let session = try session("mount hdf")
+		let (entry, status) = readLayerString(capacity: 1024) {
+			amiberry_settings_mount_external_hdf_default(session, path, rdbBlockSize, $0, $1)
+		}
+		try SettingsError.check(status, id: "mount hdf", value: path)
+		return entry
+	}
+	#endif
+
 	/// A field of a uaehfN mount value. Fields are defined by the settings
 	/// layer, so the native UI never parses or spells mount values itself.
 	public func mountField(_ field: String, in entry: String) throws -> String {
