@@ -261,7 +261,8 @@ nonisolated enum ExternalHardfiles {
 		}
 
 		func presentedItemDidMove(to newURL: URL) { invalidate() }
-		func presentedItemDidChange() { invalidate() }
+		// No presentedItemDidChange: iOS also sends it when nothing changed.
+		// Each transfer compares the file with the last snapshot instead.
 
 		func accommodatePresentedItemDeletion(completionHandler: @escaping @Sendable (Error?) -> Void) {
 			invalidate()
