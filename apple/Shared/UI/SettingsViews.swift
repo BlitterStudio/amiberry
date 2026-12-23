@@ -96,6 +96,7 @@ struct SettingsRootView: View {
 struct PageView: View {
 	let page: SettingsPage
 	let model: SettingsWindowModel
+	@State private var mounts = MountPresentation()
 
 	var body: some View {
 		// A page of its own identity: pages sharing a branch below must not
@@ -109,9 +110,10 @@ struct PageView: View {
 			OverviewPage(model: model)
 		case .hardware, .displaySound, .input, .storage, .portsMisc:
 			Form {
-				DesignedSections(page: page, model: model)
+				DesignedSections(page: page, model: model, mounts: mounts)
 			}
 			.formStyle(.grouped)
+			.modifier(MountSheets(model: model, mounts: mounts))
 		case .advanced:
 			Form {
 				GroupSections(groups: page.groups, store: model.store)
@@ -950,25 +952,82 @@ struct ModelSections: View {
 	}
 }
 
+/// What the Hard Drives section presents. The page owns it, not the section.
+@MainActor
+@Observable
+final class MountPresentation {
+	fileprivate var editing: MountEdit?
+	fileprivate var showingCreateHardfile = false
+	/// The new hardfile's entry, edited once the create sheet has gone:
+	/// SwiftUI presents one sheet at a time.
+	@ObservationIgnored fileprivate var createdEntry: String?
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	fileprivate var pickingExternalHardfile = false
+	#endif
+
+	/// Edits a new mount, or reports why the layer refused it.
+	fileprivate func edit(newMount entry: String?, in model: SettingsWindowModel) {
+		guard let entry else {
+			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
+			return
+		}
+		model.notice = nil
+		editing = MountEdit(index: nil, entry: entry)
+	}
+}
+
+/// The Hard Drives section's sheets, for the page's Form. A Section applies
+/// its modifiers to each of its rows: on iOS every row then presented the
+/// sheet, and their conflict dismissed the editor under it.
+struct MountSheets: ViewModifier {
+	let model: SettingsWindowModel
+	@Bindable var mounts: MountPresentation
+
+	func body(content: Content) -> some View {
+		content
+			.sheet(item: $mounts.editing) { edit in
+				MountPropertiesSheet(model: model, edit: edit)
+			}
+			.sheet(isPresented: $mounts.showingCreateHardfile, onDismiss: {
+				if let entry = mounts.createdEntry {
+					mounts.createdEntry = nil
+					mounts.editing = MountEdit(index: nil, entry: entry)
+				}
+			}) {
+				CreateHardfileSheet(model: model) { entry in
+					mounts.createdEntry = entry
+				}
+			}
+			#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+			.task(id: mounts.pickingExternalHardfile) {
+				guard mounts.pickingExternalHardfile else { return }
+				defer { mounts.pickingExternalHardfile = false }
+				guard let path = await FilePanels.chooseExternalHardfile(), !Task.isCancelled else { return }
+				let rdbBlockSize = await Task.detached(priority: .userInitiated) {
+					SettingsSession.probeExternalHardfile(at: path)
+				}.value
+				guard !Task.isCancelled else { return }
+				guard let rdbBlockSize else {
+					model.notice = "Could not read the original hardfile. Check it in Files, or use Add Hardfile to attach a copy."
+					return
+				}
+				mounts.edit(newMount: model.store.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize), in: model)
+			}
+			#endif
+	}
+}
+
 /// The mounted folders, archives, hardfiles and controller drives.
 struct MountSections: View {
 	let model: SettingsWindowModel
-	@State private var editing: MountEdit?
-	@State private var showingCreateHardfile = false
-	/// The new hardfile's entry, edited once the create sheet has gone:
-	/// SwiftUI presents one sheet at a time.
-	@State private var createdEntry: String?
-	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
-	@State private var pickingExternalHardfile = false
-	#endif
+	let mounts: MountPresentation
 
 	var body: some View {
 		Section {
 			Button("Add Hardfile\u{2026}") { addHardfile() }
 			Menu("Other Drive Options") {
 				#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
-				Button("Attach Original Hardfile (Trial)\u{2026}") { pickingExternalHardfile = true }
-					.disabled(pickingExternalHardfile)
+				Button("Attach Original Hardfile (Trial)\u{2026}") { mounts.pickingExternalHardfile = true }
 				#endif
 				Button("Add Folder\u{2026}") { addFolder() }
 				Button("Add Archive\u{2026}") { addArchive() }
@@ -977,14 +1036,14 @@ struct MountSections: View {
 					Button("Folder\u{2026}") { addTape(folder: true) }
 					Button("Image File\u{2026}") { addTape(folder: false) }
 				}
-				Button("Create Hardfile\u{2026}") { showingCreateHardfile = true }
+				Button("Create Hardfile\u{2026}") { mounts.showingCreateHardfile = true }
 			}
 			if model.store.mounts.isEmpty {
 				Text("No drives are mounted.").foregroundStyle(.secondary)
 			}
 			ForEach(Array(model.store.mounts.enumerated()), id: \.offset) { index, entry in
 				MountRow(store: model.store, entry: entry) {
-					editing = MountEdit(index: index, entry: entry)
+					mounts.editing = MountEdit(index: index, entry: entry)
 				} remove: {
 					model.store.removeMount(at: index)
 				}
@@ -994,35 +1053,8 @@ struct MountSections: View {
 		} footer: {
 			Text("Drives attach when the emulation starts or resets.")
 		}
-		.sheet(item: $editing) { edit in
-			MountPropertiesSheet(model: model, edit: edit)
-		}
-		.sheet(isPresented: $showingCreateHardfile, onDismiss: {
-			if let entry = createdEntry {
-				createdEntry = nil
-				editing = MountEdit(index: nil, entry: entry)
-			}
-		}) {
-			CreateHardfileSheet(model: model) { entry in
-				createdEntry = entry
-			}
-		}
 		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
-		.disabled(pickingExternalHardfile)
-		.task(id: pickingExternalHardfile) {
-			guard pickingExternalHardfile else { return }
-			defer { pickingExternalHardfile = false }
-			guard let path = await FilePanels.chooseExternalHardfile(), !Task.isCancelled else { return }
-			let rdbBlockSize = await Task.detached(priority: .userInitiated) {
-				SettingsSession.probeExternalHardfile(at: path)
-			}.value
-			guard !Task.isCancelled else { return }
-			guard let rdbBlockSize else {
-				model.notice = "Could not read the original hardfile. Check it in Files, or use Add Hardfile to attach a copy."
-				return
-			}
-			editNewMount(model.store.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize))
-		}
+		.disabled(mounts.pickingExternalHardfile)
 		#endif
 	}
 
@@ -1050,16 +1082,7 @@ struct MountSections: View {
 	}
 
 	private func add(kind: String, path: String = "") {
-		editNewMount(model.store.defaultMount(kind: kind, path: path))
-	}
-
-	private func editNewMount(_ entry: String?) {
-		guard let entry else {
-			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
-			return
-		}
-		model.notice = nil
-		editing = MountEdit(index: nil, entry: entry)
+		mounts.edit(newMount: model.store.defaultMount(kind: kind, path: path), in: model)
 	}
 }
 
