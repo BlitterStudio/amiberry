@@ -3068,13 +3068,19 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 	}
 	put_byte_host(iobuf + 31, 0);
 	canquick = hardfile_canquick(ctx, hfd, iobuf);
-	if (((flags & 1) && canquick) || (canquick < 0)) {
+	// A worker can hold change_sem while it waits for the guest to serve a
+	// trapback. The caller may have task switching disabled, so never wait
+	// here: a device may decline IO_QUICK, and the request is queued instead.
+	// CMD_REMCHANGEINT cannot be queued, as its request is still registered;
+	// it only edits the request list, which hardfile_submit_sem guards.
+	const bool locked = canquick > 0 && (flags & 1) && !uae_sem_trywait(&change_sem);
+	if (locked || canquick < 0) {
 		hf_log (_T("hf quickio unit=%d request=%p cmd=%d\n"), unit, request, cmd);
-		storage_wait(&change_sem);
 		if (hardfile_do_io(ctx, hfd, hfpd, iobuf, request)) {
 			hf_log2 (_T("uaehf.device cmd %d bug with IO_QUICK\n"), cmd);
 		}
-		uae_sem_post(&change_sem);
+		if (locked)
+			uae_sem_post(&change_sem);
 		uae_u8 v = get_byte_host(iobuf + 31);
 		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
 		xfree(iobuf);
