@@ -100,6 +100,13 @@ enum Alerts {
 	}
 }
 
+/// AppKit's modal panels run from the click itself; iOS has to wait for the
+/// tap to end.
+@MainActor
+func afterTap(_ action: @escaping @MainActor () -> Void) {
+	action()
+}
+
 @MainActor
 enum FilePanels {
 	/// Asks for a file to open or, for a save state, a file to save to;

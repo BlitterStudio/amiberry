@@ -254,6 +254,21 @@ enum Alerts {
 	}
 }
 
+/// Runs what a button or menu item asks with FilePanels or Alerts. They wait
+/// for their answer in a nested run loop: started inside the tap, that loop
+/// keeps UIKit from delivering the next one, and an alert cannot be answered.
+@MainActor
+func afterTap(_ action: @escaping @MainActor () -> Void) {
+	Task { @MainActor in
+		await EmulationOverlay.shared.settle()
+		// Not from this task: it runs in a main queue block, and a nested run
+		// loop does not serve the main queue while one is running.
+		RunLoop.main.perform(inModes: [.default]) {
+			MainActor.assumeIsolated { action() }
+		}
+	}
+}
+
 @MainActor
 enum FilePanels {
 	/// Asks for a file through the Files picker; nil when cancelled. To use

@@ -647,9 +647,11 @@ struct KickstartROMControl: View {
 		// The panel opens once the pop-up has closed. An empty start is the
 		// ROMs folder.
 		Task { @MainActor in
-			let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-			if let path = FilePanels.choose(.rom, title: title, startingAt: "") {
-				store.set(path, for: descriptor.id)
+			afterTap {
+				let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+				if let path = FilePanels.choose(.rom, title: title, startingAt: "") {
+					store.set(path, for: descriptor.id)
+				}
 			}
 		}
 	}
@@ -700,11 +702,13 @@ struct CDDriveControl: View {
 				Button("Empty Drive") { store.set("empty", for: descriptor.id) }
 				Divider()
 				Button("Choose Image\u{2026}") {
-					let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-					if let path = FilePanels.choose(.cd, title: title, startingAt: image ?? "") {
-						// As the configuration writes an image: its path, then
-						// its type.
-						store.set("\(path),image", for: descriptor.id)
+					afterTap {
+						let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+						if let path = FilePanels.choose(.cd, title: title, startingAt: image ?? "") {
+							// As the configuration writes an image: its path,
+							// then its type.
+							store.set("\(path),image", for: descriptor.id)
+						}
 					}
 				}
 			} label: {
@@ -803,15 +807,17 @@ struct TextControl: View {
 						.accessibilityLabel("Remove \(SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label)")
 					}
 					Button("Choose\u{2026}") {
-						let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-						// A folder setting (Print to folder) picks a folder, as
-						// the Mac's row does.
-						let folder = FileRequest.namesFolder(descriptor.id)
-						let picked = folder
-							? FilePanels.chooseFolder(title: title, startingAt: draft)
-							: FilePanels.choose(.forOption(descriptor.id), title: title, startingAt: draft)
-						if let path = picked {
-							draft = path
+						afterTap {
+							let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+							// A folder setting (Print to folder) picks a folder,
+							// as the Mac's row does.
+							let folder = FileRequest.namesFolder(descriptor.id)
+							let picked = folder
+								? FilePanels.chooseFolder(title: title, startingAt: draft)
+								: FilePanels.choose(.forOption(descriptor.id), title: title, startingAt: draft)
+							if let path = picked {
+								draft = path
+							}
 						}
 					}
 					.buttonStyle(.borderless)
@@ -1052,17 +1058,17 @@ struct MountSections: View {
 
 	var body: some View {
 		Section {
-			Button("Add Hardfile\u{2026}") { addHardfile() }
+			Button("Add Hardfile\u{2026}") { afterTap { addHardfile() } }
 			Menu("Other Drive Options") {
 				#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
 				Button("Attach Original Hardfile (Trial)\u{2026}") { mounts.pickingExternalHardfile = true }
 				#endif
-				Button("Add Folder\u{2026}") { addFolder() }
-				Button("Add Archive\u{2026}") { addArchive() }
+				Button("Add Folder\u{2026}") { afterTap { addFolder() } }
+				Button("Add Archive\u{2026}") { afterTap { addArchive() } }
 				Button("Add CD Drive") { add(kind: "cd") }
 				Menu("Add Tape Drive") {
-					Button("Folder\u{2026}") { addTape(folder: true) }
-					Button("Image File\u{2026}") { addTape(folder: false) }
+					Button("Folder\u{2026}") { afterTap { addTape(folder: true) } }
+					Button("Image File\u{2026}") { afterTap { addTape(folder: false) } }
 				}
 				Button("Create Hardfile\u{2026}") { mounts.showingCreateHardfile = true }
 			}
@@ -1381,14 +1387,18 @@ private struct MountPropertiesSheet: View {
 	}
 
 	private func chooseFolder() {
-		if let path = FilePanels.chooseFolder(title: "Choose a folder", startingAt: field("path")) {
-			setField("path", to: path)
+		afterTap {
+			if let path = FilePanels.chooseFolder(title: "Choose a folder", startingAt: field("path")) {
+				setField("path", to: path)
+			}
 		}
 	}
 
 	private func choose(_ request: FileRequest) {
-		if let path = FilePanels.choose(request, title: "Choose \(request == .archive ? "an archive" : "an image")", startingAt: field("path")) {
-			setField("path", to: path)
+		afterTap {
+			if let path = FilePanels.choose(request, title: "Choose \(request == .archive ? "an archive" : "an image")", startingAt: field("path")) {
+				setField("path", to: path)
+			}
 		}
 	}
 
@@ -1435,7 +1445,7 @@ private struct CreateHardfileSheet: View {
 						.lineLimit(1)
 						.truncationMode(.middle)
 					Spacer()
-					Button("Choose\u{2026}") { chooseLocation() }
+					Button("Choose\u{2026}") { afterTap { chooseLocation() } }
 				}
 			}
 			if let message {

@@ -371,15 +371,17 @@ final class LibraryModel {
 			return
 		}
 		let source = tool == "JST" ? "Aminet" : "whdload.de"
-		let (choice, _) = Alerts.show(title: "Download \(tool)?",
-			message: "\(tool) is needed to boot WHDLoad archives, but it is not installed. "
-				+ "\(tool) comes from \(source) and is not bundled with Amiberry.\n\n"
-				+ "Download it now, with the kickstart RTB files and the other WHDBooter files?",
-			buttons: ["Download", "Cancel"])
-		guard choice == 0 else { return }
-		Task { @MainActor in
-			guard await downloadWHDBootFiles(named: tool) else { return }
-			then()
+		afterTap { [self] in
+			let (choice, _) = Alerts.show(title: "Download \(tool)?",
+				message: "\(tool) is needed to boot WHDLoad archives, but it is not installed. "
+					+ "\(tool) comes from \(source) and is not bundled with Amiberry.\n\n"
+					+ "Download it now, with the kickstart RTB files and the other WHDBooter files?",
+				buttons: ["Download", "Cancel"])
+			guard choice == 0 else { return }
+			Task { @MainActor in
+				guard await downloadWHDBootFiles(named: tool) else { return }
+				then()
+			}
 		}
 	}
 
@@ -470,8 +472,10 @@ final class LibraryModel {
 
 	/// Asks for a disk, CD, WHDLoad archive or configuration and plays it.
 	func chooseFileToPlay() {
-		if let path = FilePanels.choose(.media, title: "Play a disk, CD, WHDLoad archive or configuration", startingAt: "") {
-			quickPlay(URL(fileURLWithPath: path))
+		afterTap { [self] in
+			if let path = FilePanels.choose(.media, title: "Play a disk, CD, WHDLoad archive or configuration", startingAt: "") {
+				quickPlay(URL(fileURLWithPath: path))
+			}
 		}
 	}
 

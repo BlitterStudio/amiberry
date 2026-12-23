@@ -171,8 +171,10 @@ struct BoardFieldRow: View {
 						.labelsHidden()
 					if field.kind == .path {
 						Button("Choose\u{2026}") {
-							if let path = FilePanels.choose(.rom, title: field.label, startingAt: draft) {
-								draft = path
+							afterTap {
+								if let path = FilePanels.choose(.rom, title: field.label, startingAt: draft) {
+									draft = path
+								}
 							}
 						}
 					}
