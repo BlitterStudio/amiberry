@@ -2244,9 +2244,21 @@ static void build_cpufunctbl ()
 
 #define CYCLES_DIV 8192
 static uae_u32 cycles_mult;
+#ifdef JIT
+static int jit_instruction_cycles;
+#endif
 
 static void update_68k_cycles ()
 {
+#ifdef JIT
+	// The JIT charges four cycles per instruction at 0%, independent of the
+	// interpreter's CPU model multiplier. Fastest mode budgets time per line.
+	jit_instruction_cycles = 4 * CYCLE_UNIT;
+	if (currprefs.m68k_speed == 0 && !currprefs.cpu_cycle_exact) {
+		const double throttle = std::clamp(currprefs.m68k_speed_throttle, -900.0f, 5000.0f);
+		jit_instruction_cycles = static_cast<int>(4 * CYCLE_UNIT * 1000.0 / (1000.0 + throttle));
+	}
+#endif
 	cycles_mult = 0;
 
 	if (currprefs.m68k_speed == 0) { // approximate
@@ -7536,7 +7548,7 @@ void exec_nostats (void)
 
 		(*cpufunctbl[r->opcode])(r->opcode);
 
-		cpu_cycles = 4 * CYCLE_UNIT; // adjust_cycles(cpu_cycles);
+		cpu_cycles = jit_instruction_cycles;
 
 		if (!cpu_threaded_run) {
 			do_cycles (cpu_cycles);
@@ -7599,9 +7611,7 @@ void execute_normal(void)
 
 		(*cpufunctbl[r->opcode])(r->opcode);
 
-		cpu_cycles = 4 * CYCLE_UNIT;
-
-//		cpu_cycles = adjust_cycles(cpu_cycles);
+		cpu_cycles = jit_instruction_cycles;
 		if (!cpu_threaded_run) {
 			do_cycles (cpu_cycles);
 		} else {
@@ -7670,9 +7680,9 @@ static bool jit_interpret_special()
 			(*cpufunctbl[regs.opcode])(regs.opcode);
 			count_instr(regs.opcode);
 			if (cpu_threaded_run)
-				cpu_thread_jit_count(4 * CYCLE_UNIT);
+				cpu_thread_jit_count(jit_instruction_cycles);
 			else
-				do_cycles(4 * CYCLE_UNIT);
+				do_cycles(jit_instruction_cycles);
 			if (regs.spcflags) {
 				if (cpu_threaded_run)
 					exit = do_specialties_thread() != 0;
@@ -9017,6 +9027,9 @@ static bool cpu_thread_wanted(void (*run_func)(void))
 	// software tends to depend on the CPU's timing.
 	if (currprefs.m68k_speed >= 0 || currprefs.cpu_model < 68020)
 		return false;
+	// The worker runs through the main thread's scanline waits.
+	if (currprefs.m68k_speed_throttle < 0)
+		return false;
 	if (currprefs.cpu_cycle_exact || currprefs.cpu_memory_cycle_exact)
 		return false;
 	if (run_func == m68k_run_1_ce || run_func == m68k_run_2ce || run_func == m68k_run_3ce)
@@ -9420,6 +9433,15 @@ void m68k_go (int may_quit)
 			}
 			if (cpu_prefs_changed_flag & 2) {
 				fixup_cpu(&changed_prefs);
+#ifdef JIT
+				// Both JITs embed the block cost. A soft flush could reuse the
+				// old cost, so force a hard flush and restore the guest CACR state.
+				if (currprefs.cachesize && (currprefs.m68k_speed != changed_prefs.m68k_speed
+					|| (currprefs.m68k_speed == 0 && currprefs.m68k_speed_throttle != changed_prefs.m68k_speed_throttle))) {
+					set_cache_state(0);
+					set_cpu_caches(true);
+				}
+#endif
 				currprefs.m68k_speed = changed_prefs.m68k_speed;
 				currprefs.m68k_speed_throttle = changed_prefs.m68k_speed_throttle;
 				update_68k_cycles();

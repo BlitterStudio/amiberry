@@ -42,11 +42,14 @@ def check(name, condition, detail=""):
 
 
 class Emulator:
-    def __init__(self, binary, env, model="A500", options=()):
+    def __init__(self, binary, env, model="A500", options=(), *, log_file=None):
         self.output = []
         extra = [arg for option in options for arg in ("-s", option)]
+        # Windows GUI builds write --log to a console, not redirected stdout.
+        logging = ["--log"] if log_file is None else [
+            "-o", "write_logfile=yes", "-o", f"logfile_path={log_file}"]
         self.proc = subprocess.Popen(
-            [binary, "--model", model, *extra, "-G", "--log"], env=env,
+            [binary, "--model", model, *extra, "-G", *logging], env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         threading.Thread(target=self._drain, daemon=True).start()
         deadline = time.monotonic() + 60
