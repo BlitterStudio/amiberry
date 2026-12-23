@@ -4329,6 +4329,7 @@ int main() {
         text = source("src/newcpu.cpp")
         run_cpp(r"""
 constexpr int SPCFLAG_MODE_CHANGE = 1, SPCFLAG_CPU_THREAD_SYNC = 2, CYCLE_UNIT = 512;
+constexpr int jit_instruction_cycles = 4 * CYCLE_UNIT;
 struct regstruct { uaecptr instruction_pc; uae_u32 opcode; int spcflags; } regs;
 bool cpu_threaded_run = true;
 int cpu_thread_pause_requested, cpu_cycles, uae_int_requested, steps, accounted;
@@ -4363,6 +4364,7 @@ int main() {
         text = source("src/newcpu.cpp")
         run_cpp(r"""
 constexpr int SPCFLAG_MODE_CHANGE = 1, SPCFLAG_CPU_THREAD_SYNC = 2, CYCLE_UNIT = 512, MAXRUN = 4;
+constexpr int jit_instruction_cycles = 4 * CYCLE_UNIT;
 bool cpu_threaded_run = true;
 struct regstruct {
     uaecptr instruction_pc, pc;
