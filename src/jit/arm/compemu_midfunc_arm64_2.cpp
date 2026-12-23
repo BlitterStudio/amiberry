@@ -3606,10 +3606,13 @@ static void emit_divls32(int d, int s1, int rem, bool flags)
 	write_jmp_target(branch_ok2, div_start);
 	if (flags) {
 		// overflow: V set, C clear
-		if (currprefs.cpu_model >= 68040)
-			MOV_wish(REG_WORK1, 0x1000, 16);    // V
-		else
+		if (currprefs.cpu_model >= 68040) {
+			emit_load_saved_nzcv(REG_WORK1);
+			SET_xxVflag(REG_WORK1, REG_WORK1);
+			CLEAR_xxCflag(REG_WORK1, REG_WORK1);
+		} else {
 			MOV_wish(REG_WORK1, 0x9000, 16);    // N V
+		}
 		MSR_NZCV_x(REG_WORK1);
 	}
 	uae_u32 *branch_end_ovf = (uae_u32 *)get_target();
@@ -3807,11 +3810,11 @@ static void emit_bfread_finish(int out_reg, int r_off, int r_wid, uae_s32 offs_a
 
 	if (kind == 0) { // BFEXTU
 		if (dyn_wid) {
-			LSR_www(out_reg, REG_WORK1, REG_WORK2);
 			if (set_flags) {
 				ASR_www(REG_WORK3, REG_WORK1, REG_WORK2);
 				TST_ww(REG_WORK3, REG_WORK3);
 			}
+			LSR_www(out_reg, REG_WORK1, REG_WORK2);
 		} else {
 			const int rshift = 32 - wid_arg;
 			if (rshift == 0) {
@@ -3819,11 +3822,11 @@ static void emit_bfread_finish(int out_reg, int r_off, int r_wid, uae_s32 offs_a
 				if (set_flags)
 					TST_ww(out_reg, out_reg);
 			} else {
-				LSR_wwi(out_reg, REG_WORK1, rshift);
 				if (set_flags) {
 					ASR_wwi(REG_WORK3, REG_WORK1, rshift);
 					TST_ww(REG_WORK3, REG_WORK3);
 				}
+				LSR_wwi(out_reg, REG_WORK1, rshift);
 			}
 		}
 	} else if (kind == 3) { // BFTST
@@ -3973,9 +3976,18 @@ MIDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg,
 		else r_wid = readreg(wid_arg);
 	}
 
-	if (has_src2) {
+	const int size_sel = (mode >> 6) & 3;
+	if (size_sel == 3) {
+		// 3-byte static read: src1 = 16-bit hi word, src2 = 8-bit lo byte
+		UXTB_ww(REG_WORK2, r_src2);
+		LSL_wwi(REG_WORK1, r_src1, 16);
+		ORR_wwwLSLi(REG_WORK1, REG_WORK1, REG_WORK2, 8);
+		if (offs_arg & 7)
+			LSL_wwi(REG_WORK1, REG_WORK1, offs_arg & 7);
+	} else if (has_src2) {
 		LSL_xxi(REG_WORK1, r_src1, 32);
-		ORR_xxxLSLi(REG_WORK1, REG_WORK1, r_src2, 24);
+		UXTB_ww(REG_WORK2, r_src2);
+		ORR_xxxLSLi(REG_WORK1, REG_WORK1, REG_WORK2, 24);
 		if (dyn_off) {
 			UBFX_xxii(REG_WORK2, r_off, 0, 3);
 			LSL_xxx(REG_WORK1, REG_WORK1, REG_WORK2);
@@ -3984,7 +3996,7 @@ MIDFUNC(6,j_BFREAD_mem,(W4 dst, RR4 src1, RR4 src2, IM32 offs_arg, IM32 wid_arg,
 		}
 		LSR_xxi(REG_WORK1, REG_WORK1, 32);
 	} else {
-		const int base_sh = ((mode >> 6) == 2) ? 24 : ((mode >> 6) == 1) ? 16 : 0;
+		const int base_sh = (size_sel == 2) ? 24 : (size_sel == 1) ? 16 : 0;
 		const int tot_sh = base_sh + (offs_arg & 7);
 		if (tot_sh == 0)
 			MOV_ww(REG_WORK1, r_src1);
@@ -4100,6 +4112,9 @@ MIDFUNC(4,j_BFRMW_mem,(RR4 ea, IM32 offs_arg, IM32 wid_arg, IM8 mode))
 	const bool set_flags = (mode & 0x04) != 0;
 	const bool dyn_off   = (mode & 0x08) != 0;
 	const bool dyn_wid   = (mode & 0x10) != 0;
+
+	if (!set_flags && (dyn_off || dyn_wid))
+		clobber_flags();
 
 	int r_ea = readreg(ea);
 	int r_off = -1;
@@ -4477,6 +4492,8 @@ MIDFUNC(4,j_CAS,(RW4 dc, RR4 du, RR4 ea, IM8 size_flags))
 {
 	const int sz = size_flags & 3;
 	const bool set_flags = (size_flags & 4) != 0;
+	if (!set_flags)
+		clobber_flags();
 	const bool du_is_dc = (du == dc);
 	const bool ea_is_dc = (ea == dc);
 	const bool ea_is_du = (ea == du);
@@ -4539,6 +4556,8 @@ MIDFUNC(7,j_CAS2,(RW4 dc1, RW4 dc2, RR4 du1, RR4 du2, RR4 ea1, RR4 ea2, IM8 size
 {
 	const int sz = size_flags & 3; // 1=W, 2=L
 	const bool set_flags = (size_flags & 4) != 0;
+	if (!set_flags)
+		clobber_flags();
 
 	// Save all 6 inputs into scratchregs or use host regs carefully (max 6 vregs).
 	int rdc1 = rmw(dc1);
@@ -4634,6 +4653,8 @@ MIDFUNC(3,j_CHK2,(RR4 reg, RR4 ea, IM8 mode))
 	const bool is_areg = (mode & 4) != 0;
 	const bool is_chk2 = (mode & 8) != 0;
 	const bool set_flags = (mode & 16) != 0;
+	if (!set_flags)
+		clobber_flags();
 	const bool ea_is_reg = (ea == reg);
 
 	int rreg = readreg(reg);

@@ -315,6 +315,8 @@ struct regstruct
 	// of regs.fpcr (fpu_jit_fpcr_mode()), kept by fpu_jit_fpcr_changed(), so
 	// that one compare checks both at block entry.
 	uae_u32 fpu_jit_host_state;
+	// 1-deep hardware BL/RET RAS expected 68k return PC (kept separate from scratchregs[])
+	uae_u32 jit_ras_ret_pc;
 #endif
 #endif
 };

@@ -3824,7 +3824,7 @@ void memory_set_cpu_thread_banks(int mode)
 #ifdef DEBUGGER
 	debug_bankchange(old);
 #endif
-	flush_icache(3);
+	flush_icache(4);
 	fill_ce_banks();
 }
 
@@ -3863,7 +3863,7 @@ static void map_banks2 (addrbank *bank, int start, int size, int realsize, int q
 	if (quick <= 0)
 		old = debug_bankchange (-1);
 #endif
-	flush_icache(3); /* Sure don't want to keep any old mappings around! */
+	flush_icache(4); /* Sure don't want to keep any old mappings around! */
 #ifdef NATMEM_OFFSET
 	if (!quick)
 		delete_shmmaps (start << 16, size << 16);

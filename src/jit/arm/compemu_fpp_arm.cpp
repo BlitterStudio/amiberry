@@ -922,7 +922,6 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 		}
     return;
 		case 2: /* from <EA> to FPx */
-		  dont_care_fflags ();
 		  if ((extra & 0xfc00) == 0x5c00) { /* FMOVECR */
 			  /* inline only the constants that are exact in a double in every rounding mode */
 			  /* the precision changes the constants, see fpu_get_constant() */
@@ -1002,6 +1001,7 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 				    FAIL (1);
 				    return;
 			  }
+			  dont_care_fflags ();
 			  fmov_rr (FP_RESULT, dreg);
 			  FP_RESULT_WRITTEN();
 			  return;
@@ -1019,6 +1019,7 @@ void comp_fpp_opp (uae_u32 opcode, uae_u16 extra)
 			  FAIL (1);
 			  return;
 		  }
+		  dont_care_fflags ();
 		  if (!opmode) { /* FMOVE  <EA>,FPx */
 			  if (jit_fpu_single_block && prec != 1)
 				  fcuts_r (dreg);

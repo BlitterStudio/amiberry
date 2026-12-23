@@ -11840,7 +11840,7 @@ uae_u32 REGPARAM2 op_48d0_0_comp_ff(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -11876,7 +11876,7 @@ uae_u32 REGPARAM2 op_48e0_0_comp_ff(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem && !(mask & (1 << (7 - dstreg)))) {
+	if (!special_mem && !jit_distrust_size(2) && !(mask & (1 << (7 - dstreg)))) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -11918,7 +11918,7 @@ uae_u32 REGPARAM2 op_48e8_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	lea_l_brr(srca, 8 + dstreg, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -11955,7 +11955,7 @@ uae_u32 REGPARAM2 op_48f0_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	calc_disp_ea_020(dstreg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -11991,7 +11991,7 @@ uae_u32 REGPARAM2 op_48f8_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -12027,7 +12027,7 @@ uae_u32 REGPARAM2 op_48f9_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, comp_get_ilong((m68k_pc_offset += 4) - 4)); /* absl */
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -13942,7 +13942,7 @@ uae_u32 REGPARAM2 op_4cd0_0_comp_ff(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -13978,7 +13978,7 @@ uae_u32 REGPARAM2 op_4cd8_0_comp_ff(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14018,7 +14018,7 @@ uae_u32 REGPARAM2 op_4ce8_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	lea_l_brr(srca, 8 + dstreg, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14055,7 +14055,7 @@ uae_u32 REGPARAM2 op_4cf0_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	calc_disp_ea_020(dstreg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14091,7 +14091,7 @@ uae_u32 REGPARAM2 op_4cf8_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14127,7 +14127,7 @@ uae_u32 REGPARAM2 op_4cf9_0_comp_ff(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, comp_get_ilong((m68k_pc_offset += 4) - 4)); /* absl */
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14166,7 +14166,7 @@ uae_u32 REGPARAM2 op_4cfa_0_comp_ff(uae_u32 opcode) {
 	uae_u32 address = start_pc + ((char *) comp_pc_p - (char *) start_pc_p) + m68k_pc_offset;
 	uae_s32 PC16off = (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2);
 	mov_l_ri(srca, address + PC16off);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -14207,7 +14207,7 @@ uae_u32 REGPARAM2 op_4cfb_0_comp_ff(uae_u32 opcode) {
 	mov_l_ri(pctmp, address);
 	calc_disp_ea_020(pctmp, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
 	release_scratch(pctmp);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -27986,10 +27986,19 @@ static uae_u32 comp_bfread_common(uae_u32 opcode, int kind, bool need_flags)
 	int ea_mode = opcode & 0x38;
 	int ea_reg  = opcode & 7;
 	if (ea_mode == 0x00) { // Dn
+		if (kind == 3 && !need_flags) {
+			if (m68k_pc_offset > SYNC_PC_OFFSET) sync_m68k_pc();
+			return 0;
+		}
 		if (need_flags) dont_care_flags();
 		j_BFREAD_reg(dstreg, ea_reg, offs, wid, mode);
 		if (need_flags) live_flags();
 	} else {
+		if ((dyn_off || dyn_wid) && ((special_mem & S_READ) || jit_distrust_size(0) || jit_distrust_size(2))) {
+			FAIL(1);
+			m68k_pc_offset = m68k_pc_offset_thisinst;
+			return 0;
+		}
 		int dsta = alloc_scratch();
 		if (ea_mode == 0x10) { // (An)
 			mov_l_rr(dsta, ea_reg + 8);
@@ -28033,12 +28042,11 @@ static uae_u32 comp_bfread_common(uae_u32 opcode, int kind, bool need_flags)
 				readword(dsta, src1);
 				mode |= 0x40;
 			} else if (nbytes == 3) {
-				if (special_mem & S_READ) {
-					FAIL(1);
-					m68k_pc_offset = m68k_pc_offset_thisinst;
-					return 0;
-				}
-				readlong(dsta, src1);
+				readword(dsta, src1);
+				arm_ADD_l_ri8(dsta, 2);
+				src2 = alloc_scratch();
+				readbyte(dsta, src2);
+				mode |= 0xe0; // has_src2 (0x20) + size_sel=3 (0xc0)
 			} else if (nbytes == 4) {
 				readlong(dsta, src1);
 			} else {
@@ -28159,7 +28167,7 @@ static uae_u32 comp_bfrmw_common(uae_u32 opcode, int kind, bool need_flags)
 		j_BFRMW_reg(ea_reg, offs, wid, mode);
 		if (need_flags) live_flags();
 	} else {
-		if (special_mem || jit_distrust_size(2) || currprefs.address_space_24) {
+		if (special_mem || jit_distrust_size(0) || jit_distrust_size(1) || jit_distrust_size(2) || currprefs.address_space_24) {
 			FAIL(1);
 			m68k_pc_offset = m68k_pc_offset_thisinst;
 			return 0;
@@ -39904,7 +39912,7 @@ uae_u32 REGPARAM2 op_48d0_0_comp_nf(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -39940,7 +39948,7 @@ uae_u32 REGPARAM2 op_48e0_0_comp_nf(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem && !(mask & (1 << (7 - dstreg)))) {
+	if (!special_mem && !jit_distrust_size(2) && !(mask & (1 << (7 - dstreg)))) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -39982,7 +39990,7 @@ uae_u32 REGPARAM2 op_48e8_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	lea_l_brr(srca, 8 + dstreg, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -40019,7 +40027,7 @@ uae_u32 REGPARAM2 op_48f0_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	calc_disp_ea_020(dstreg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -40055,7 +40063,7 @@ uae_u32 REGPARAM2 op_48f8_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -40091,7 +40099,7 @@ uae_u32 REGPARAM2 op_48f9_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, comp_get_ilong((m68k_pc_offset += 4) - 4)); /* absl */
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41726,7 +41734,7 @@ uae_u32 REGPARAM2 op_4cd0_0_comp_nf(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41762,7 +41770,7 @@ uae_u32 REGPARAM2 op_4cd8_0_comp_nf(uae_u32 opcode) {
 	int i;
 	signed char offset = 0;
 	int srca = dstreg + 8;
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41802,7 +41810,7 @@ uae_u32 REGPARAM2 op_4ce8_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	lea_l_brr(srca, 8 + dstreg, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41839,7 +41847,7 @@ uae_u32 REGPARAM2 op_4cf0_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	calc_disp_ea_020(dstreg + 8, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41875,7 +41883,7 @@ uae_u32 REGPARAM2 op_4cf8_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2));
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41911,7 +41919,7 @@ uae_u32 REGPARAM2 op_4cf9_0_comp_nf(uae_u32 opcode) {
 	signed char offset = 0;
 	int srca = alloc_scratch();
 	mov_l_ri(srca, comp_get_ilong((m68k_pc_offset += 4) - 4)); /* absl */
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41950,7 +41958,7 @@ uae_u32 REGPARAM2 op_4cfa_0_comp_nf(uae_u32 opcode) {
 	uae_u32 address = start_pc + ((char *) comp_pc_p - (char *) start_pc_p) + m68k_pc_offset;
 	uae_s32 PC16off = (uae_s32) (uae_s16) comp_get_iword((m68k_pc_offset += 2) - 2);
 	mov_l_ri(srca, address + PC16off);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64
@@ -41991,7 +41999,7 @@ uae_u32 REGPARAM2 op_4cfb_0_comp_nf(uae_u32 opcode) {
 	mov_l_ri(pctmp, address);
 	calc_disp_ea_020(pctmp, comp_get_iword((m68k_pc_offset += 2) - 2), srca);
 	release_scratch(pctmp);
-	if (!special_mem) {
+	if (!special_mem && !jit_distrust_size(2)) {
 		int native = alloc_scratch();
 		get_n_addr(srca, native);
 #ifdef CPU_AARCH64

@@ -85,17 +85,6 @@ uae_s8 always_used[] = {2,3,4,5,18,R_CACHE_TAGS,R_REGFLAGS,R_COUNTDOWN,R_MEMSTAR
 
 uae_u8 call_saved[] = {0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1, 1,1,1,1, 1,1,1,1, 1,0,0,0};
 
-/* This *should* be the same as call_saved. But:
-   - We might not really know which registers are saved, and which aren't,
-	 so we need to preserve some, but don't want to rely on everyone else
-	 also saving those registers
-   - Special registers (such like the stack pointer) should not be "preserved"
-	 by pushing, even though they are "saved" across function calls
-   - r19 - r26 not in use, so no need to preserve
-   - if you change need_to_preserve, modify raw_push_regs_to_preserve() and raw_pop_preserved_regs()
-*/
-static const uae_u8 need_to_preserve[] = {0,0,0,0, 0,0,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,0, 0,0,0,0, 0,0,0,1, 1,0,0,0};
-
 #include "codegen_arm64.h"
 
 #define FIX_INVERTED_CARRY              \
@@ -196,7 +185,10 @@ STATIC_INLINE bool try_encode_arm64_bitmask32(uae_u32 imm, uae_u32& immr, uae_u3
 	}
 	const uae_u32 size_mask = (size == 32) ? 0xffffffffu : ((1u << size) - 1u);
 	const uae_u32 elem = imm & size_mask;
-	const uae_u32 ones = (uae_u32)__builtin_popcount(elem);
+	uae_u32 c = elem;
+	c = c - ((c >> 1) & 0x55555555u);
+	c = (c & 0x33333333u) + ((c >> 2) & 0x33333333u);
+	const uae_u32 ones = (((c + (c >> 4)) & 0x0f0f0f0fu) * 0x01010101u) >> 24;
 	if (ones == 0 || ones == size)
 		return false;
 	const uae_u32 ones_mask = (1u << ones) - 1u;
@@ -212,8 +204,6 @@ STATIC_INLINE bool try_encode_arm64_bitmask32(uae_u32 imm, uae_u32& immr, uae_u3
 }
 
 
-#define NUM_PUSH_CMDS 1
-#define NUM_POP_CMDS 1
 STATIC_INLINE void raw_push_regs_to_preserve(void) {
 	STP_xxXpre(27, 28, RSP_INDEX, -160);
 	STP_xxXi(19, 20, RSP_INDEX, 16);
@@ -415,6 +405,10 @@ LENDFUNC(WRITE,RMW,1,compemu_raw_dec_m,(MEMRW ds))
 #define FPU_JIT_HOST_STATE_OFFS ((int)offsetof(struct regstruct, fpu_jit_host_state))
 static_assert(offsetof(struct regstruct, fpu_jit_host_state) < 16384,
 	"fpu_jit_host_state is in reach of LDR w, [x28, #imm]");
+static_assert(offsetof(struct regstruct, jit_ras_ret_pc) < 16384,
+	"jit_ras_ret_pc is in reach of LDR/STR w, [x28, #imm]");
+static_assert(offsetof(struct flag_struct, nzcv) == 0,
+	"regflags.nzcv is at offset 0 of flag_struct");
 
 /* regs.fpu_jit_host_fpsr |= host FPSR: the exceptions compiled host FPU code
    raised since an FPU block was entered or last called C code. x9-x10
@@ -515,7 +509,7 @@ STATIC_INLINE void compemu_raw_call(uintptr t)
 	BLR_x(REG_WORK1);
 	LDR_xXpost(RLR_INDEX, RSP_INDEX, 16);
 	MOV_wi(REG_WORK1, 1);
-	STR_wXi(REG_WORK1, R_REGSTRUCT, (uintptr)&regs.scratchregs[2] - (uintptr)&regs);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 	compemu_raw_call_fpsr_after();
 }
 
@@ -526,7 +520,7 @@ STATIC_INLINE void compemu_raw_call_r(RR4 r)
 	BLR_x(r);
 	LDR_xXpost(RLR_INDEX, RSP_INDEX, 16);
 	MOV_wi(REG_WORK1, 1);
-	STR_wXi(REG_WORK1, R_REGSTRUCT, (uintptr)&regs.scratchregs[2] - (uintptr)&regs);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 	compemu_raw_call_fpsr_after();
 }
 
@@ -711,7 +705,7 @@ LOWFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 	LOAD_U64(R_REGFLAGS, (uintptr)&regflags);
 	LOAD_U64(R_COUNTDOWN, (uintptr)&countdown);
 	MOV_wi(REG_WORK1, 1);
-	STR_wXi(REG_WORK1, R_REGSTRUCT, (uintptr)&regs.scratchregs[2] - (uintptr)&regs);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 }
 LENDFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 

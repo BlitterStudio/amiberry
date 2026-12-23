@@ -78,7 +78,8 @@ enum type_size_t {
 	SIZE_UNKNOWN,
 	SIZE_BYTE,
 	SIZE_WORD,
-	SIZE_INT
+	SIZE_INT,
+	SIZE_QUAD
 };
 
 static bool windows_arm64_jit_pc(uintptr pc)
@@ -111,6 +112,8 @@ static int windows_arm64_exception_size(const int transfer_size)
 	case SIZE_WORD:
 		return sz_word;
 	case SIZE_INT:
+		return sz_long;
+	case SIZE_QUAD:
 	default:
 		return sz_long;
 	}
@@ -245,6 +248,26 @@ static LONG CALLBACK windows_arm64_jit_exception_handler(PEXCEPTION_POINTERS inf
 		transfer_type = TYPE_LOAD;
 		reg_indexed = true;
 		break;
+	case 0xf8000000: // STUR_xXi
+		transfer_size = SIZE_QUAD;
+		transfer_type = TYPE_STORE;
+		unscaled_imm = true;
+		break;
+	case 0xf8200800: // STR_xXx
+		transfer_size = SIZE_QUAD;
+		transfer_type = TYPE_STORE;
+		reg_indexed = true;
+		break;
+	case 0xf8400000: // LDUR_xXi
+		transfer_size = SIZE_QUAD;
+		transfer_type = TYPE_LOAD;
+		unscaled_imm = true;
+		break;
+	case 0xf8600800: // LDR_xXx
+		transfer_size = SIZE_QUAD;
+		transfer_type = TYPE_LOAD;
+		reg_indexed = true;
+		break;
 	default:
 		break;
 	}
@@ -282,6 +305,16 @@ static LONG CALLBACK windows_arm64_jit_exception_handler(PEXCEPTION_POINTERS inf
 			transfer_type = TYPE_LOAD;
 			unsigned_imm = true;
 			break;
+		case 0xf9000000: // STR_xXi
+			transfer_size = SIZE_QUAD;
+			transfer_type = TYPE_STORE;
+			unsigned_imm = true;
+			break;
+		case 0xf9400000: // LDR_xXi
+			transfer_size = SIZE_QUAD;
+			transfer_type = TYPE_LOAD;
+			unsigned_imm = true;
+			break;
 		default:
 			break;
 		}
@@ -307,12 +340,18 @@ static LONG CALLBACK windows_arm64_jit_exception_handler(PEXCEPTION_POINTERS inf
 			return;
 		info->ContextRecord->X[reg] = value;
 	};
+	const auto set_reg_x = [&](const int reg, const uae_u64 value) {
+		if (reg == 31)
+			return;
+		info->ContextRecord->X[reg] = value;
+	};
 
 	if (transfer_size != SIZE_UNKNOWN) {
 		const uae_u64 rn_val = get_base_x(rn);
 		uae_u64 rm_x = 0;
 		uae_u64 offset = 0;
-		const int scale_bits = transfer_size == SIZE_WORD ? 1 : transfer_size == SIZE_INT ? 2 : 0;
+		const int scale_bits = transfer_size == SIZE_WORD ? 1 : transfer_size == SIZE_INT ? 2 : transfer_size == SIZE_QUAD ? 3 : 0;
+		const uae_u64 access_bytes = transfer_size == SIZE_QUAD ? 8 : transfer_size == SIZE_INT ? 4 : transfer_size == SIZE_WORD ? 2 : 1;
 		if (reg_indexed) {
 			const uae_u32 shift = sbit ? static_cast<uae_u32>(scale_bits) : 0;
 			rm_x = get_reg_x(rm);
@@ -351,7 +390,8 @@ static LONG CALLBACK windows_arm64_jit_exception_handler(PEXCEPTION_POINTERS inf
 		}
 
 		const uae_u64 eff_addr = rn_val + offset;
-		if (eff_addr != static_cast<uae_u64>(fault_addr)) {
+		const uae_u64 fault_u64 = static_cast<uae_u64>(fault_addr);
+		if (fault_u64 < eff_addr || fault_u64 >= eff_addr + access_bytes) {
 			write_log(_T("JIT: Windows ARM64 EA mismatch fault=%016llx ea=%016llx opcode=%08x\n"),
 				static_cast<unsigned long long>(fault_addr), static_cast<unsigned long long>(eff_addr), opcode);
 			if (arm64_quarantine_candidate && jit_in_compiled_code) {
@@ -359,8 +399,45 @@ static LONG CALLBACK windows_arm64_jit_exception_handler(PEXCEPTION_POINTERS inf
 			}
 			return EXCEPTION_CONTINUE_SEARCH;
 		}
+		const uae_u64 ea_amiga_wide = eff_addr - static_cast<uae_u64>(reinterpret_cast<uintptr>(natmem_offset));
+		const uaecptr ea_amiga_addr = (ea_amiga_wide <= 0xffffffffULL) ? static_cast<uaecptr>(ea_amiga_wide) : amiga_addr;
+		const bool cross_bank =
+			(transfer_size == SIZE_WORD && &get_mem_bank(ea_amiga_addr) != &get_mem_bank(ea_amiga_addr + 1)) ||
+			(transfer_size == SIZE_INT && &get_mem_bank(ea_amiga_addr) != &get_mem_bank(ea_amiga_addr + 3)) ||
+			((transfer_size == SIZE_WORD || transfer_size == SIZE_INT) && fault_u64 > eff_addr && fault_u64 < eff_addr + access_bytes);
 
-		if (ab == &dummy_bank) {
+		if (transfer_size == SIZE_QUAD) {
+			const uaecptr addr0 = ea_amiga_addr;
+			const uaecptr addr1 = ea_amiga_addr + 4;
+			if (transfer_type == TYPE_LOAD) {
+				const uae_u32 lo = (&get_mem_bank(addr0) == &dummy_bank) ? 0 : uae_bswap_32(get_long_jit(addr0));
+				const uae_u32 hi = (&get_mem_bank(addr1) == &dummy_bank) ? 0 : uae_bswap_32(get_long_jit(addr1));
+				set_reg_x(rd, static_cast<uae_u64>(lo) | (static_cast<uae_u64>(hi) << 32));
+			} else {
+				const uae_u64 regval64 = get_reg_x(rd);
+				if (&get_mem_bank(addr0) != &dummy_bank)
+					put_long_jit(addr0, uae_bswap_32(static_cast<uae_u32>(regval64)));
+				if (&get_mem_bank(addr1) != &dummy_bank)
+					put_long_jit(addr1, uae_bswap_32(static_cast<uae_u32>(regval64 >> 32)));
+			}
+		} else if (cross_bank) {
+			if (transfer_type == TYPE_LOAD) {
+				uae_u32 newval = 0;
+				for (uae_u64 k = 0; k < access_bytes; k++) {
+					const uaecptr ba = ea_amiga_addr + static_cast<uaecptr>(k);
+					const uae_u32 b = (&get_mem_bank(ba) == &dummy_bank) ? 0 : static_cast<uae_u8>(get_byte_jit(ba));
+					newval |= b << (k * 8);
+				}
+				set_reg_w(rd, newval);
+			} else {
+				const uae_u32 regval = get_reg_w(rd);
+				for (uae_u64 k = 0; k < access_bytes; k++) {
+					const uaecptr ba = ea_amiga_addr + static_cast<uaecptr>(k);
+					if (&get_mem_bank(ba) != &dummy_bank)
+						put_byte_jit(ba, (regval >> (k * 8)) & 0xff);
+				}
+			}
+		} else if (ab == &dummy_bank) {
 			if (transfer_type == TYPE_LOAD) {
 				set_reg_w(rd, 0);
 				write_log(_T("JIT: Windows ARM64 dummy_bank load at %08x, returning 0 to x%d\n"), amiga_addr, rd);
@@ -587,7 +664,8 @@ enum type_size_t {
 	SIZE_UNKNOWN,
 	SIZE_BYTE,
 	SIZE_WORD,
-	SIZE_INT
+	SIZE_INT,
+	SIZE_QUAD
 };
 
 enum style_type_t {
@@ -786,6 +864,20 @@ static int handle_exception(mcontext_t sigcont, long fault_addr)
 					sigcont->__ss.__x[reg] = value;
 #endif
 				};
+				const auto set_reg_x = [&](const int reg, const uae_u64 value) {
+					if (reg == 31)
+						return;
+#if defined(__FreeBSD__) && defined(CPU_AARCH64)
+					if (reg < 30)
+						sigcont->mc_gpregs.gp_x[reg] = value;
+					else
+						sigcont->mc_gpregs.gp_lr = value;
+#elif !defined(__MACH__)
+					sigcont->regs[reg] = value;
+#else
+					sigcont->__ss.__x[reg] = value;
+#endif
+				};
 
 			// Decode memory operands for additional diagnostics.
 			const int rd = opcode & 0x1f;
@@ -872,6 +964,30 @@ static int handle_exception(mcontext_t sigcont, long fault_addr)
 				reg_indexed = true;
 				break;
 
+			case 0xf8000000: // STUR_xXi
+				transfer_size = SIZE_QUAD;
+				transfer_type = TYPE_STORE;
+				unscaled_imm = true;
+				break;
+
+			case 0xf8200800: // STR_xXx
+				transfer_size = SIZE_QUAD;
+				transfer_type = TYPE_STORE;
+				reg_indexed = true;
+				break;
+
+			case 0xf8400000: // LDUR_xXi
+				transfer_size = SIZE_QUAD;
+				transfer_type = TYPE_LOAD;
+				unscaled_imm = true;
+				break;
+
+			case 0xf8600800: // LDR_xXx
+				transfer_size = SIZE_QUAD;
+				transfer_type = TYPE_LOAD;
+				reg_indexed = true;
+				break;
+
 			default:
 				break;
 			}
@@ -910,6 +1026,16 @@ static int handle_exception(mcontext_t sigcont, long fault_addr)
 					transfer_type = TYPE_LOAD;
 					unsigned_imm = true;
 					break;
+				case 0xf9000000: // STR_xXi
+					transfer_size = SIZE_QUAD;
+					transfer_type = TYPE_STORE;
+					unsigned_imm = true;
+					break;
+				case 0xf9400000: // LDR_xXi
+					transfer_size = SIZE_QUAD;
+					transfer_type = TYPE_LOAD;
+					unsigned_imm = true;
+					break;
 				default:
 					output_log(_T("AARCH64: Handling of instruction 0x%08x not supported.\n"), opcode);
 					break;
@@ -919,8 +1045,10 @@ static int handle_exception(mcontext_t sigcont, long fault_addr)
 			const uae_u64 rn_val = get_base_x(rn);
 			uae_u64 rm_x = 0;
 			uae_u64 offset = 0;
+			uae_u64 access_bytes = 1;
 			if (transfer_size != SIZE_UNKNOWN) {
-				const int scale_bits = transfer_size == SIZE_WORD ? 1 : transfer_size == SIZE_INT ? 2 : 0;
+				const int scale_bits = transfer_size == SIZE_WORD ? 1 : transfer_size == SIZE_INT ? 2 : transfer_size == SIZE_QUAD ? 3 : 0;
+				access_bytes = transfer_size == SIZE_QUAD ? 8 : transfer_size == SIZE_INT ? 4 : transfer_size == SIZE_WORD ? 2 : 1;
 				if (reg_indexed) {
 					const uae_u32 shift = sbit ? static_cast<uae_u32>(scale_bits) : 0;
 					rm_x = get_reg_x(rm);
@@ -981,15 +1109,54 @@ static int handle_exception(mcontext_t sigcont, long fault_addr)
 
 			if (transfer_size != SIZE_UNKNOWN) {
 				output_log(_T("%s %s register x%d\n"),
-					transfer_size == SIZE_BYTE ? _T("byte") : transfer_size == SIZE_WORD ? _T("word") : transfer_size == SIZE_INT ? _T("long") : _T("unknown"),
+					transfer_size == SIZE_BYTE ? _T("byte") : transfer_size == SIZE_WORD ? _T("word") : transfer_size == SIZE_INT ? _T("long") : transfer_size == SIZE_QUAD ? _T("quad") : _T("unknown"),
 					transfer_type == TYPE_LOAD ? _T("load to") : _T("store from"),
 					rd);
+
+				const uae_u64 fault_u64 = static_cast<uae_u64>(static_cast<uintptr>(fault_addr));
+				const uae_u64 ea_amiga_wide = eff_addr - static_cast<uae_u64>(reinterpret_cast<uintptr>(natmem_offset));
+				const uaecptr ea_amiga_addr = (ea_amiga_wide <= 0xffffffffULL) ? static_cast<uaecptr>(ea_amiga_wide) : amiga_addr;
+				const bool cross_bank =
+					(transfer_size == SIZE_WORD && &get_mem_bank(ea_amiga_addr) != &get_mem_bank(ea_amiga_addr + 1)) ||
+					(transfer_size == SIZE_INT && &get_mem_bank(ea_amiga_addr) != &get_mem_bank(ea_amiga_addr + 3)) ||
+					((transfer_size == SIZE_WORD || transfer_size == SIZE_INT) && fault_u64 > eff_addr && fault_u64 < eff_addr + access_bytes);
 
 				/* dummy_bank handler is NOT signal-safe: it calls gary_nonrange()
 				 * which can trigger hardware_exception2() -> THROW(2) (longjmp from
 				 * signal handler = undefined behavior). For dummy_bank, return 0
 				 * for loads and silently ignore stores. */
-				if (ab == &dummy_bank) {
+				if (transfer_size == SIZE_QUAD) {
+					const uaecptr addr0 = ea_amiga_addr;
+					const uaecptr addr1 = ea_amiga_addr + 4;
+					if (transfer_type == TYPE_LOAD) {
+						const uae_u32 lo = (&get_mem_bank(addr0) == &dummy_bank) ? 0 : uae_bswap_32(get_long_jit(addr0));
+						const uae_u32 hi = (&get_mem_bank(addr1) == &dummy_bank) ? 0 : uae_bswap_32(get_long_jit(addr1));
+						set_reg_x(rd, static_cast<uae_u64>(lo) | (static_cast<uae_u64>(hi) << 32));
+					} else {
+						const uae_u64 regval64 = get_reg_x(rd);
+						if (&get_mem_bank(addr0) != &dummy_bank)
+							put_long_jit(addr0, uae_bswap_32(static_cast<uae_u32>(regval64)));
+						if (&get_mem_bank(addr1) != &dummy_bank)
+							put_long_jit(addr1, uae_bswap_32(static_cast<uae_u32>(regval64 >> 32)));
+					}
+				} else if (cross_bank) {
+					if (transfer_type == TYPE_LOAD) {
+						uae_u32 newval = 0;
+						for (uae_u64 k = 0; k < access_bytes; k++) {
+							const uaecptr ba = ea_amiga_addr + static_cast<uaecptr>(k);
+							const uae_u32 b = (&get_mem_bank(ba) == &dummy_bank) ? 0 : static_cast<uae_u8>(get_byte_jit(ba));
+							newval |= b << (k * 8);
+						}
+						set_reg_w(rd, newval);
+					} else {
+						const uae_u32 regval = get_reg_w(rd);
+						for (uae_u64 k = 0; k < access_bytes; k++) {
+							const uaecptr ba = ea_amiga_addr + static_cast<uaecptr>(k);
+							if (&get_mem_bank(ba) != &dummy_bank)
+								put_byte_jit(ba, (regval >> (k * 8)) & 0xff);
+						}
+					}
+				} else if (ab == &dummy_bank) {
 					if (transfer_type == TYPE_LOAD) {
 						set_reg_w(rd, 0);
 						output_log(_T("JIT: dummy_bank load at %08x, returning 0 to x%d\n"), amiga_addr, rd);

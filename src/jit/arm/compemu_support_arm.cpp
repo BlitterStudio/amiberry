@@ -797,7 +797,7 @@ STATIC_INLINE void write_jmp_target(uae_u32 *jmpaddr, uintptr a);
  * it faults (EXC_BAD_ACCESS code=2) the instant it runs the freshly compiled
  * block. thread_local keeps each thread's window depth and W^X state coherent. */
 static thread_local int jit_write_window_depth = 0;
-static uae_u8* jit_active_emit_start = nullptr;
+static thread_local uae_u8* jit_active_emit_start = nullptr;
 
 STATIC_INLINE void jit_begin_write_window(void)
 {
@@ -2177,7 +2177,7 @@ static void prepare_for_call_2(void)
 }
 
 /* Flush and disassociate all cached registers (including callee-saved
-   X19-X26) before helpers that read or mutate guest regs[] in memory. */
+   X19-X23) before helpers that read or mutate guest regs[] in memory. */
 static void flush_all_regs_for_guest_helper(void)
 {
     for (int i = 0; i < N_REGS; i++) {
@@ -2185,7 +2185,7 @@ static void flush_all_regs_for_guest_helper(void)
             free_nreg(i);
     }
 #ifdef USE_JIT_FPU
-    for (int i = 6; i <= 7; i++) {
+    for (int i = 6; i < N_FREGS; i++) {
         if (live.fat[i].nholds > 0)
             f_free_nreg(i);
     }
@@ -2479,7 +2479,7 @@ struct jit_exc_stub_t {
     uae_u32 cycles;
     uae_u32 insn_pc;
 };
-static const int MAX_JIT_EXC_STUBS = 128;
+static const int MAX_JIT_EXC_STUBS = 16;
 static jit_exc_stub_t jit_exc_stubs[MAX_JIT_EXC_STUBS];
 static int jit_exc_stub_count = 0;
 
@@ -2532,7 +2532,7 @@ static void compemu_handle_except_sync(uae_u32 cycles, uae_u32 insn_pc)
     LDR_wXi(REG_WORK1, R_REGSTRUCT, idx);
 
     if (jit_exc_stub_count < MAX_JIT_EXC_STUBS &&
-        (uintptr)get_target() + (uintptr)(jit_exc_stub_count + 1) * 256 < (uintptr)MAX_COMPILE_PTR) {
+        (uintptr)get_target() + (uintptr)(jit_exc_stub_count + 1) * 320 < (uintptr)MAX_COMPILE_PTR) {
         jit_exc_stub_t& s = jit_exc_stubs[jit_exc_stub_count++];
         s.branch_exc = (uae_u32*)get_target();
         CBNZ_wi(REG_WORK1, 0);                  // exception (rare): deferred stub
@@ -2674,7 +2674,7 @@ void register_bsr_ret_hint(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len)
 
 bool try_register_rts_fast(void)
 {
-    if (!jit_bsr_hint_valid || !jit_is_last_insn || !canbang || special_mem
+    if (!jit_bsr_hint_valid || !jit_is_last_insn || jit_had_uncompiled_insn || !canbang || special_mem
         || distrust_addr() || !currprefs.comp_constjump || next_pc_p != 0)
         return false;
     jit_rts_fast_valid = true;
@@ -3696,6 +3696,7 @@ void build_comp(void)
         } else if (table68k[opcode].mnemo == i_CHK2) {
             if (currprefs.cpu_model == 68040)
                 prop[cft_map(opcode)].use_flags |= FLAG_CZNV;
+            nfcompfunctbl[cft_map(opcode)] = compfunctbl[cft_map(opcode)];
             if (compfunctbl[cft_map(opcode)] && !currprefs.cputester)
                 prop[cft_map(opcode)].cflow |= fl_inline_trap;
         }
@@ -3793,6 +3794,10 @@ static inline void flush_icache_lazy(int v)
     blockinfo* bi;
     blockinfo* bi2;
 
+    if (v == 4) {
+        flush_icache_hard(v);
+        return;
+    }
     if (!active)
         return;
 
@@ -4157,6 +4162,13 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                             start_pc + (uae_u32)((uae_u8*)pc_hist[i].location - start_pc_p));
                         may_raise_exception = false;
                     }
+                    if (jit_exc_stub_count > 0 &&
+                        (uintptr)get_target() - (uintptr)jit_exc_stubs[0].branch_exc >= 768 * 1024) {
+                        uae_u32* skip_stubs = (uae_u32*)get_target();
+                        B_i(0);
+                        emit_deferred_except_stubs();
+                        write_jmp_target(skip_stubs, (uintptr)get_target());
+                    }
                 }
             };
 
@@ -4165,10 +4177,10 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
             bool emitted_self_loop = false;
 #ifdef CPU_AARCH64
             /* Wave 3: self-loop register persistence.
-               When a hot, pure-compiled block branches unconditionally or
-               conditionally back to its own entry PC, re-emit with live guest
-               registers preloaded once before loop_body_target and kept in
-               fixed host registers across the backward branch. */
+               When a hot, pure-compiled block branches conditionally back
+               to its own entry PC, re-emit with live guest registers preloaded
+               once before loop_body_target and kept in fixed host registers
+               across the backward branch. */
             const IM32 loop_cyc = scaled_cycles(totcycles);
             bool has_specmem = false;
             for (int j = 0; j < blocklen; j++) {
@@ -4180,7 +4192,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 && next_pc_p != 0 && taken_pc_p == current_block_pc_p && taken_pc_p < next_pc_p
                 && branch_cc != NATIVE_CC_AL
                 && blocklen <= 64 && isconst(PC_P)
-                && !(liveflags[0] & FLAG_CZNV)
+                && !(liveflags[0] & FLAG_ALL)
                 && (!fpu_gen || jit_fpu_loop_ok)
                 && loop_cyc > 0
                 && get_target() < MAX_COMPILE_PTR)
@@ -4225,6 +4237,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                 }
 
                 if (pin_int_count > 0 && pin_int_count <= 14) {
+                    const bool saved_fpu_loop_ok = jit_fpu_loop_ok;
                     auto reset_pass_state = [&]() {
                         set_target(self_loop_retry_target);
                         next_pc_p = 0;
@@ -4238,6 +4251,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                         jit_jmp_fast_valid = false;
                         jit_is_last_insn = false;
                         jit_had_uncompiled_insn = false;
+                        jit_fpu_loop_ok = saved_fpu_loop_ok;
                         jit_post_trace_pc = regs.pc;
                         jit_post_trace_pcp = (uintptr)regs.pc_p;
                         jit_post_trace_pc_oldp = (uintptr)regs.pc_oldp;
@@ -4401,6 +4415,8 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                         flags_carry_inverted = end_carry_inv;
                         m68k_pc_offset = end_pc_offset;
                         comp_pc_p = end_comp_pc_p;
+                        if (live.flags_in_flags == VALID)
+                            live.flags_are_important = 1;
                         flush(1);
                         {
                             blockinfo* tbi = get_blockinfo_addr_new((void*)next_pc_p);
@@ -4523,7 +4539,7 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                     if (was_comp && jit_rts_fast_valid && jit_jsr_ras_valid) {
                         /* Guarded monomorphic JSR with 1-deep hardware BL/RET RAS. */
                         uintptr sr_offs = (uintptr)&regs.scratchregs[0] - (uintptr)&regs;
-                        uintptr ras_offs = (uintptr)&regs.scratchregs[2] - (uintptr)&regs;
+                        uintptr ras_offs = offsetof(struct regstruct, jit_ras_ret_pc);
                         IM32 cyc = scaled_cycles(totcycles);
                         LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
                         LOAD_U32(REG_WORK2, jit_rts_fast_m68k);
@@ -4605,9 +4621,9 @@ void compile_block(cpu_history* pc_hist, int blocklen, int totcycles)
                         }
                     } else if (was_comp && jit_rts_ras_valid) {
                         /* Leaf RTS using 1-deep hardware RAS (RET when popped 68k PC
-                           matches regs.scratchregs[2], else popall_indirect_jmp). */
+                           matches regs.jit_ras_ret_pc, else popall_indirect_jmp). */
                         uintptr sr_offs = (uintptr)&regs.scratchregs[0] - (uintptr)&regs;
-                        uintptr ras_offs = (uintptr)&regs.scratchregs[2] - (uintptr)&regs;
+                        uintptr ras_offs = offsetof(struct regstruct, jit_ras_ret_pc);
                         IM32 cyc = scaled_cycles(totcycles);
                         LDR_wXi(REG_WORK1, R_REGSTRUCT, sr_offs);
                         LDR_wXi(REG_WORK2, R_REGSTRUCT, ras_offs);
