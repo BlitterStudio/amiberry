@@ -952,6 +952,34 @@ struct ModelSections: View {
 	}
 }
 
+/// The buttons that close a settings sheet. On iOS a plain button is bare
+/// text: these get a shape, a touch-sized target and room between them. The
+/// Mac's buttons have all three already.
+private struct SheetButtons<Buttons: View>: View {
+	@ViewBuilder let buttons: Buttons
+
+	var body: some View {
+		#if os(iOS)
+		HStack(spacing: 16) { buttons }
+			.buttonStyle(.bordered)
+			.controlSize(.large)
+		#else
+		HStack { buttons }
+		#endif
+	}
+}
+
+private extension View {
+	/// The sheet's default button, filled on iOS.
+	@ViewBuilder func defaultSheetButton() -> some View {
+		#if os(iOS)
+		keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+		#else
+		keyboardShortcut(.defaultAction)
+		#endif
+	}
+}
+
 /// What the Hard Drives section presents. The page owns it, not the section.
 @MainActor
 @Observable
@@ -1199,11 +1227,11 @@ private struct MountPropertiesSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				Spacer()
 				Button("Cancel", role: .cancel) { dismiss() }
 				Button("OK") { save() }
-					.keyboardShortcut(.defaultAction)
+					.defaultSheetButton()
 					#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
 					.disabled(locatingExternalHardfile)
 					#endif
@@ -1415,7 +1443,7 @@ private struct CreateHardfileSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				if creating {
 					ProgressView().controlSize(.small)
 				}
@@ -1423,7 +1451,7 @@ private struct CreateHardfileSheet: View {
 				Button("Cancel", role: .cancel) { dismiss() }
 					.disabled(creating)
 				Button("Create") { create() }
-					.keyboardShortcut(.defaultAction)
+					.defaultSheetButton()
 					.disabled(creating)
 			}
 		}
@@ -1784,7 +1812,7 @@ struct SaveMachineSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				Spacer()
 				Button("Cancel") { model.saveSheetFinished(saved: false) }
 					.keyboardShortcut(.cancelAction)
@@ -1798,7 +1826,7 @@ struct SaveMachineSheet: View {
 						}
 					}
 				}
-				.keyboardShortcut(.defaultAction)
+				.defaultSheetButton()
 				.disabled(working || name.trimmingCharacters(in: .whitespaces).isEmpty)
 				.accessibilityIdentifier("save.confirm")
 			}
