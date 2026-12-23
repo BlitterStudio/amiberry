@@ -67,6 +67,31 @@ def stop_code():
         0x4e72, 0x3700, 0x23fc, 0xbad, 0xdead, 0, 0x8000, 0x60fe)
 
 
+def stop_wake_code():
+    # STOP in plain supervisor mode, woken by the vertical blank interrupt,
+    # whose handler counts in RAM: the JIT's STOP fast path.
+    code = bytearray(counter_code()[:26] + words(
+        0x21fc, 3, 0x0100, 0x6c, 0x33fc, 0xc020, 0xdf, 0xf09a,
+        0x4e72, 0x2000, 0x60fa))
+    code.extend(bytes(0x100 - len(code)))
+    code.extend(words(0x52b9, 0, 0x8004, 0x33fc, 0x0020, 0xdf, 0xf09c,
+                      0x33fc, 0x0020, 0xdf, 0xf09c, 0x4e73))
+    return code
+
+
+def frame_counter_code():
+    # ADDQ/BPL keeps the JIT block short: it can inline BRA up to 1024
+    # instructions, delaying the interrupt that samples and clears D0.
+    code = bytearray(counter_code()[:26] + words(
+        0x21fc, 3, 0x0100, 0x6c, 0x33fc, 0xc020, 0xdf, 0xf09a,
+        0x46fc, 0x2000, 0x5280, 0x6afc))
+    code.extend(bytes(0x100 - len(code)))
+    code.extend(words(0x23c0, 0, 0x8004, 0x7000, 0x52b9, 0, 0x8008,
+                      0x33fc, 0x0020, 0xdf, 0xf09c,
+                      0x33fc, 0x0020, 0xdf, 0xf09c, 0x4e73))
+    return code
+
+
 def io_code():
     return counter_code()[:-2] + words(0x1239, 0xbf, 0xe001, 0x60f0)
 
@@ -118,12 +143,32 @@ class CpuThreadLiveTests(unittest.TestCase):
         d0, memory = saved_counter(path)
         self.assertIn((d0 - memory) & 0xffffffff, (0, 1), (d0, memory))
 
+    def throttle(self, value):
+        self.request(f"SETTINGS_SET\tcpu_throttle\t{value}")
+        self.request("SETTINGS_COMMIT")
+        self.request("SETTINGS_APPLY\tlive")
+        deadline = time.monotonic() + 3
+        while self.request("SETTINGS_GET_ACTIVE\tcpu_throttle") != f"OK\tcpu_throttle={value}.0":
+            self.assertLess(time.monotonic(), deadline, f"cpu_throttle={value} did not apply")
+            time.sleep(0.02)
+
+    def iterations_per_frame(self):
+        # Discard the frame containing the live change.
+        start = self.read(0x8008)
+        deadline = time.monotonic() + 3
+        while self.read(0x8008) - start < 3:
+            self.assertLess(time.monotonic(), deadline, "guest vertical blanks stopped")
+            time.sleep(0.02)
+        return self.read(0x8004)
+
     def run_case(self, kind, threaded, cache):
         with tempfile.TemporaryDirectory(prefix="amiberry-cputhread-") as directory:
             work = Path(directory)
             code = {"counter": counter_code, "trace": trace_code,
+                    "throttle": counter_code, "approximate": frame_counter_code,
                     "bus": bus_code,
-                    "stop": stop_code, "io": io_code}[kind]()
+                    "stop": stop_code, "stopwake": stop_wake_code,
+                    "io": io_code}[kind]()
             rom = work / "synthetic.rom"
             rom.write_bytes(rom_image(code))
             env = dict(os.environ, HOME=directory, XDG_RUNTIME_DIR=directory,
@@ -134,11 +179,12 @@ class CpuThreadLiveTests(unittest.TestCase):
             env.pop("AMIBERRY_CONFIG_DIR", None)
             options = [f"kickstart_rom_file={rom}", "cpu_model=68020", "fpu_model=0",
                        "cpu_compatible=false", "cpu_memory_cycle_exact=false",
-                       "cpu_cycle_exact=false", "cpu_speed=max",
+                       "cpu_cycle_exact=false", "cpu_speed=real" if kind == "approximate" else "cpu_speed=max",
                        f"cpu_threaded={'true' if threaded else 'false'}", f"cachesize={cache}"]
             if kind == "bus":
                 options += ["chipset_compatible=A4000", "fatgary=0"]
-            emu = Emulator(self.binary, env, model="A1200", options=options)
+            log = work / "cpu.log"
+            emu = Emulator(self.binary, env, model="A1200", options=options, log_file=log)
             self.control = None
             try:
                 self.control = Connection(emu.endpoint, 8)
@@ -153,6 +199,19 @@ class CpuThreadLiveTests(unittest.TestCase):
                 self.request("WRITE_MEM\t0x8020\t4\t0x89abcdef")
                 self.assertEqual(self.read(0x8020), 0x89abcdef)
                 self.assertTrue(self.request("DISASSEMBLE\t30000\t2").startswith("OK\t"))
+                if kind == "throttle":
+                    self.throttle(-900)
+                    self.assertEqual(self.request("SETTINGS_GET_ACTIVE\tcpu_threaded"),
+                                     "OK\tcpu_threaded=true")
+                    before = self.read(0x8004)
+                    time.sleep(0.1)
+                    self.assertNotEqual(self.read(0x8004), before)
+                if kind == "approximate":
+                    baseline = self.iterations_per_frame()
+                    self.assertGreater(baseline, 0)
+                    for value, ratio in ((1000, 2), (-500, 0.5), (0, 1)):
+                        self.throttle(value)
+                        self.assertAlmostEqual(self.iterations_per_frame() / baseline, ratio, delta=0.05)
                 if kind == "trace":
                     self.assertEqual(self.read(0x8010), 1)
                     self.assertEqual(self.read(0x8014), 0x30104)
@@ -174,22 +233,27 @@ class CpuThreadLiveTests(unittest.TestCase):
                             self.request("RESET\tHARD")
                             time.sleep(0.3)
                             self.assertEqual(self.read(0x8000), 0x12345678)
-                if kind in ("counter", "io", "stop"):
+                if kind == "stopwake":
+                    # PAL vertical blanks arrive at 50 Hz.
+                    before = self.read(0x8004)
+                    time.sleep(0.5)
+                    self.assertGreaterEqual(self.read(0x8004) - before, 10)
+                if kind in ("counter", "io", "stop", "stopwake"):
                     self.request("PAUSE")
                     self.request("GET_STATUS")
                 self.request("QUIT")
                 self.assertEqual(emu.proc.wait(timeout=10), 0)
                 # The CPU thread is chosen only with two or more usable host CPUs.
                 usable = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-                ran_threaded = threaded and usable >= 2
-                deadline = time.monotonic() + 1
-                while "END DIAGNOSTICS REPORT" not in emu.text() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertIn(f"CPU threading: {'Yes' if ran_threaded else 'No'};", emu.text())
+                ran_threaded = threaded and usable >= 2 and kind != "throttle"
+                self.assertIn(f"CPU threading: {'Yes' if ran_threaded else 'No'};",
+                              log.read_text(errors="replace"))
             except unittest.SkipTest:
                 raise
             except Exception:
                 print(emu.text()[-12000:], file=sys.stderr)
+                if log.exists():
+                    print(log.read_text(errors="replace")[-12000:], file=sys.stderr)
                 raise
             finally:
                 if self.control:
@@ -197,8 +261,16 @@ class CpuThreadLiveTests(unittest.TestCase):
                 emu.kill()
                 emu.proc.stdout.close()
 
+    def test_fastest_throttle_runs_on_main_thread(self):
+        for cache in (0, 8192):
+            with self.subTest(cache=cache):
+                self.run_case("throttle", True, cache)
+
+    def test_approximate_jit_live_throttle(self):
+        self.run_case("approximate", False, 8192)
+
     def test_execution_matrix(self):
-        for kind in ("counter", "trace", "bus", "stop", "io"):
+        for kind in ("counter", "trace", "bus", "stop", "stopwake", "io"):
             for threaded in (False, True):
                 for cache in (0, 8192):
                     with self.subTest(kind=kind, threaded=threaded, cache=cache):

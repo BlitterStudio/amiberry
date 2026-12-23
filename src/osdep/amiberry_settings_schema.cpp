@@ -1951,6 +1951,9 @@ void host_settings(std::string& out)
 			json_number(out, d->max);
 			out += ",\"step\":";
 			json_number(out, d->step);
+			// Shown as min + max - value (a volume stored as attenuation).
+			if (d->reversed)
+				out += ",\"reversed\":true";
 		}
 		if (d->unit) {
 			out += ",\"unit\":";

@@ -709,8 +709,10 @@ extern int p96refresh_active;
 bool p96_uses_software_cursor();
 void p96_get_cursor_position(int *x, int *y);
 void p96_get_cursor_dimensions(int *w, int *h);
+struct RtgCursorOverlayState;
 SDL_Surface* p96_get_cursor_overlay_surface();
 bool p96_cursor_needs_update();
+void p96_get_cursor_overlay_state(RtgCursorOverlayState* state);
 void p96_cleanup_cursor_overlay();
 #ifdef AMIBERRY
 bool picasso_uses_host_cursor(int monid);

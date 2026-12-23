@@ -13,6 +13,8 @@ The signed Windows artifacts are:
 
 Bundled third-party DLLs are not signed. They are open-source runtime dependencies produced by the CI build.
 
+The experimental Windows 11 native UI packages built by the [Windows native CI workflow](https://github.com/BlitterStudio/amiberry/actions/workflows/windows-native.yml) are not signed and are not release assets.
+
 Only release tags are signed. The signing key stays in Certum's cloud HSM. Signing runs on GitHub-hosted Actions runners, in a job that can read the signing credentials only for release tags.
 
 ## Roles
@@ -26,4 +28,4 @@ Amiberry does not transfer emulator configuration, ROMs, disk images, save data,
 
 Desktop builds can contact GitHub when the update-check feature is enabled or when the user starts an update/download action. Emulated networking only sends traffic when the user configures and runs networking inside the emulated Amiga environment.
 
-The Android app privacy policy is published separately at [amiberry.com/privacy-policy](https://amiberry.com/privacy-policy).
+The privacy policy for every Amiberry version, including the Android and Apple apps, is at [amiberry.com/privacy-policy](https://amiberry.com/privacy-policy).

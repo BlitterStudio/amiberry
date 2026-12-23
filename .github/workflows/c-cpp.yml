@@ -1,7 +1,24 @@
-name: C/C++ CI
+name: Build and release
 
 on:
   workflow_dispatch:
+    inputs:
+      job:
+        description: 'Job to run'
+        type: choice
+        default: all
+        options:
+          - all
+          - build-almalinux
+          - build-fedora
+          - build-ubuntu
+          - build-debian
+          - build-appimage
+          - build-macOS
+          - build-windows
+          - build-windows-arm64
+          - build-libretro
+          - test-host-architecture
   push:
     branches: [master]
     tags:
@@ -21,8 +38,10 @@ on:
 
 # Cancel older in-progress runs for the same branch/PR ref.
 # This reduces wasted CI minutes when multiple pushes happen quickly.
+# A dispatch of a single job gets its own group: it skips create-release,
+# so it must not cancel a full build of the same ref, such as a release tag.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'workflow_dispatch' && inputs.job != 'all' && format('-{0}', inputs.job) || '' }}
   cancel-in-progress: true
 
 # Set least-privilege defaults for all jobs
@@ -31,14 +50,19 @@ permissions:
 
 env:
   QEMU_UAE_RELEASE_REPO: BlitterStudio/amiberry-qemu-uae
-  QEMU_UAE_RELEASE_TAG: v11.1.4-amiberry.2
+  QEMU_UAE_RELEASE_TAG: v11.2.0-amiberry.1
   GH_TOKEN: ${{ github.token }}
+  # SDL3 and SDL3_image built by setup-sdl where the distribution has no
+  # packages; the packages built this way bundle them.
+  SDL3_VERSION: 3.4.22
+  SDL3_IMAGE_VERSION: 3.4.10
 
 jobs:
   build-macOS:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-macOS'
     name: build-macOS-${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ matrix.arch == 'intel' && 120 || 45 }}
+    timeout-minutes: ${{ matrix.arch == 'intel' && 90 || 45 }}
     permissions:
       contents: read
       actions: write
@@ -56,7 +80,7 @@ jobs:
             artifact_name: amiberry-macOS-arm64-intermediate
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -81,32 +105,55 @@ jobs:
           test -f "$glib_prefix/lib/libglib-2.0.0.dylib"
 
       - name: Install dependencies (Homebrew)
+        if: matrix.arch == 'apple-silicon'
         run: |
           # `brew bundle` installs formulae concurrently, so sdl3 (which depends on
           # cmake) races the cmake entry for the cmake lock and intermittently fails
           # ("a `brew install --formula sdl3` process has already locked .../cmake").
           # Install the shared build dependency first, then retry the bundle once to
           # ride out any remaining transient lock contention.
-          if [ "${{ matrix.arch }}" = "intel" ]; then
-            # Homebrew no longer builds new Intel bottles. Keep the runner's
-            # installed formulae and show source-build output in the job log.
-            export HOMEBREW_NO_AUTO_UPDATE=1
-            if ! brew list --formula cmake >/dev/null 2>&1; then
-              brew install cmake
-            fi
-            brew bundle --no-upgrade --verbose || { sleep 10; brew bundle --no-upgrade --verbose; }
-          else
-            brew update
-            brew install cmake || true
-            brew bundle || { sleep 10; brew bundle; }
-          fi
+          brew update
+          brew install cmake || true
+          brew bundle || { sleep 10; brew bundle; }
+
+      # Homebrew no longer publishes Intel bottles, and building the
+      # Brewfile's libraries from source takes longer than the job may run.
+      # The Intel slice builds them from source with CMake instead
+      # (MACOS_DEPS_FROM_SOURCE) and links them statically. Homebrew only
+      # adds dylibbundler and NASM, which depend on nothing; the QEMU-UAE
+      # plugin's GLib is the runner's own.
+      - name: Install build tools (Homebrew)
+        if: matrix.arch == 'intel'
+        run: |
+          export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew install dylibbundler nasm
+
+      # FFmpeg and OpenSSL take most of the Intel build. Each install's
+      # folder name carries its version and options, so the key only has to
+      # change with the recipe and the Xcode in use.
+      - name: Identify the toolchain
+        if: matrix.arch == 'intel'
+        id: toolchain
+        run: echo "id=$( { xcrun --sdk macosx --show-sdk-path; cc --version; } | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache FFmpeg and OpenSSL
+        if: matrix.arch == 'intel'
+        uses: actions/cache@v6
+        with:
+          path: ~/amiberry-macos-deps
+          key: macos-deps-${{ matrix.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('cmake/macos/external_libraries.cmake') }}
 
       - name: Download QEMU-UAE plugin
         run: .github/scripts/download-qemu-uae-plugin.sh qemu-uae-macos-universal.zip
 
       - name: Build for macOS (${{ matrix.name }})
         run: |
-          cmake -B build -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN" && cmake --build build -j$(sysctl -n hw.ncpu)
+          if [ "${{ matrix.arch }}" = "intel" ]; then
+            cmake -B build -DMACOS_DEPS_FROM_SOURCE=ON -DAMIBERRY_MACOS_DEPS_DIR="$HOME/amiberry-macos-deps" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN"
+          else
+            cmake -B build -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)" -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN"
+          fi
+          cmake --build build -j$(sysctl -n hw.ncpu)
 
       # GPL/LGPL compliance: record which Homebrew libraries this leg's build
       # actually bundled, at the exact keg versions. The merge job turns the
@@ -123,6 +170,7 @@ jobs:
             --app build/Amiberry.app \
             --variant macos \
             --arch "$scan_arch" \
+            --from-source build/third-party-from-source.json \
             --out "third-party-scan-${scan_arch}.json"
 
       - name: Upload third-party scan for the release
@@ -158,7 +206,7 @@ jobs:
       SIGN_MACOS: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download x86_64 app bundle
         uses: actions/download-artifact@v8
@@ -259,29 +307,10 @@ jobs:
             done
           fi
 
-          # Parity check: warn about mismatches between architectures
-          echo "=== Checking dylib parity between x86_64 and arm64 builds ==="
-          had_mismatch=0
-          for stem in "${!arm_stems[@]}"; do
-            arm_name="${arm_stems[$stem]}"
-            x86_name="${x86_stems[$stem]:-}"
-            if [ -z "$x86_name" ]; then
-              echo "  WARNING: $arm_name exists only in arm64 build (no x86_64 equivalent)"
-              had_mismatch=1
-            elif [ "$arm_name" != "$x86_name" ]; then
-              echo "  WARNING: version mismatch for $stem: x86_64=$x86_name vs arm64=$arm_name"
-              had_mismatch=1
-            fi
-          done
-          for stem in "${!x86_stems[@]}"; do
-            if [ -z "${arm_stems[$stem]:-}" ]; then
-              echo "  WARNING: ${x86_stems[$stem]} exists only in x86_64 build (no arm64 equivalent)"
-              had_mismatch=1
-            fi
-          done
-          if [ "$had_mismatch" = "0" ]; then
-            echo "  All dylibs match between architectures"
-          fi
+          # The x86_64 slice links its third-party libraries statically
+          # (MACOS_DEPS_FROM_SOURCE), so most Frameworks dylibs are the arm64
+          # slice's Homebrew libraries and stay arm64-only. Whether each
+          # architecture finds every dylib it loads is checked after the merge.
 
           # Merge Frameworks dylibs using stem-aware matching
           echo "=== Merging Frameworks dylibs ==="
@@ -356,26 +385,6 @@ jobs:
           echo "=== Universal binary info ==="
           lipo -info universal-app/Amiberry.app/Contents/MacOS/Amiberry
           file universal-app/Amiberry.app/Contents/MacOS/Amiberry
-
-          # Verify all Frameworks dylibs are universal
-          echo "=== Verifying Frameworks dylibs ==="
-          non_universal=0
-          for dylib in "$UNI_FW"/*.dylib; do
-            [ -f "$dylib" ] || continue
-            # Skip symlinks — they point to an already-checked universal dylib
-            [ -L "$dylib" ] && continue
-            archs=$(lipo -info "$dylib" 2>/dev/null | sed 's/.*: //')
-            name=$(basename "$dylib")
-            if echo "$archs" | grep -q "x86_64" && echo "$archs" | grep -q "arm64"; then
-              echo "  OK: $name ($archs)"
-            else
-              echo "  WARNING: $name is NOT universal ($archs)"
-              non_universal=1
-            fi
-          done
-          if [ "$non_universal" = "1" ]; then
-            echo "::warning::Some Frameworks dylibs are not universal — the app may crash on one architecture"
-          fi
 
           echo "=== Verifying dylib dependencies resolve ==="
           missing_deps=0
@@ -563,38 +572,46 @@ jobs:
           mkdir -p "$STAGING/.background"
           cp packaging/dmg/AppDMGBackground.tiff "$STAGING/.background/background.tiff"
 
+          # Disk image services and Spotlight can briefly hold the image busy.
+          hdiutil_retry() {
+            local attempt status delay
+            for attempt in 1 2 3 4 5; do
+              if hdiutil "$@"; then
+                return 0
+              else
+                status=$?
+              fi
+              if [ "$1" = detach ] && [ "$status" -ne 16 ]; then
+                return "$status"
+              fi
+              if [ "$attempt" -lt 5 ]; then
+                delay=$((attempt * 5))
+                echo "hdiutil $1 failed (status $status); retrying in ${delay}s" >&2
+                sleep "$delay"
+              fi
+            done
+            echo "hdiutil $1 failed after 5 attempts" >&2
+            return "$status"
+          }
+
           # Create a writable DMG, apply Finder layout/background, then compress.
-          # A runner's disk image services can briefly refuse a new image with
-          # "Resource busy", so retry the create with backoff.
           RW_DMG="${DMG_NAME}-rw.dmg"
-          for attempt in 1 2 3 4 5; do
-            if hdiutil create -volname "Amiberry" \
-              -srcfolder "$STAGING" \
-              -ov -format UDRW \
-              "$RW_DMG"; then
-              break
-            fi
-            if [ "$attempt" -eq 5 ]; then
-              echo "::error::hdiutil create failed after $attempt attempts"
-              exit 1
-            fi
-            sleep $((attempt * 5))
-          done
+          hdiutil_retry create -volname "Amiberry" -srcfolder "$STAGING" \
+            -ov -format UDRW "$RW_DMG"
 
           DEVICE=""
 
-          # Spotlight/QuickLook or diskimages-helper can still hold the
-          # freshly-scripted volume open ("Resource busy", hdiutil exit 16),
-          # so retry with backoff and force-detach only as a last resort.
           detach_dmg() {
-            local dev="$1" i
-            for i in 1 2 3 4 5; do
-              if hdiutil detach "$dev"; then
-                return 0
-              fi
-              sleep $((i * 5))
-            done
-            hdiutil detach -force "$dev"
+            local status
+            if hdiutil_retry detach "$1"; then
+              return 0
+            else
+              status=$?
+            fi
+            if [ "$status" -ne 16 ]; then
+              return "$status"
+            fi
+            hdiutil detach -force "$1"
           }
 
           cleanup() {
@@ -611,11 +628,10 @@ jobs:
           fi
 
           osascript packaging/dmg/AppDMGSetup.scpt "Amiberry"
-          detach_dmg "$DEVICE"
-          DEVICE=""
           trap - EXIT
+          detach_dmg "$DEVICE"
 
-          hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "${DMG_NAME}.dmg"
+          hdiutil_retry convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -ov -o "${DMG_NAME}.dmg"
           rm -f "$RW_DMG"
           rm -rf "$STAGING"
 
@@ -661,6 +677,7 @@ jobs:
           retention-days: 7
 
   build-ubuntu:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-ubuntu'
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
     # The 24.04-amd64 job also runs the test suite, except the slow settings
@@ -745,7 +762,7 @@ jobs:
           apt-get install -y sudo git gh
 
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -753,7 +770,7 @@ jobs:
         run: sudo apt-get install -y ccache
 
       - name: Cache ccache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ~/.ccache
           key: ${{ runner.os }}-${{ matrix.name }}-ccache-${{ github.ref }}-${{ github.sha }}
@@ -762,7 +779,7 @@ jobs:
             ${{ runner.os }}-${{ matrix.name }}-ccache-
 
       - name: Cache apt packages
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: /var/cache/apt/archives
           key: ${{ runner.os }}-${{ matrix.name }}-apt-${{ hashFiles('CMakeLists.txt', 'cmake/**/*.cmake', '.github/workflows/c-cpp.yml') }}
@@ -782,8 +799,10 @@ jobs:
         uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
         with:
           install-linux-dependencies: true
-          version: 3.4.16
-          version-sdl-image: 3.4.6
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: ${{ matrix.container }}
 
@@ -859,12 +878,13 @@ jobs:
           path: amiberry-*.zip
 
   test-host-architecture:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'test-host-architecture'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Verify the 64-bit host ABI policy
         run: bash tests/test_host_architecture.sh
@@ -878,7 +898,7 @@ jobs:
     needs: [build-ubuntu]
     # Another Ubuntu leg's failure does not stop it; a failed 24.04 leg
     # leaves no package, and the download fails.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.build-ubuntu.result != 'skipped' }}
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
     timeout-minutes: 45
@@ -887,7 +907,7 @@ jobs:
       actions: read
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download Ubuntu 24.04 package
         uses: actions/download-artifact@v8
@@ -914,6 +934,7 @@ jobs:
         run: sh tests/test_settings_schema.sh
 
   build-appimage:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-appimage'
     runs-on: ${{ matrix.runner }}
     container: ubuntu:22.04
     timeout-minutes: 60
@@ -936,7 +957,7 @@ jobs:
           apt-get install -y sudo git gh ca-certificates curl build-essential cmake ninja-build pkg-config patchelf binutils file dpkg xz-utils ripgrep python3 ffmpeg libflac-dev libmpeg2-4-dev libpng-dev libwebp-dev libasound2-dev libmpg123-dev libportmidi-dev libserialport-dev libenet-dev libpcap-dev libzstd-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libdbus-1-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
 
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
@@ -945,8 +966,10 @@ jobs:
         uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
         with:
           install-linux-dependencies: true
-          version: 3.4.16
-          version-sdl-image: 3.4.6
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
           pre-release: false
           discriminator: appimage-${{ matrix.arch }}-ubuntu-22.04
 
@@ -1022,7 +1045,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends libopengl0 libwayland-client0 libasound2t64 libdbus-1-3
 
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download AppImage artifact
         uses: actions/download-artifact@v8
@@ -1091,7 +1114,7 @@ jobs:
           esac
 
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Download AppImage artifact
         uses: actions/download-artifact@v8
@@ -1108,6 +1131,7 @@ jobs:
           bash packaging/appimage/smoke-appimage.sh --image "${images[0]}" --mode extract
 
   build-fedora:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-fedora'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     permissions:
@@ -1119,20 +1143,20 @@ jobs:
         include:
           - name: x86_64
             runner: ubuntu-24.04
-            image: midwan/amiberry-fedora-x86_64:latest
+            image: fedora:45
             artifact_name: amiberry-fedora-x86_64
             release_suffix: fedora-x86_64
-            codename: fc44
+            codename: fc45
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
           - name: aarch64
             runner: ubuntu-24.04-arm
-            image: midwan/amiberry-fedora-arm64:latest
+            image: fedora:45
             artifact_name: amiberry-fedora-aarch64
             release_suffix: fedora-aarch64
-            codename: fc44
+            codename: fc45
             qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
@@ -1142,32 +1166,62 @@ jobs:
     - name: Run the build process with Docker
       run: |
         QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-        docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
+        docker run --rm -w /build -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
           bash -euo pipefail -c '
             QEMU_PLUGIN="$1"
             test -f "$QEMU_PLUGIN"
-            dnf install -y ffmpeg-free-devel libwebp-devel openssl-devel
-            for needed in libglib-2.0.so.0 libz.so.1; do
-              readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-            done
-            cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN"
-            cmake --build build -j$(nproc)
-            cpack -G RPM --config build/CPackConfig.cmake
-            rpm -qlp /build/amiberry-*.rpm | grep -E "/amiberry/qemu-uae\\.so$"
-            rpm -qpR /build/amiberry-*.rpm | grep -E "^glib2($|[ <>=])"
+            dnf install -y "dnf-command(builddep)" rpm-build tar gzip
+            dnf builddep -y --spec packaging/rpm/amiberry.spec
+            VERSION=$(sed -n "s/.*VERSION \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p" CMakeLists.txt | head -1)
+            PRE_RELEASE=$(sed -n "s/.*VERSION_PRE_RELEASE \"\([0-9]*\)\".*/\1/p" CMakeLists.txt | head -1)
+            if [ -n "$PRE_RELEASE" ]; then
+              RELEASE="0.pre${PRE_RELEASE}"
+            else
+              RELEASE="1"
+            fi
+            mkdir -p ~/rpmbuild/SOURCES
+            tar --exclude=./.git --exclude=./build --exclude="./*.rpm" \
+              --transform="s,^\.,amiberry-${VERSION}," \
+              -czf "$HOME/rpmbuild/SOURCES/amiberry-${VERSION}.tar.gz" .
+            rpmbuild -ba packaging/rpm/amiberry.spec \
+              --define "amiberry_version ${VERSION}" \
+              --define "amiberry_release ${RELEASE}" \
+              --define "dist .${{ matrix.codename }}" \
+              --define "qemu_uae_plugin ${QEMU_PLUGIN}"
+            cp "$HOME/rpmbuild/RPMS/${{ matrix.name }}"/amiberry-[0-9]*.${{ matrix.name }}.rpm /build/
+            cp "$HOME/rpmbuild/SRPMS"/amiberry-*.src.rpm /build/
+            rpm -qlp /build/amiberry-[0-9]*.${{ matrix.name }}.rpm | grep -E "/amiberry/qemu-uae\\.so$"
           ' bash "$QEMU_PLUGIN"
+
+    - name: Verify RPM installation in a clean Fedora container
+      run: |
+        docker run --rm -w /build -v "${{ github.workspace }}:/build:ro" ${{ matrix.image }} \
+          bash -euo pipefail -c '
+            dnf install -y --nogpgcheck /build/amiberry-[0-9]*.${{ matrix.name }}.rpm
+            rpm -q amiberry
+            ! ldd /usr/bin/amiberry | grep -F "not found"
+            ! ldd /usr/lib64/amiberry/qemu-uae.so | grep -F "not found"
+          '
 
     - name: Upload artifact
       if: always() && github.ref_type != 'tag'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.artifact_name }}
-        path: amiberry-*.rpm
+        path: amiberry-[0-9]*.${{ matrix.name }}.rpm
+        retention-days: 7
+
+    - name: Upload SRPM artifact
+      if: always() && github.ref_type != 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-fedora-srpm
+        path: amiberry-*.src.rpm
         retention-days: 7
 
     - name: ZIP package for release
       if: github.ref_type == 'tag'
-      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip amiberry-*.rpm
+      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip amiberry-[0-9]*.${{ matrix.name }}.rpm
 
     - name: Upload artifact for release
       if: always() && github.ref_type == 'tag'
@@ -1176,10 +1230,17 @@ jobs:
         name: ${{ matrix.artifact_name }}
         path: amiberry-*.zip
 
-  build-debian-amd64:
-    name: build-debian-${{ matrix.name }}-amd64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    - name: Upload SRPM artifact for release
+      if: always() && github.ref_type == 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-fedora-srpm
+        path: amiberry-*.src.rpm
+
+  build-almalinux:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-almalinux'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: write
@@ -1187,96 +1248,35 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: bookworm
-            image: midwan/amiberry-debian-x86_64:bookworm
-            artifact_name: amiberry-debian-bookworm-amd64
-            release_name: debian-bookworm-amd64
-            codename: bookworm
-            extra_cmake_args: -DBUNDLE_SDL=ON
+          - name: x86_64_v2
+            runner: ubuntu-24.04
+            platform: linux/amd64/v2
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-x86_64_v2
+            release_suffix: almalinux-x86_64_v2
+            codename: el10
+            rpm_arch: x86_64_v2
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
-          - name: trixie
-            image: midwan/amiberry-debian-x86_64:trixie
-            artifact_name: amiberry-debian-trixie-amd64
-            release_name: debian-trixie-amd64
-            codename: trixie
-            extra_cmake_args:
+          - name: x86_64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-x86_64
+            release_suffix: almalinux-x86_64
+            codename: el10
+            rpm_arch: x86_64
             qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-
-      - name: Download QEMU-UAE plugin
-        run: .github/scripts/download-qemu-uae-plugin.sh ${{ matrix.qemu_uae_asset }}
-
-      - name: Run the build process with Docker
-        run: |
-          QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-          docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
-            bash -euo pipefail -c '
-              QEMU_PLUGIN="$1"
-              test -f "$QEMU_PLUGIN"
-              apt-get update
-              apt-get install -y libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev libwebp-dev libssl-dev
-              for needed in libglib-2.0.so.0 libz.so.1; do
-                readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-              done
-              cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN" ${{ matrix.extra_cmake_args }}
-              cmake --build build -j$(nproc)
-              cpack -G DEB --config build/CPackConfig.cmake
-              dpkg-deb -c /build/amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libavcodec"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
-              dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libssl3"
-            ' bash "$QEMU_PLUGIN"
-
-      - name: Upload artifact
-        if: always() && github.ref_type != 'tag'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: "amiberry_*.deb"
-          retention-days: 7
-
-      - name: ZIP package for release
-        if: github.ref_type == 'tag'
-        run: zip -r "amiberry-${{ github.ref_name }}-${{ matrix.release_name }}.zip" amiberry_*.deb
-
-      - name: Upload artifact for release
-        if: always() && github.ref_type == 'tag'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ matrix.artifact_name }}
-          path: "amiberry-*.zip"
-
-  build-debian-arm64:
-    name: build-debian-${{ matrix.name }}-arm64
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      actions: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: bookworm
-            image: midwan/amiberry-debian-aarch64:bookworm
-            artifact_name: amiberry-debian-bookworm-arm64
-            release_name: debian-bookworm-arm64
-            codename: bookworm
-            extra_cmake_args: -DBUNDLE_SDL=ON
-            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
-          - name: trixie
-            image: midwan/amiberry-debian-aarch64:trixie
-            artifact_name: amiberry-debian-trixie-arm64
-            release_name: debian-trixie-arm64
-            codename: trixie
-            extra_cmake_args:
+          - name: aarch64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
+            image: almalinux/10-base:10
+            artifact_name: amiberry-almalinux-aarch64
+            release_suffix: almalinux-aarch64
+            codename: el10
+            rpm_arch: aarch64
             qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
       with:
         submodules: recursive
 
@@ -1286,55 +1286,247 @@ jobs:
     - name: Run the build process with Docker
       run: |
         QEMU_PLUGIN="/build/${QEMU_UAE_PLUGIN_RELATIVE}"
-        docker run --rm -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
+        docker run --rm --platform ${{ matrix.platform }} -w /build -v "${{ github.workspace }}:/build" ${{ matrix.image }} \
           bash -euo pipefail -c '
             QEMU_PLUGIN="$1"
             test -f "$QEMU_PLUGIN"
-            apt-get update
-            # This job cross-compiles; the FFmpeg and WebP headers and libraries
-            # must be the arm64 ones, or CMake silently drops ZZ9000 media codecs.
-            apt-get install -y libavformat-dev:arm64 libavcodec-dev:arm64 libavutil-dev:arm64 libswscale-dev:arm64 libswresample-dev:arm64 libwebp-dev:arm64 libssl-dev:arm64
-            for needed in libglib-2.0.so.0 libz.so.1; do
-              readelf -d "$QEMU_PLUGIN" | grep -F "Shared library: [$needed]"
-            done
-            cmake -DCMAKE_TOOLCHAIN_FILE=cmake/Toolchain-aarch64-linux-gnu.cmake -DOPENSSL_CRYPTO_LIBRARY=/usr/lib/aarch64-linux-gnu/libcrypto.so -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_PLUGIN" ${{ matrix.extra_cmake_args }}
-            cmake --build build -j$(nproc)
-            cpack -G DEB --config build/CPackConfig.cmake
-            dpkg-deb -c /build/amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libavcodec"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
-            dpkg-deb -I /build/amiberry_*.deb control | grep -E "Depends: .*libssl3"
+            dnf install -y dnf-plugins-core epel-release
+            dnf config-manager --set-enabled crb
+            dnf install -y rpm-build curl tar gzip
+            curl -fsSL https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Everything/source/tree/Packages/l/libserialport-0.1.2-3.fc45.src.rpm \
+              -o /tmp/libserialport-0.1.2-3.fc45.src.rpm
+            echo "6c5189080f7d7612556146a4aa544ebb25a8eace0d3e946778146e71579df047  /tmp/libserialport-0.1.2-3.fc45.src.rpm" | sha256sum -c -
+            dnf builddep -y --srpm /tmp/libserialport-0.1.2-3.fc45.src.rpm
+            rpmbuild --rebuild /tmp/libserialport-0.1.2-3.fc45.src.rpm \
+              --target "${{ matrix.rpm_arch }}" \
+              --define "dist .${{ matrix.codename }}"
+            dnf install -y --nogpgcheck \
+              "$HOME/rpmbuild/RPMS/${{ matrix.rpm_arch }}"/libserialport-[0-9]*.${{ matrix.rpm_arch }}.rpm \
+              "$HOME/rpmbuild/RPMS/${{ matrix.rpm_arch }}"/libserialport-devel-[0-9]*.${{ matrix.rpm_arch }}.rpm
+            dnf builddep -y --spec \
+              -D "_with_static_sdl_image 1" \
+              -D "_without_libenet 1" \
+              packaging/rpm/amiberry.spec
+            VERSION=$(sed -n "s/.*VERSION \([0-9]*\.[0-9]*\.[0-9]*\).*/\1/p" CMakeLists.txt | head -1)
+            PRE_RELEASE=$(sed -n "s/.*VERSION_PRE_RELEASE \"\([0-9]*\)\".*/\1/p" CMakeLists.txt | head -1)
+            if [ -n "$PRE_RELEASE" ]; then
+              RELEASE="0.pre${PRE_RELEASE}"
+            else
+              RELEASE="1"
+            fi
+            mkdir -p ~/rpmbuild/SOURCES
+            tar --exclude=./.git --exclude=./build --exclude="./*.rpm" \
+              --transform="s,^\.,amiberry-${VERSION}," \
+              -czf "$HOME/rpmbuild/SOURCES/amiberry-${VERSION}.tar.gz" .
+            curl -fsSL https://github.com/libsdl-org/SDL_image/releases/download/release-3.2.0/SDL3_image-3.2.0.tar.gz \
+              -o "$HOME/rpmbuild/SOURCES/SDL3_image-3.2.0.tar.gz"
+            echo "1690baea71b2b4ded9895126cddbc03a1000b027d099a4fb4669c4d23d73b19f  $HOME/rpmbuild/SOURCES/SDL3_image-3.2.0.tar.gz" | sha256sum -c -
+            rpmbuild -ba packaging/rpm/amiberry.spec \
+              --target "${{ matrix.rpm_arch }}" \
+              --with static_sdl_image \
+              --without libenet \
+              --define "amiberry_version ${VERSION}" \
+              --define "amiberry_release ${RELEASE}" \
+              --define "dist .${{ matrix.codename }}" \
+              --define "qemu_uae_plugin ${QEMU_PLUGIN}"
+            cp "$HOME/rpmbuild/RPMS/${{ matrix.rpm_arch }}"/amiberry-[0-9]*.${{ matrix.rpm_arch }}.rpm /build/
+            cp "$HOME/rpmbuild/RPMS/${{ matrix.rpm_arch }}"/libserialport-[0-9]*.${{ matrix.rpm_arch }}.rpm /build/
+            cp "$HOME/rpmbuild/SRPMS"/amiberry-*.src.rpm /build/
+            cp /tmp/libserialport-0.1.2-3.fc45.src.rpm /build/
+            rpm -qlp /build/amiberry-[0-9]*.${{ matrix.rpm_arch }}.rpm | grep -E "/amiberry/qemu-uae\\.so$"
           ' bash "$QEMU_PLUGIN"
+
+    - name: Verify RPM installation in a clean AlmaLinux container
+      run: |
+        docker run --rm --platform ${{ matrix.platform }} -w /build -v "${{ github.workspace }}:/build:ro" ${{ matrix.image }} \
+          bash -euo pipefail -c '
+            dnf install -y epel-release
+            dnf install -y --nogpgcheck \
+              /build/amiberry-[0-9]*.${{ matrix.rpm_arch }}.rpm \
+              /build/libserialport-[0-9]*.${{ matrix.rpm_arch }}.rpm
+            rpm -q amiberry libserialport
+            ! ldd /usr/bin/amiberry | grep -F "not found"
+            ! ldd /usr/lib64/amiberry/qemu-uae.so | grep -F "not found"
+          '
 
     - name: Upload artifact
       if: always() && github.ref_type != 'tag'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.artifact_name }}
-        path: "amiberry_*.deb"
+        path: |
+          amiberry-[0-9]*.${{ matrix.rpm_arch }}.rpm
+          libserialport-[0-9]*.${{ matrix.rpm_arch }}.rpm
+        retention-days: 7
+
+    - name: Upload SRPM artifact
+      if: always() && github.ref_type != 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-almalinux-srpm
+        path: |
+          amiberry-*.src.rpm
+          libserialport-*.src.rpm
         retention-days: 7
 
     - name: ZIP package for release
       if: github.ref_type == 'tag'
-      run: zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_name }}.zip amiberry_*.deb
+      run: |
+        zip -r amiberry-${{ github.ref_name }}-${{ matrix.release_suffix }}.zip \
+          amiberry-[0-9]*.${{ matrix.rpm_arch }}.rpm \
+          libserialport-[0-9]*.${{ matrix.rpm_arch }}.rpm
 
     - name: Upload artifact for release
       if: always() && github.ref_type == 'tag'
       uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.artifact_name }}
-        path: "amiberry-*.zip"
+        path: amiberry-*.zip
+
+    - name: Upload SRPM artifact for release
+      if: always() && github.ref_type == 'tag' && matrix.name == 'x86_64'
+      uses: actions/upload-artifact@v7
+      with:
+        name: amiberry-almalinux-srpm
+        path: |
+          amiberry-*.src.rpm
+          libserialport-*.src.rpm
+
+  # Official Debian images on native runners for both architectures, set up
+  # like the Ubuntu jobs: bookworm has no SDL3 packages, so setup-sdl builds
+  # it and the package bundles it; trixie uses its own SDL3.
+  build-debian:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian'
+    name: build-debian-${{ matrix.codename }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    container: debian:${{ matrix.codename }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - codename: bookworm
+            arch: amd64
+            runner: ubuntu-24.04
+            sdl_source: setup-sdl
+            extra_cmake_args: -DBUNDLE_SDL=ON
+            qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
+          - codename: bookworm
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            sdl_source: setup-sdl
+            extra_cmake_args: -DBUNDLE_SDL=ON
+            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
+          - codename: trixie
+            arch: amd64
+            runner: ubuntu-24.04
+            sdl_source: apt
+            extra_cmake_args:
+            qemu_uae_asset: qemu-uae-linux-x86_64.tar.xz
+          - codename: trixie
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            sdl_source: apt
+            extra_cmake_args:
+            qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
+    steps:
+      - name: Install prerequisites
+        run: |
+          apt-get update
+          apt-get install -y sudo git gh python3 zip ccache
+
+      - name: Check out repository code
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-${{ github.ref }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-${{ github.ref }}-
+            ${{ runner.os }}-debian-${{ matrix.codename }}-${{ matrix.arch }}-ccache-
+
+      - name: Install dependencies
+        run: |
+          apt-get install -y build-essential cmake ninja-build file libflac-dev libmpeg2-4-dev libpng-dev libwebp-dev libasound2-dev libmpg123-dev libportmidi-dev libserialport-dev libenet-dev libpcap-dev libzstd-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libdbus-1-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
+
+      - name: Install SDL3 and SDL3_image
+        if: matrix.sdl_source == 'setup-sdl'
+        id: sdl
+        uses: libsdl-org/setup-sdl@4ebea449684c989388fe6bcea0460e300d13a5ae
+        with:
+          install-linux-dependencies: true
+          version: ${{ env.SDL3_VERSION }}
+          version-sdl-image: ${{ env.SDL3_IMAGE_VERSION }}
+          # setup-sdl defaults to a Debug build.
+          build-type: Release
+          pre-release: false
+          # setup-sdl's cache key does not include the CPU architecture.
+          discriminator: debian-${{ matrix.codename }}-${{ matrix.arch }}
+
+      - name: Install SDL3 and SDL3_image from apt
+        if: matrix.sdl_source == 'apt'
+        run: apt-get install -y libsdl3-dev libsdl3-image-dev
+
+      - name: Download QEMU-UAE plugin
+        run: .github/scripts/download-qemu-uae-plugin.sh ${{ matrix.qemu_uae_asset }}
+
+      - name: Verify QEMU-UAE plugin dependencies
+        run: |
+          for needed in libglib-2.0.so.0 libz.so.1; do
+            readelf -d "$QEMU_UAE_PLUGIN" | grep -F "Shared library: [$needed]"
+          done
+
+      - name: Build the Debian package
+        run: |
+          export CCACHE_DIR="$HOME/.ccache"
+          cmake -B build -G Ninja -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_PREFIX_PATH="${{ steps.sdl.outputs.prefix }}" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DDISTRO_CODENAME=${{ matrix.codename }} -DQEMU_UAE_PLUGIN="$QEMU_UAE_PLUGIN" ${{ matrix.extra_cmake_args }}
+          cmake --build build -j$(nproc)
+          cpack -G DEB --config build/CPackConfig.cmake
+
+      - name: Verify the Debian package
+        run: |
+          dpkg-deb -c amiberry_*.deb | grep -E "/amiberry/qemu-uae\\.so$"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libglib2\\.0-0"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libavcodec"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libwebpdemux"
+          dpkg-deb -I amiberry_*.deb control | grep -E "Depends: .*libssl3"
+
+      - name: Upload artifact
+        if: always() && github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: amiberry-debian-${{ matrix.codename }}-${{ matrix.arch }}
+          path: "amiberry_*.deb"
+          retention-days: 7
+
+      - name: ZIP package for release
+        if: github.ref_type == 'tag'
+        run: zip -r "amiberry-${{ github.ref_name }}-debian-${{ matrix.codename }}-${{ matrix.arch }}.zip" amiberry_*.deb
+
+      - name: Upload artifact for release
+        if: always() && github.ref_type == 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: amiberry-debian-${{ matrix.codename }}-${{ matrix.arch }}
+          path: "amiberry-*.zip"
 
   # Windows x64: native build on windows-2025 using llvm-mingw (clang).
   # Shares the toolchain with build-windows-arm64 so Windows on Arm and x64
   # use a single compiler stack. Replaced the previous MSYS2/MinGW-w64 GCC
   # build once the llvm-mingw shakeout was stable.
   build-windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows'
     runs-on: windows-2025
-    # Cold-cache runs (vcpkg + llvm-mingw downloads) finish in ~24 min,
-    # warm-cache runs in ~10-15 min — see build-windows-arm64 for comparison.
-    timeout-minutes: 60
+    # A run that rebuilds every vcpkg package (the first run on a new
+    # runner image) takes about 55 min, a cached run 10-15 min.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: write
@@ -1352,13 +1544,13 @@ jobs:
       VCPKG_DEFAULT_HOST_TRIPLET: x64-mingw-dynamic
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Cache llvm-mingw toolchain
         id: cache-llvm-mingw
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # Under runner.temp rather than a fixed C:/ path: actions/cache
           # stores paths relative to the workspace, and some runners keep
@@ -1389,6 +1581,7 @@ jobs:
           "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
+        id: vcpkg
         shell: pwsh
         run: |
           if (-not (Test-Path "C:/vcpkg/.git")) {
@@ -1396,9 +1589,12 @@ jobs:
           }
           & C:/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $commit = git -C C:/vcpkg rev-parse --short=12 HEAD
+          "cache-id=$env:ImageVersion-$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v5
+      - name: Restore vcpkg installed packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: out/build/windows-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
@@ -1406,8 +1602,14 @@ jobs:
           # with binaries linked by the new toolchain (the original
           # x64-mingw-dynamic + 20250910 cache showed up as
           # "undefined symbol: clock_gettime64" link errors).
-          key: ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}
+          # vcpkg's package hashes also depend on the runner image and the
+          # C:/vcpkg port tree it ships, so both are part of the key.
+          # Without them, a new image restores the old cache as an exact
+          # hit, vcpkg rebuilds every package, and the rebuild is never
+          # saved.
+          key: ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}-${{ steps.vcpkg.outputs.cache-id }}
           restore-keys: |
+            ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-x86_64-w64-mingw32.cmake') }}-
             ${{ runner.os }}-x64-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
       - name: Download QEMU-UAE plugin
@@ -1424,6 +1626,15 @@ jobs:
             exit 1
           fi
           echo "AMIBERRY_PRODUCT_VERSION=$PRODUCT_VERSION" >> "$GITHUB_ENV"
+
+      # Saved straight after configure, so a later failure or timeout does
+      # not throw away a full vcpkg rebuild.
+      - name: Save vcpkg installed packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/build/windows-release/vcpkg_installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         shell: bash
@@ -1701,11 +1912,11 @@ jobs:
   # is mandatory and a failure blocks the workflow (and downstream
   # create-release).
   build-windows-arm64:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-windows-arm64'
     runs-on: windows-11-arm
-    # Cold-cache runs finish in ~24 min, warm-cache runs in ~8 min. The
-    # extra time vs. x64 mostly comes from the InnoSetup-via-Chocolatey
-    # install path (windows-11-arm doesn't preinstall ISCC).
-    timeout-minutes: 60
+    # A run that rebuilds every vcpkg package (the first run on a new
+    # runner image) takes about 50 min, a cached run about 8 min.
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: write
@@ -1723,13 +1934,13 @@ jobs:
       VCPKG_DEFAULT_HOST_TRIPLET: arm64-mingw-dynamic
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           submodules: recursive
 
       - name: Cache llvm-mingw toolchain
         id: cache-llvm-mingw
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # See build-windows: the workspace drive differs between runners.
           path: ${{ runner.temp }}/llvm-mingw-toolchain
@@ -1758,6 +1969,7 @@ jobs:
           "$root/bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Bootstrap vcpkg
+        id: vcpkg
         shell: pwsh
         run: |
           if (-not (Test-Path "C:/vcpkg/.git")) {
@@ -1765,16 +1977,22 @@ jobs:
           }
           & C:/vcpkg/bootstrap-vcpkg.bat -disableMetrics
           "VCPKG_ROOT=C:/vcpkg" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $commit = git -C C:/vcpkg rev-parse --short=12 HEAD
+          "cache-id=$env:ImageVersion-$commit" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Cache vcpkg installed packages
-        uses: actions/cache@v5
+      - name: Restore vcpkg installed packages
+        id: vcpkg-cache
+        uses: actions/cache/restore@v6
         with:
           path: out/build/windows-arm64-release/vcpkg_installed
           # Include LLVM_MINGW_TAG so a toolchain bump invalidates the
           # cache (avoids ABI mismatches between deps built with one
-          # toolchain and binaries linked with another).
-          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}
+          # toolchain and binaries linked with another). The runner image
+          # and vcpkg commit are in the key for the reason given in
+          # build-windows.
+          key: ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}-${{ steps.vcpkg.outputs.cache-id }}
           restore-keys: |
+            ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-${{ hashFiles('vcpkg.json', 'cmake/Toolchain-aarch64-w64-mingw32.cmake', 'cmake/vcpkg/**') }}-
             ${{ runner.os }}-arm64-vcpkg-${{ env.LLVM_MINGW_TAG }}-
 
       - name: Download QEMU-UAE plugin
@@ -1791,6 +2009,14 @@ jobs:
             exit 1
           fi
           echo "AMIBERRY_PRODUCT_VERSION=$PRODUCT_VERSION" >> "$GITHUB_ENV"
+
+      # See build-windows: saved before the build so a later failure keeps it.
+      - name: Save vcpkg installed packages
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: out/build/windows-arm64-release/vcpkg_installed
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
 
       - name: Build
         shell: bash
@@ -2009,7 +2235,7 @@ jobs:
     environment: windows-signing
     steps:
       - name: Check out signing script
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           sparse-checkout: .github/scripts
 
@@ -2059,6 +2285,7 @@ jobs:
           retention-days: 7
 
   build-libretro:
+    if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-libretro'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -2086,7 +2313,7 @@ jobs:
             artifact: amiberry_libretro.dylib
     steps:
       - name: Check out amiberry
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           path: amiberry
           submodules: recursive
@@ -2115,8 +2342,9 @@ jobs:
               echo "ZLIB_CFLAGS=-I/usr/aarch64-linux-gnu/include" >> "$GITHUB_ENV"
               echo "ZLIB_LIBS=-L/usr/aarch64-linux-gnu/lib -lz" >> "$GITHUB_ENV"
             else
-              curl -fL https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz | tar xz -C "${RUNNER_TEMP}"
-              pushd "${RUNNER_TEMP}/zlib-1.3.2"
+              ZLIB_VERSION=1.3.2
+              curl -fL "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" | tar xz -C "${RUNNER_TEMP}"
+              pushd "${RUNNER_TEMP}/zlib-${ZLIB_VERSION}"
               CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar RANLIB=aarch64-linux-gnu-ranlib \
                 ./configure --static --prefix="${ZLIB_PREFIX}"
               make -j$(nproc)
@@ -2180,7 +2408,7 @@ jobs:
           path: amiberry/libretro/amiberry_libretro.info
 
   create-release:
-    needs: [merge-macOS-universal, build-appimage, smoke-appimage-mount, smoke-appimage-extract, build-fedora, build-ubuntu, test-settings-schema, build-debian-amd64, build-debian-arm64, build-windows, build-windows-arm64, sign-windows, build-libretro]
+    needs: [merge-macOS-universal, build-appimage, smoke-appimage-mount, smoke-appimage-extract, build-fedora, build-almalinux, build-ubuntu, test-settings-schema, build-debian, build-windows, build-windows-arm64, sign-windows, build-libretro]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     if: github.ref_type == 'tag' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'preview-v'))
@@ -2203,7 +2431,7 @@ jobs:
       - name: Generate SHA256SUMS
         run: |
           cd artifacts
-          sha256sum amiberry-*.zip amiberry-*.exe amiberry-libretro-*.* amiberry_libretro.info Amiberry-*.dmg Amiberry-*.AppImage Amiberry-*.AppImage.zsync amiberry-*-third-party-sources.tar.xz 2>/dev/null | tee SHA256SUMS
+          sha256sum amiberry-*.zip amiberry-*.exe amiberry-*.src.rpm libserialport-*.src.rpm amiberry-libretro-*.* amiberry_libretro.info Amiberry-*.dmg Amiberry-*.AppImage Amiberry-*.AppImage.zsync amiberry-*-third-party-sources.tar.xz 2>/dev/null | tee SHA256SUMS
           cat SHA256SUMS
 
       - name: Create Release
@@ -2217,6 +2445,8 @@ jobs:
             Windows release binaries are signed with a Certum open source code signing certificate. See the Code signing policy: https://amiberry.com/code-signing-policy
           artifacts: |
             artifacts/amiberry-*.zip
+            artifacts/amiberry-*.src.rpm
+            artifacts/libserialport-*.src.rpm
             artifacts/amiberry-libretro-*.*
             artifacts/amiberry_libretro.info
             artifacts/amiberry-*.exe

@@ -156,12 +156,18 @@ if(MACOS_APP_STORE)
     message(STATUS "Mac App Store build enabled: sandbox entitlements, serial/IPC/FFmpeg disabled")
 endif()
 
-# Mac App Store builds: the third-party libraries are built from source for
-# the app's deployment target and linked statically, as on iOS. Homebrew
-# builds its libraries for the build machine's macOS, and the newest of them
-# sets the app's real minimum. Only the store build's feature set (no
-# serial port or FFmpeg) is covered; OFF bundles Homebrew's as before.
-cmake_dependent_option(MACOS_DEPS_FROM_SOURCE "Build the Mac App Store build's third-party libraries from source and link them statically" ON "MACOS_APP_STORE" OFF)
+# macOS: the third-party libraries can be built from source for the app's
+# deployment target and linked statically, as on iOS. Homebrew builds its
+# libraries for the build machine's macOS, and the newest of them sets the
+# app's real minimum; on Intel it no longer publishes bottles at all, so
+# the Intel release slice is built this way. The Mac App Store build does
+# it by default. OFF bundles Homebrew's libraries as before.
+if(MACOS_APP_STORE)
+    set(_amiberry_deps_from_source_default ON)
+else()
+    set(_amiberry_deps_from_source_default OFF)
+endif()
+cmake_dependent_option(MACOS_DEPS_FROM_SOURCE "Build the macOS third-party libraries from source and link them statically" ${_amiberry_deps_from_source_default} "APPLE;NOT IOS" OFF)
 if(MACOS_DEPS_FROM_SOURCE)
     # The fetched libraries are static, so there is nothing to bundle.
     # CAPSImage and floppybridge stay plugins: they ask for SHARED.

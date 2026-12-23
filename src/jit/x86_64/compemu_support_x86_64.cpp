@@ -554,7 +554,6 @@ void *jit_vm_acquire(uae_u32 size, int options)
 // %%% BRIAN KING WAS HERE %%%
 extern bool canbang;
 extern int jit_n_addr_unsafe;
-extern int jit_n_addr_bank_unsafe;
 
 #include "../compemu_prefs.cpp"
 
@@ -600,14 +599,12 @@ static inline int distrust_addr(void)
 	return distrust_check(currprefs.comptrustnaddr);
 }
 
+// An S_N_ADDR bank needs no global fallback: the trace marks the accesses that
+// reach it (special_mem), a later access from direct code faults and is replayed,
+// and jit_n_addr_unsafe keeps MOVEM and MOVE16 off direct host addresses.
 static inline bool jit_use_memory_helpers(void)
 {
-	return jit_n_addr_bank_unsafe || (jit_n_addr_unsafe && !canbang);
-}
-
-static inline bool jit_use_compile_fallbacks(void)
-{
-	return jit_n_addr_bank_unsafe;
+	return jit_n_addr_unsafe && !canbang;
 }
 
 #else
@@ -764,16 +761,6 @@ static inline int end_block(uae_u32 opcode)
 static inline bool is_const_jump(uae_u32 opcode)
 {
 	return (prop[opcode].cflow == fl_const_jump);
-}
-
-static inline bool is_dbcc_opcode(uae_u32 opcode)
-{
-	return (opcode & 0xf0f8) == 0x50c8;
-}
-
-static inline bool is_cmp_w_an_postinc_dn_opcode(uae_u32 opcode)
-{
-	return (opcode & 0xf1f8) == 0xb058;
 }
 
 #if 0
@@ -2136,15 +2123,26 @@ static inline int get_unlocked_scratch_nreg_excluding(int avoid1, int avoid2)
 	static const int candidates[] = {
 		R11_INDEX, R10_INDEX, R9_INDEX, R8_INDEX,
 		EAX_INDEX, ECX_INDEX, EDX_INDEX, EBX_INDEX,
-		EBP_INDEX, ESI_INDEX, EDI_INDEX, R13_INDEX, R14_INDEX
+		EBP_INDEX, ESI_INDEX, EDI_INDEX, R12_INDEX, R13_INDEX, R14_INDEX
 	};
 
+	int best = -1;
+	uae_s32 best_touched = 2000000000;
 	for (int r : candidates) {
-		if (r != avoid1 && r != avoid2 && !live.nat[r].locked)
+		if (r == avoid1 || r == avoid2 || live.nat[r].locked)
+			continue;
+		if (live.nat[r].nholds == 0)
 			return r;
+		if (live.nat[r].touched < best_touched) {
+			best = r;
+			best_touched = live.nat[r].touched;
+		}
 	}
 
-	jit_abort("No unlocked scratch register for 64-bit pointer operation");
+	if (best >= 0)
+		return best;
+
+	jit_abort("No unlocked scratch register");
 	return R11_INDEX;
 }
 
@@ -2184,7 +2182,11 @@ static inline void adjust_vreg_nreg(int vreg, int nreg, uintptr val)
 			svalue <= static_cast<intptr_t>(2147483647)) {
 			LEAQmr(static_cast<IMM>(svalue), nreg, X86_NOREG, 1, nreg);
 		} else {
-			x86_add_q_ri_ptr(nreg, val);
+			/* Use MOVQ+LEAQ so native EFLAGS are never clobbered. */
+			const int scratch = get_unlocked_scratch_nreg_excluding(nreg, -1);
+			free_nreg(scratch);
+			MOVQir(val, scratch);
+			LEAQmr(0, nreg, scratch, 1, nreg);
 		}
 	} else {
 		adjust_nreg(nreg, val);
@@ -2196,7 +2198,8 @@ static void tomem(int r)
 	int rr=live.state[r].realreg;
 
 	if (isinreg(r)) {
-		if (live.state[r].val && live.nat[rr].nholds==1
+		if (live.state[r].val && live.state[r].validsize==4
+			&& live.nat[rr].nholds==1
 			&& !live.nat[rr].locked) {
 			jit_log2("RemovingA offset %x from reg %d (%d) at %p", live.state[r].val,r,rr,target);
 			adjust_vreg_nreg(r,rr,live.state[r].val);
@@ -2513,7 +2516,19 @@ static void mov_nregs(int d, int s)
 		free_nreg(d);
 
 	log_isused(d);
-	compemu_raw_mov_l_rr(d,s);
+	{
+		bool has_ptr = false;
+		for (i=0;i<live.nat[s].nholds;i++) {
+			if (live.nat[s].holds[i] == PC_P) {
+				has_ptr = true;
+				break;
+			}
+		}
+		if (has_ptr)
+			MOVQrr(s, d);
+		else
+			compemu_raw_mov_l_rr(d, s);
+	}
 
 	for (i=0;i<live.nat[s].nholds;i++) {
 		int vs=live.nat[s].holds[i];
@@ -3235,11 +3250,13 @@ static void flush_all(void)
 	int i;
 
 	log_flush();
+	/* Write back all dirty registers before any C call (even those held in
+	   callee-saved GPRs) so bus-error longjmp / exception handlers never see
+	   stale regs.regs[], while prepare_for_call_2() keeps CLEAN values live
+	   in callee-saved GPRs across the call. */
 	for (i=0;i<VREGS;i++)
 		if (live.state[i].status==DIRTY) {
-			if (!call_saved[live.state[i].realreg]) {
-				tomem(i);
-			}
+			tomem(i);
 		}
 	for (i=0;i<VFREGS;i++)
 		if (f_isinreg(i))
@@ -3757,11 +3774,12 @@ void flush_reg(int reg)
 			{
 				if (reg == PC_P) {
 					/* PC_P is a 64-bit pointer - must use 64-bit load/add/store.
-					   compemu_raw_add_l_mi is only 32-bit and would leave
-					   upper 32 bits of regs.pc_p unmodified. */
-					int r_tmp = REG_PC_TMP;
+					   Allocate a free scratch reg and adjust via LEAQ so live
+					   registers (e.g. FLAGX/FLAGTMP in ECX) and EFLAGS are preserved. */
+					int r_tmp = get_unlocked_scratch_nreg();
+					free_nreg(r_tmp);
 					raw_mov_q_rm(r_tmp, (uintptr)live.state[reg].mem);
-					x86_add_q_ri_ptr(r_tmp, live.state[reg].val);
+					adjust_vreg_nreg(PC_P, r_tmp, live.state[reg].val);
 					raw_mov_q_mr((uintptr)live.state[reg].mem, r_tmp);
 				} else
 				compemu_raw_add_l_mi(JITPTR live.state[reg].mem, live.state[reg].val);
@@ -3868,7 +3886,6 @@ static void freescratch(void)
 	for (i=0;i<N_REGS;i++)
 		if (live.nat[i].locked && i != ESP_INDEX
 #if defined(UAE) && defined(CPU_x86_64)
-			&& i != R12_INDEX
 			&& i != R_MEMSTART
 #endif
 			)
@@ -3987,6 +4004,11 @@ static inline void writemem(int address, int source, int offset, int size, int t
 	unlock2(hw_addr);
 	unlock2(hw_src);
 	prepare_for_call_2();
+	/* Step 3 overwrites hw_f in place; disassociate tmp (and any alias) if
+	   hw_f was allocated to a callee-saved register kept alive by call_saved[]. */
+	forget_about(tmp);
+	if (live.nat[hw_f].nholds > 0)
+		free_nreg(hw_f);
 
 	/* Step 3: 64-bit pointer chase with raw instructions.
 	   hw_f still holds the bank index, REG_PAR1/PAR2 hold call args.
@@ -4004,8 +4026,6 @@ static inline void writemem(int address, int source, int offset, int size, int t
 	raw_dec_sp(STACK_SHADOW_SPACE);
 	raw_call_r(hw_f);
 	raw_inc_sp(STACK_SHADOW_SPACE);
-
-	forget_about(tmp);
 }
 #endif
 
@@ -4138,6 +4158,11 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	unlock2(hw_addr);
 	unlock2(hw_f);
 	prepare_for_call_2();
+	/* Step 3 overwrites hw_f in place; disassociate tmp (and any alias) if
+	   hw_f was allocated to a callee-saved register kept alive by call_saved[]. */
+	forget_about(tmp);
+	if (live.nat[hw_f].nholds > 0)
+		free_nreg(hw_f);
 
 	/* Step 3: 64-bit pointer chase with raw instructions */
 	{
@@ -4155,6 +4180,8 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	raw_inc_sp(STACK_SHADOW_SPACE);
 
 	/* Step 5: Record result (same as call_r_11 epilogue) */
+	if (isinreg(dest))
+		disassociate(dest);
 	live.nat[REG_RESULT].holds[0] = dest;
 	live.nat[REG_RESULT].nholds = 1;
 	live.nat[REG_RESULT].touched = touchcnt++;
@@ -4165,8 +4192,6 @@ static inline void readmem(int address, int dest, int offset, int size, int tmp)
 	live.state[dest].validsize = size;
 	live.state[dest].dirtysize = size;
 	set_status(dest, DIRTY);
-
-	forget_about(tmp);
 }
 #endif
 
@@ -4465,16 +4490,26 @@ void alloc_cache(void)
 		 * blockinfo pools stay within RIP-relative range of code. */
 		vm_acquire_anchor = compiled_code;
 
-		/* Verify JIT cache is within RIP-relative reach of globals */
+		/* Verify entire JIT cache [start, end] is within RIP-relative reach of globals
+		   and large enough to hold a single block without pointer underflow. */
 		{
-			intptr_t dist = (intptr_t)compiled_code - (intptr_t)&regs;
-			jit_log("code cache at %p, regs at %p, distance=%+lld bytes",
-				compiled_code, (void *)&regs, (long long)dist);
-			if (llabs(dist) > (intptr_t)0x7F000000) {
-				jit_log("WARNING: code cache is %+lld bytes from globals -- "
+#ifdef USE_DATA_BUFFER
+			const size_t min_cache_bytes = BYTES_PER_INST + DATA_BUFFER_SIZE;
+#else
+			const size_t min_cache_bytes = BYTES_PER_INST;
+#endif
+			const size_t cache_bytes = static_cast<size_t>(cache_size) * 1024;
+			intptr_t dist_start = (intptr_t)compiled_code - (intptr_t)&regs;
+			intptr_t dist_end = (intptr_t)(compiled_code + cache_bytes) - (intptr_t)&regs;
+			jit_log("code cache at %p, regs at %p, distance=%+lld..%+lld bytes",
+				compiled_code, (void *)&regs, (long long)dist_start, (long long)dist_end);
+			if (cache_bytes <= min_cache_bytes ||
+				llabs(dist_start) > (intptr_t)0x7F000000 ||
+				llabs(dist_end) > (intptr_t)0x7F000000) {
+				jit_log("WARNING: code cache (%zu bytes, dist %+lld..%+lld) unusable -- "
 					"RIP-relative addressing may fail! Disabling JIT.",
-					(long long)dist);
-				vm_release(compiled_code, cache_size * 1024);
+					cache_bytes, (long long)dist_start, (long long)dist_end);
+				vm_release(compiled_code, cache_bytes);
 				compiled_code = 0;
 				vm_acquire_anchor = NULL;
 				changed_prefs.cachesize = 0;
@@ -5172,7 +5207,7 @@ void build_comp(void)
 
 	int jit_unavail_count = 0;
 	for (i = 0; nftbl[i].opcode < 65536; i++) {
-		bool uses_fpu = (tbl[i].specific & COMP_OPCODE_USES_FPU) != 0;
+		bool uses_fpu = (nftbl[i].specific & COMP_OPCODE_USES_FPU) != 0;
 		if (uses_fpu && avoid_fpu)
 			nfcompfunctbl[cft_map(nftbl[i].opcode)] = NULL;
 		else
@@ -5250,12 +5285,12 @@ void build_comp(void)
 #ifdef NOFLAGS_SUPPORT_GENCPU
 	for (i = 0; nfctbl[i].handler_nf != NULL; i++) {
 		if (nfctbl[i].specific)
-			nfcpufunctbl[cft_map(tbl[i].opcode)] = nfctbl[i].handler_nf;
+			nfcpufunctbl[cft_map(nfctbl[i].opcode)] = nfctbl[i].handler_nf;
 	}
 #else
 	for (i = 0; nfctbl[i].handler_ff != NULL; i++) {
 		if (nfctbl[i].specific)
-			nfcpufunctbl[cft_map(tbl[i].opcode)] = nfctbl[i].handler_ff;
+			nfcpufunctbl[cft_map(nfctbl[i].opcode)] = nfctbl[i].handler_ff;
 	}
 #endif
 #endif
@@ -5331,6 +5366,13 @@ void flush_icache_hard(int v)
 		free_blockinfo(dbi);
 	}
 
+	for (int i = 0; i < MAX_HOLD_BI; i++) {
+		if (hold_bi[i]) {
+			free_blockinfo(hold_bi[i]);
+			hold_bi[i] = NULL;
+		}
+	}
+
 	reset_lists();
 	if (!compiled_code)
 		return;
@@ -5340,6 +5382,7 @@ void flush_icache_hard(int v)
 #endif
 
 	current_compile_p=compiled_code;
+	current_cache_size=0;
 #ifdef UAE
 	set_special(0); /* To get out of compiled code */
 #else
@@ -5636,11 +5679,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 
 		liveflags[blocklen]=FLAG_ALL; /* All flags needed afterwards */
 		const bool unsafe_memory_helpers = jit_use_memory_helpers();
-		const bool unsafe_compile_fallbacks = jit_use_compile_fallbacks();
-		const bool high_natmem_rom_block =
-			jit_n_addr_unsafe && !jit_n_addr_bank_unsafe &&
-			isinrom((uintptr)pc_hist[0].location) != 0;
-		bool unsafe_special_mem_block = high_natmem_rom_block;
+		bool unsafe_special_mem_block = false;
 		bool has_fpu_gen = false;
 		i=blocklen;
 		while (i--) {
@@ -5648,7 +5687,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 			uae_u32 op=DO_GET_OPCODE(currpcp);
 			if ((cft_map(op) & 0xff00) == 0xf200)	/* arithmetic, FScc, FBcc */
 				has_fpu_gen = true;
-			if ((unsafe_compile_fallbacks || unsafe_memory_helpers) && pc_hist[i].specmem)
+			if (unsafe_memory_helpers && pc_hist[i].specmem)
 				unsafe_special_mem_block = true;
 
 #if USE_CHECKSUM_INFO
@@ -5793,17 +5832,9 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 				compop_func **comptbl;
 				uae_u32 opcode=DO_GET_OPCODE(pc_hist[i].location);
 				needed_flags=(liveflags[i+1] & prop[opcode].set_flags);
-				const bool unsafe_dbcc = unsafe_compile_fallbacks && is_dbcc_opcode(opcode);
-				const bool unsafe_cmp_w_an_postinc_dn =
-					unsafe_compile_fallbacks && is_cmp_w_an_postinc_dn_opcode(opcode);
-				const bool unsafe_control_flow = unsafe_compile_fallbacks && prop[opcode].cflow != fl_normal && !unsafe_dbcc;
-				const bool unsafe_flags = unsafe_compile_fallbacks && prop[opcode].set_flags &&
-					!unsafe_cmp_w_an_postinc_dn;
-				if (unsafe_compile_fallbacks)
-					needed_flags=prop[opcode].set_flags;
 #ifdef UAE
 				special_mem=pc_hist[i].specmem;
-				if (!unsafe_compile_fallbacks && !needed_flags && currprefs.compnf)
+				if (!needed_flags && currprefs.compnf)
 #else
 				if (!needed_flags)
 #endif
@@ -5838,7 +5869,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 				comp_fpp_fpiar_next(opcode, (const uae_u16 *)pc_hist[i].location);
 				failure = 1; // gb-- defaults to failure state
 				prepare_compiled_exception_state((uintptr)pc_hist[i].location, opcode);
-				if (comptbl[opcode] && optlev>1 && !unsafe_control_flow && !unsafe_flags) {
+				if (comptbl[opcode] && optlev>1) {
 					failure=0;
 					if (!was_comp) {
 						comp_pc_p=(uae_u8*)pc_hist[i].location;
@@ -5865,7 +5896,7 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 
 					comptbl[opcode](opcode);
 					freescratch();
-					if (!unsafe_compile_fallbacks && !(liveflags[i+1] & FLAG_CZNV)) {
+					if (!(liveflags[i+1] & FLAG_CZNV)) {
 						/* We can forget about flags */
 						dont_care_flags();
 					}
@@ -5940,10 +5971,14 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 					{
 						uintptr native_pc = (uintptr)pc_hist[i].location;
 						uae_u32 m68k_pc = get_virtual_compile_pc(native_pc);
-						raw_mov_q_mi((uintptr)&regs.pc_p, native_pc);
-						raw_mov_q_mi((uintptr)&regs.pc_oldp, native_pc);
-						compemu_raw_mov_l_mi(JITPTR &regs.pc, m68k_pc);
-						compemu_raw_mov_l_mi(JITPTR &regs.instruction_pc, m68k_pc);
+						/* Load native_pc once into RAX and store both pc_p and pc_oldp,
+						   then load m68k_pc once into EAX and store both pc and instruction_pc. */
+						MOVQir(native_pc, X86_RAX);
+						raw_mov_q_mr((uintptr)&regs.pc_p, X86_RAX);
+						raw_mov_q_mr((uintptr)&regs.pc_oldp, X86_RAX);
+						raw_mov_l_ri(X86_EAX, m68k_pc);
+						compemu_raw_mov_l_mr(JITPTR &regs.pc, X86_EAX);
+						compemu_raw_mov_l_mr(JITPTR &regs.instruction_pc, X86_EAX);
 					}
 					raw_dec_sp(STACK_SHADOW_SPACE);
 					compemu_raw_call(JITPTR cputbl[opcode]);
@@ -5956,19 +5991,11 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 					raw_inc_sp(4);
 #endif
 
-					if (unsafe_compile_fallbacks && unsafe_control_flow) {
-#ifdef UAE
-						raw_sub_l_mi(uae_p32(&countdown),scaled_cycles(totcycles));
-#endif
-						compemu_raw_jmp(JITPTR popall_do_nothing);
-					}
-
 					if (i < blocklen - 1) {
 						uae_u8* branchadd;
 
 						/* if (SPCFLAGS_TEST(SPCFLAG_ALL)) popall_do_nothing() */
-						compemu_raw_mov_l_rm(0, JITPTR specflags);
-						compemu_raw_test_l_rr(0,0);
+						ADDR32 CMPLim(0, JITPTR specflags, X86_NOREG, X86_NOREG, 1);
 #if defined(USE_DATA_BUFFER)
 						data_check_end(8, 64);  // just a pessimistic guess...
 #endif
@@ -6243,13 +6270,14 @@ static void compile_block(cpu_history* pc_hist, int blocklen)
 		bi->nexthandler=current_compile_p;
 #endif
 
-		/* We will flush soon, anyway, so let's do it now */
-		if (current_compile_p >= MAX_COMPILE_PTR)
-			flush_icache_hard(3);
-
 		bi->status=BI_ACTIVE;
 		if (redo_current_block)
 			block_need_recompile(bi);
+
+		/* We will flush soon, anyway, so let's do it now.
+		   Must run after updating bi, since flush_icache_hard frees all blockinfos. */
+		if (current_compile_p >= MAX_COMPILE_PTR)
+			flush_icache_hard(3);
 
 #ifdef PROFILE_COMPILE_TIME
 		compile_time += (clock() - start_time);

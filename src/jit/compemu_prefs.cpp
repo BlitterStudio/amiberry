@@ -22,13 +22,6 @@ bool check_prefs_changed_comp (bool checkonly)
 	bool changed = 0;
 	static bool pending_logged;
 
-	const bool pending = jit_direct_pending(&changed_prefs);
-	if (pending && !pending_logged)
-		write_log(_T("JIT: \"direct\" access takes effect after a reset, memory is laid out for \"indirect\" access\n"));
-	pending_logged = pending;
-
-	special_mem_default = currprefs.comptrustbyte ? (S_READ | S_WRITE | S_N_ADDR) : 0;
-
 	if (currprefs.comptrustbyte != comp_trust_effective(changed_prefs.comptrustbyte) ||
 		currprefs.comptrustword != comp_trust_effective(changed_prefs.comptrustword) ||
 		currprefs.comptrustlong != comp_trust_effective(changed_prefs.comptrustlong) ||
@@ -43,6 +36,11 @@ bool check_prefs_changed_comp (bool checkonly)
 
 	if (checkonly)
 		return changed;
+
+	const bool pending = jit_direct_pending(&changed_prefs);
+	if (pending && !pending_logged)
+		write_log(_T("JIT: \"direct\" access takes effect after a reset, memory is laid out for \"indirect\" access\n"));
+	pending_logged = pending;
 
 	const bool was_direct = currprefs.cachesize && !currprefs.comptrustbyte;
 	currprefs.comptrustbyte = comp_trust_effective(changed_prefs.comptrustbyte);
@@ -77,6 +75,8 @@ bool check_prefs_changed_comp (bool checkonly)
 		if (currprefs.cachesize)
 			write_log (_T("JIT: Reverting to \"indirect\" access, because canbang is zero!\n"));
 	}
+
+	special_mem_default = currprefs.comptrustbyte ? (S_READ | S_WRITE | S_N_ADDR) : 0;
 
 	// A reset may have laid out Direct memory while ROM protection was
 	// still skipped for the previous effective Indirect preferences.

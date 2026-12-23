@@ -140,6 +140,29 @@ void close_hwnds(struct AmigaMonitor* mon, const bool force_destroy_fullwindow)
 	gfx_hdr = false;
 }
 
+// Without a window manager close_hwnds() keeps the window and SDL renderer,
+// because the GUI shares them. A new rendering backend needs a window created
+// with its own flags, so drop both here, together with the GUI's references
+// to them; the GUI adopts the new ones the next time it opens.
+void release_shared_window(struct AmigaMonitor* mon)
+{
+	if (!no_wm_detected || !mon->amiga_window)
+		return;
+	if (mon->gui_window == mon->amiga_window) {
+		if (mon->gui_renderer && mon->gui_renderer != mon->amiga_renderer)
+			SDL_DestroyRenderer(mon->gui_renderer);
+		mon->gui_renderer = nullptr;
+		mon->gui_window = nullptr;
+	}
+	if (mon->amiga_renderer) {
+		on_screen_joystick_quit();
+		SDL_DestroyRenderer(mon->amiga_renderer);
+		mon->amiga_renderer = nullptr;
+	}
+	SDL_DestroyWindow(mon->amiga_window);
+	mon->amiga_window = nullptr;
+}
+
 void updatemodes(struct AmigaMonitor* mon)
 {
 	SDL_WindowFlags flags = 0;
@@ -500,6 +523,8 @@ static void release_frame_buffers(struct AmigaMonitor* mon)
 
 void close_windows(struct AmigaMonitor* mon, const bool force_destroy_fullwindow)
 {
+	rtg_present_tracker_reset(mon->rtg_present_tracker);
+	amiberry_mark_rtg_full_render(mon);
 	if (currprefs.headless) {
 		write_log("Headless mode: Skipping SDL resource cleanup for monitor %d.\n", mon->monitor_id);
 		release_frame_buffers(mon);
@@ -704,6 +729,18 @@ static int create_windows(struct AmigaMonitor* mon)
 	mon->window_extra_height = 0;
 #endif
 
+	// Without a window manager the window comes from the GUI, created for
+	// whatever backend was current then. Reuse it only if it has the flags
+	// the renderer needs (OpenGL, Vulkan).
+	if (no_wm_detected && mon->amiga_window) {
+		const IRenderer* renderer = get_renderer(mon->monitor_id);
+		const SDL_WindowFlags api_flags = SDL_WINDOW_OPENGL | SDL_WINDOW_VULKAN;
+		if (renderer && (renderer->get_window_flags() & api_flags & ~SDL_GetWindowFlags(mon->amiga_window))) {
+			write_log(_T("Window of monitor %d lacks the flags its renderer needs, recreating it\n"), mon->monitor_id);
+			release_shared_window(mon);
+		}
+	}
+
 	if (mon->amiga_window) {
 		SDL_Rect r;
 		int nw, nh, nx, ny;
@@ -830,6 +867,21 @@ static int create_windows(struct AmigaMonitor* mon)
 			h = nh;
 			x = nx;
 			y = ny;
+		}
+
+		// The renderer may be new while the window is not (a backend
+		// change on Android keeps the window), or the window may come
+		// with a renderer of the GUI's: let the renderer check its
+		// platform renderer. A no-op when it fits or none is needed.
+		if (IRenderer* renderer = get_renderer(mon->monitor_id)) {
+			SDL_Renderer* previous = mon->amiga_renderer;
+			if (!renderer->create_platform_renderer(mon)) {
+				write_log(_T("creation of platform renderer failed\n"));
+				close_hwnds(mon, false);
+				return 0;
+			}
+			if (mon->amiga_renderer && mon->amiga_renderer != previous)
+				DPIHandler::set_render_scale(mon->amiga_renderer);
 		}
 
 		updatewinrect(mon, false);
@@ -1361,6 +1413,8 @@ bool doInit(AmigaMonitor* mon)
 
 	updatewinrect(mon, true);
 	mon->screen_is_initialized = 1;
+	rtg_present_tracker_reset(mon->rtg_present_tracker);
+	amiberry_mark_rtg_full_render(mon);
 
 	if (modechanged) {
 		init_colors(mon->monitor_id);

@@ -261,26 +261,17 @@ static int avioutput_audio;
 
 void sound_setadjust (float v)
 {
-	float mult;
-
-	if (v < -ADJUST_LIMIT)
-		v = -ADJUST_LIMIT;
-	if (v > ADJUST_LIMIT)
-		v = ADJUST_LIMIT;
-
-	mult = (1000.0f + v);
+	float mult = 1000.0f + std::clamp(v, -float(ADJUST_LIMIT), float(ADJUST_LIMIT));
+	// In cycle-exact mode compensate for audio drift without moving the chipset clock.
+	bool adjust_samples = isvsync_chipset() || currprefs.cpu_cycle_exact;
 #ifdef AVIOUTPUT
 	if (avioutput_audio && avioutput_enabled && avioutput_nosoundsync)
 		mult = 1000.0f;
-	if (isvsync_chipset() || (avioutput_audio && avioutput_enabled && !currprefs.cachesize)) {
-#else
-	if (isvsync_chipset()) {
+	adjust_samples |= avioutput_audio && avioutput_enabled && !currprefs.cachesize;
 #endif
+	if (adjust_samples) {
 		vsynctimebase = vsynctimebase_orig;
 		scaled_sample_evtime = scaled_sample_evtime_orig * mult / 1000.0f;
-	} else if (currprefs.cachesize || currprefs.m68k_speed != 0) {
-		vsynctimebase = (int)(vsynctimebase_orig * mult / 1000.0f);
-		scaled_sample_evtime = scaled_sample_evtime_orig;
 	} else {
 		vsynctimebase = (int)(vsynctimebase_orig * mult / 1000.0f);
 		scaled_sample_evtime = scaled_sample_evtime_orig;

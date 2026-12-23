@@ -85,6 +85,8 @@ static uae_socket parallel_tcp_listener = UAE_SOCKET_INVALID;
 static uae_socket parallel_tcp = UAE_SOCKET_INVALID;
 static struct zfile* parallel_file = nullptr;
 static std::string parallel_file_path;
+// Emulated frames since the last byte went to parallel_file.
+static int parallel_file_idle_frames;
 
 static bool parallel_tcp_connected(void)
 {
@@ -271,6 +273,20 @@ void flushprinter (void)
 	closeprinter();
 }
 
+// The parallel port has no end-of-job signal: a print job ends when the Amiga
+// has sent nothing for parallel_autoflush seconds (0: never). The next byte
+// opens the next numbered file.
+void printer_vsync (void)
+{
+	if (parallel_file == nullptr || currprefs.parallel_autoflush_time <= 0) {
+		return;
+	}
+	parallel_file_idle_frames++;
+	if (static_cast<float>(parallel_file_idle_frames) >= static_cast<float>(currprefs.parallel_autoflush_time) * vblank_hz) {
+		flushprinter();
+	}
+}
+
 void doprinter (uae_u8 val)
 {
 	if (parallel_mode == PARALLEL_MODE_TCP_PRINTER) {
@@ -280,6 +296,7 @@ void doprinter (uae_u8 val)
 			}
 		}
 	} else if (parallel_mode == PARALLEL_MODE_FILE_PRINTER) {
+		parallel_file_idle_frames = 0;
 		if (open_file_printer() && zfile_fwrite(&val, 1, 1, parallel_file) != 1) {
 			write_log(_T("PRINTER: ERROR - Couldn't write to file printer \"%s\".\n"), parallel_file_path.c_str());
 			closeprinter();
@@ -757,13 +774,6 @@ void hsyncstuff (void)
 			}
 		}
 		keycheck = 0;
-	}
-	if (currprefs.parallel_autoflush_time && !currprefs.parallel_postscript_detection) {
-		parflush++;
-		if (parflush / ((currprefs.ntscmode ? MAXVPOS_NTSC : MAXVPOS_PAL) * MAXHPOS_PAL / maxhpos) >= currprefs.parallel_autoflush_time * 50) {
-			flushprinter ();
-			parflush = 0;
-		}
 	}
 #endif
 #endif

@@ -14,7 +14,7 @@
 
 #ifdef WITH_MIDI
 
-#include "libretro.h"
+#include <libretro.h>
 #include "midi.h"
 #include "options.h"
 

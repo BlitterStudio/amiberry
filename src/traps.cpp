@@ -23,6 +23,9 @@
 #include "traps.h"
 #include "uae.h"
 #include "devices.h"
+#ifdef PICASSO96
+#include "picasso96.h"
+#endif
 
 #include <atomic>
 
@@ -1305,7 +1308,11 @@ void trap_put_bytes(TrapContext *ctx, const void *haddrp, uaecptr addr, int cnt)
 		}
 	} else {
 		if (real_address_allowed() && valid_address(addr, cnt)) {
-			memcpy(get_real_address(addr), haddr, cnt);
+			uae_u8 *dst = get_real_address(addr);
+			memcpy(dst, haddr, cnt);
+#ifdef PICASSO96
+			picasso_mark_host_write(dst, static_cast<uae_u32>(cnt));
+#endif
 		} else {
 			for (int i = 0; i < cnt; i++) {
 				put_byte(addr, *haddr++);

@@ -1,0 +1,137 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "schedule": ["before 6am on monday"],
+  "labels": ["dependencies"],
+  "enabledManagers": ["github-actions", "gradle", "gradle-wrapper", "git-submodules", "custom.regex"],
+  "git-submodules": {
+    "enabled": true
+  },
+  "major": {
+    "dependencyDashboardApproval": true
+  },
+  "packageRules": [
+    {
+      "description": "Runner labels and container images in the workflows are the platforms packages are built for, chosen on purpose",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["docker", "github-runners"],
+      "enabled": false
+    },
+    {
+      "description": "Minor and patch updates of GitHub Actions in one PR",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Minor and patch updates of the Android build in one PR",
+      "matchManagers": ["gradle", "gradle-wrapper"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Android dependencies"
+    },
+    {
+      "description": "SDL3 and SDL3_image together, wherever they are pinned",
+      "matchDepNames": ["libsdl-org/SDL", "libsdl-org/SDL_image"],
+      "groupName": "SDL3",
+      "allowedVersions": "<4"
+    },
+    {
+      "description": "SDL tags: release-X.Y.Z",
+      "matchManagers": ["custom.regex"],
+      "matchCurrentValue": "/^release-/",
+      "versioning": "regex:^release-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "curl tags: curl-X_Y_Z",
+      "matchManagers": ["custom.regex"],
+      "matchCurrentValue": "/^curl-/",
+      "versioning": "regex:^curl-(?<major>\\d+)_(?<minor>\\d+)_(?<patch>\\d+)$"
+    },
+    {
+      "description": "FFmpeg release tags: nX.Y or nX.Y.Z (the -dev tags do not match)",
+      "matchDepNames": ["FFmpeg/FFmpeg"],
+      "versioning": "regex:^n(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    },
+    {
+      "description": "OpenSSL tags: openssl-X.Y.Z",
+      "matchDepNames": ["openssl/openssl"],
+      "versioning": "regex:^openssl-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "OpenSSL stays on the 3.5 long-term support line",
+      "matchDepNames": ["openssl/openssl"],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    },
+    {
+      "description": "Dependencies pinned to a commit have no release to follow",
+      "matchManagers": ["custom.regex"],
+      "matchCurrentValue": "/^[0-9a-f]{40}$/",
+      "enabled": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "SDL3 built by setup-sdl in the Linux package jobs",
+      "managerFilePatterns": ["/^\\.github/workflows/c-cpp\\.yml$/"],
+      "matchStrings": ["SDL3_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "libsdl-org/SDL",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^release-(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "SDL3_image built by setup-sdl in the Linux package jobs",
+      "managerFilePatterns": ["/^\\.github/workflows/c-cpp\\.yml$/"],
+      "matchStrings": ["SDL3_IMAGE_VERSION: (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "libsdl-org/SDL_image",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^release-(?<version>\\d+\\.\\d+\\.\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Libraries fetched from GitHub when building dependencies from source (Android, iOS, libretro, Windows fallbacks)",
+      "managerFilePatterns": ["/^cmake/Dependencies\\.cmake$/"],
+      "matchStrings": ["GIT_REPOSITORY\\s+https://github\\.com/(?<depName>[\\w.-]+/[\\w-]+?)(?:\\.git)?\\s+GIT_TAG\\s+(?<currentValue>\\S+)"],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "FFmpeg and OpenSSL built from source for macOS (MACOS_DEPS_FROM_SOURCE)",
+      "managerFilePatterns": ["/^cmake/macos/external_libraries\\.cmake$/"],
+      "matchStrings": ["set\\(git_repository https://github\\.com/(?<depName>[\\w.-]+/[\\w-]+?)(?:\\.git)?\\)\\s+set\\(git_tag (?<currentValue>\\S+)\\)"],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
+      "description": "llvm-mingw toolchain for the Windows builds",
+      "managerFilePatterns": ["/^\\.github/workflows/(c-cpp|windows-native)\\.yml$/"],
+      "matchStrings": ["LLVM_MINGW_TAG: [\"']?(?<currentValue>\\d{8})[\"']?"],
+      "depNameTemplate": "mstorsjo/llvm-mingw",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^(?<major>\\d{4})(?<minor>\\d{4})$"
+    },
+    {
+      "customType": "regex",
+      "description": "QEMU-UAE PPC plugin release bundled with the packages",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/c-cpp\\.yml$/",
+        "/^\\.github/scripts/download-qemu-uae-plugin\\.(sh|ps1)$/"
+      ],
+      "matchStrings": ["(?<currentValue>v\\d+\\.\\d+\\.\\d+-amiberry\\.\\d+)"],
+      "depNameTemplate": "BlitterStudio/amiberry-qemu-uae",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-amiberry\\.(?<build>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "zlib for the libretro aarch64 cross build when the runner has no cross package",
+      "managerFilePatterns": ["/^\\.github/workflows/c-cpp\\.yml$/"],
+      "matchStrings": ["ZLIB_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "madler/zlib",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>\\d+\\.\\d+\\.\\d+)$"
+    }
+  ]
+}

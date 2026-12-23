@@ -194,11 +194,64 @@ static uae_u16 fake_mmusr_030;
 static struct cache020 caches020[CACHELINES020];
 static struct cache030 icaches030[CACHELINES030];
 static struct cache030 dcaches030[CACHELINES030];
-static int icachelinecnt, icachehalfline;
-static int dcachelinecnt;
+// Replacement counters wrap; only their low two bits select a way.
+static uae_u32 icachelinecnt, dcachelinecnt;
+static int icachehalfline;
 static struct cache040 icaches040[CACHESETS060];
 static struct cache040 dcaches040[CACHESETS060];
-static int cache_lastline; 
+static uae_u8 icache040_way_hint[CACHESETS060];
+static uae_u8 dcache040_way_hint[CACHESETS060];
+
+// Lookup shortcuts for lines already present in the emulated caches. A key
+// is the aligned physical address with bit 0 set, so zero means no entry.
+struct icache040_host_line {
+	uae_u32 key;
+	const uae_u32 *data;
+};
+struct dcache040_host_line {
+	uae_u32 key;
+	int way;
+	struct cache040 *set;
+};
+static constexpr unsigned ICACHE040_HOST_COUNT = 4096;
+static constexpr unsigned DCACHE040_HOST_COUNT = 2048;
+static icache040_host_line icache040_host[ICACHE040_HOST_COUNT];
+static dcache040_host_line dcache040_host[DCACHE040_HOST_COUNT];
+
+STATIC_INLINE icache040_host_line &icache040_host_slot(uae_u32 addr)
+{
+	return icache040_host[(addr >> 4) & (ICACHE040_HOST_COUNT - 1)];
+}
+
+STATIC_INLINE dcache040_host_line &dcache040_host_slot(uae_u32 addr)
+{
+	return dcache040_host[((addr >> 4) ^ (addr >> 14)) & (DCACHE040_HOST_COUNT - 1)];
+}
+
+STATIC_INLINE void forget_icache040_host_line(uae_u32 addr)
+{
+	auto &entry = icache040_host_slot(addr);
+	if (entry.key == (addr | 1))
+		entry.key = 0;
+}
+
+STATIC_INLINE void forget_dcache040_host_line(uae_u32 addr)
+{
+	auto &entry = dcache040_host_slot(addr);
+	if (entry.key == (addr | 1))
+		entry.key = 0;
+}
+
+STATIC_INLINE int cache040_find_line(const struct cache040 *set, uae_u32 tag, int hint)
+{
+	if (set->valid[hint] && set->tag[hint] == tag)
+		return hint;
+	for (int way = 0; way < CACHELINES040; ++way) {
+		if (set->valid[way] && set->tag[way] == tag)
+			return way;
+	}
+	return -1;
+}
 
 static int fallback_cpu_model, fallback_mmu_model, fallback_fpu_model;
 static bool fallback_cpu_compatible, fallback_cpu_address_space_24;
@@ -1591,6 +1644,7 @@ static void invalidate_cpu_data_caches()
 			i.valid[3] = false;
 		}
 	} else if (currprefs.cpu_model >= 68040) {
+		std::fill_n(dcache040_host, DCACHE040_HOST_COUNT, dcache040_host_line{});
 		dcachelinecnt = 0;
 		for (int i = 0; i < CACHESETS060; i++) {
 			for (int j = 0; j < CACHELINES040; j++) {
@@ -1667,6 +1721,7 @@ void flush_cpu_caches(bool force)
 		}
 	} else if (currprefs.cpu_model >= 68040) {
 		if (doflush && force) {
+			std::fill_n(icache040_host, ICACHE040_HOST_COUNT, icache040_host_line{});
 			mmu_flush_cache();
 			icachelinecnt = 0;
 			icachehalfline = 0;
@@ -1731,8 +1786,10 @@ static void dcache040_push_line(int index, int line, bool writethrough, bool inv
 		}
 		c->gdirty[line] = false;
 	}
-	if (invalidate)
+	if (invalidate) {
+		forget_dcache040_host_line((c->tag[line] & cachedtag04060mask) | (static_cast<uae_u32>(index) << 4));
 		c->valid[line] = false;
+	}
 
 #if VALIDATE_68040_DATACACHE > 1
 	validate_dcache040();
@@ -1750,6 +1807,9 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 	}
 	if (cache & 2) {
 		regs.prefetch020addr = 0xffffffff;
+	}
+	if ((cache & 1) && scope == 3 && !push) {
+		std::fill_n(dcache040_host, DCACHE040_HOST_COUNT, dcache040_host_line{});
 	}
 	for (int k = 0; k < 2; k++) {
 		if (cache & (1 << k)) {
@@ -1783,25 +1843,26 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 					// line
 					pagesize = 16;
 				}
-				addr &= ~(pagesize - 1);
-				for (uae_u32 j = 0; j < pagesize; j += 16, addr += 16) {
+				// Each selected cache starts at the same physical line or page.
+				uaecptr line_addr = addr & ~(pagesize - 1);
+				for (uae_u32 j = 0; j < pagesize; j += 16, line_addr += 16) {
 					int index;
 					uae_u32 tag;
 					uae_u32 tagmask;
 					struct cache040 *c;
 					if (k) {
 						tagmask = cacheitag04060mask;
-						index = (addr >> 4) & cacheisets04060mask;
+						index = (line_addr >> 4) & cacheisets04060mask;
 						c = &icaches040[index];
 #ifdef DEBUGGER
-						flush_cpu_cache_debug(addr, 16);
+						flush_cpu_cache_debug(line_addr, 16);
 #endif
 					} else {
 						tagmask = cachedtag04060mask;
-						index = (addr >> 4) & cachedsets04060mask;
+						index = (line_addr >> 4) & cachedsets04060mask;
 						c = &dcaches040[index];
 					}
-					tag = addr & tagmask;
+					tag = line_addr & tagmask;
 					for (int i = 0; i < CACHELINES040; i++) {
 						if (c->valid[i] && c->tag[i] == tag) {
 							// only the data cache has lines to push; CPUSH
@@ -1809,6 +1870,10 @@ static void flush_cpu_caches_040_2(int cache, int scope, uaecptr addr, bool push
 							if (push && !k) {
 								dcache040_push_line(index, i, false, pushinv);
 							} else {
+								if (k)
+									forget_icache040_host_line(line_addr);
+								else
+									forget_dcache040_host_line(line_addr);
 								c->valid[i] = false;
 							}
 						}
@@ -1861,6 +1926,10 @@ void cpu_invalidate_cache(uaecptr addr, int size)
 
 void set_cpu_caches (bool flush)
 {
+	if (currprefs.cpu_model >= 68040) {
+		std::fill_n(icache040_host, ICACHE040_HOST_COUNT, icache040_host_line{});
+		std::fill_n(dcache040_host, DCACHE040_HOST_COUNT, dcache040_host_line{});
+	}
 	regs.prefetch020addr = 0xffffffff;
 	regs.cacheholdingaddr020 = 0xffffffff;
 	mmu_set_cache_default_data(cache_default_data & ~CACHE_DISABLE_ALLOCATE);
@@ -1873,7 +1942,6 @@ void set_cpu_caches (bool flush)
 	cachedsets04060 = currprefs.cpu_model == 68060 && !(regs.cacr & 0x08000000) ? CACHESETS060 : CACHESETS040;
 	cachedsets04060mask = cachedsets04060 - 1;
 	cachedtag04060mask = ~((cachedsets04060 << 4) - 1);
-	cache_lastline = 0;
 
 #ifdef JIT
 	if (currprefs.cachesize) {
@@ -2177,9 +2245,21 @@ static void build_cpufunctbl ()
 
 #define CYCLES_DIV 8192
 static uae_u32 cycles_mult;
+#ifdef JIT
+static int jit_instruction_cycles;
+#endif
 
 static void update_68k_cycles ()
 {
+#ifdef JIT
+	// The JIT charges four cycles per instruction at 0%, independent of the
+	// interpreter's CPU model multiplier. Fastest mode budgets time per line.
+	jit_instruction_cycles = 4 * CYCLE_UNIT;
+	if (currprefs.m68k_speed == 0 && !currprefs.cpu_cycle_exact) {
+		const double throttle = std::clamp(currprefs.m68k_speed_throttle, -900.0f, 5000.0f);
+		jit_instruction_cycles = static_cast<int>(4 * CYCLE_UNIT * 1000.0 / (1000.0 + throttle));
+	}
+#endif
 	cycles_mult = 0;
 
 	if (currprefs.m68k_speed == 0) { // approximate
@@ -7469,7 +7549,7 @@ void exec_nostats (void)
 
 		(*cpufunctbl[r->opcode])(r->opcode);
 
-		cpu_cycles = 4 * CYCLE_UNIT; // adjust_cycles(cpu_cycles);
+		cpu_cycles = jit_instruction_cycles;
 
 		if (!cpu_threaded_run) {
 			do_cycles (cpu_cycles);
@@ -7523,7 +7603,7 @@ void execute_normal(void)
 		 * decisions.  Keep pc_hist.specmem reserved for actual bank special
 		 * flags; distrust_* and jit_use_memory_helpers() handle the synthetic
 		 * comptrust defaults. */
-		if (jit_n_addr_unsafe && !jit_n_addr_bank_unsafe) {
+		if (jit_n_addr_high_natmem) {
 			special_mem = 0;
 		} else
 #endif
@@ -7532,9 +7612,7 @@ void execute_normal(void)
 
 		(*cpufunctbl[r->opcode])(r->opcode);
 
-		cpu_cycles = 4 * CYCLE_UNIT;
-
-//		cpu_cycles = adjust_cycles(cpu_cycles);
+		cpu_cycles = jit_instruction_cycles;
 		if (!cpu_threaded_run) {
 			do_cycles (cpu_cycles);
 		} else {
@@ -7603,9 +7681,9 @@ static bool jit_interpret_special()
 			(*cpufunctbl[regs.opcode])(regs.opcode);
 			count_instr(regs.opcode);
 			if (cpu_threaded_run)
-				cpu_thread_jit_count(4 * CYCLE_UNIT);
+				cpu_thread_jit_count(jit_instruction_cycles);
 			else
-				do_cycles(4 * CYCLE_UNIT);
+				do_cycles(jit_instruction_cycles);
 			if (regs.spcflags) {
 				if (cpu_threaded_run)
 					exit = do_specialties_thread() != 0;
@@ -7771,6 +7849,63 @@ static void m68k_run_jit(void)
 				if (currprefs.ppc_mode)
 					uae_vm_jit_write_protect(true);
 #endif
+				if (regs.stopped && !jit_needs_interpreter()
+					&& !currprefs.cpu_compatible && !currprefs.cpu_cycle_exact
+					&& !currprefs.cpu_memory_cycle_exact
+#ifdef DEBUGGER
+					&& !debugging
+#endif
+				) {
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+					jit_in_compiled_code = false;
+#endif
+					if (regs.spcflags) {
+						if (do_specialties(0)) {
+							STOPTRY;
+							return;
+						}
+					}
+					bool handled = !regs.stopped;
+					if (regs.stopped && !regs.spcflags) {
+						handled = true;
+						// Every pass advances time before polling pending
+						// UAE interrupts so a masked request cannot spin
+						// without advancing chipset cycles.
+						do {
+							const evt_t max_step = eventtab[ev_sync].active ? 256 * CYCLE_UNIT : 8 * CYCLE_UNIT;
+							evt_t diff = nextevent - currcycle;
+							if (diff < 4 * CYCLE_UNIT)
+								diff = 4 * CYCLE_UNIT;
+							else if (diff > max_step)
+								diff = max_step;
+							do_cycles(static_cast<int>(diff));
+#ifdef WITH_PPC
+							if (ppc_state)
+								ppc_interrupt(intlev());
+#endif
+							if (atomic_read(&uae_int_requested) || atomic_read(&uae_interrupt)) {
+								check_uae_int_request();
+							}
+						} while (regs.stopped && !regs.spcflags);
+						if (regs.spcflags) {
+							if (do_specialties(0)) {
+								STOPTRY;
+								return;
+							}
+						}
+					}
+					if (handled) {
+						if (jit_interpret_special())
+							return;
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+						jit_in_compiled_code = true;
+#endif
+						continue;
+					}
+#if defined(JIT_HAS_BUS_ERROR_RECOVERY)
+					jit_in_compiled_code = true;
+#endif
+				}
 				((compiled_handler*)(pushall_call_handler))();
 				/* Check for pending exception from SIGSEGV handler (x86-64) */
 #if defined(CPU_x86_64) || defined(_M_AMD64)
@@ -8174,6 +8309,54 @@ insretry:
 #endif
 
 
+static NOINLINE uae_u32 fill_icache040_slow(uae_u32 addr);
+
+STATIC_INLINE void count_icache040_halfline(int lws)
+{
+	icachelinecnt += (lws & 1) ^ icachehalfline;
+	icachehalfline = lws & 1;
+}
+
+// Keep the prefetch register and host cache hits in the inlined fetch path.
+static inline __attribute__((always_inline)) uae_u32 fill_icache040_inline(uae_u32 addr)
+{
+	const uae_u32 aligned = addr & ~15u;
+	const int lws = (addr >> 2) & 3;
+	if (regs.prefetch020addr == aligned)
+		return regs.prefetch040[lws];
+	if ((regs.cacr & 0x8000) &&
+		(mmu_cache_state & (CACHE_ENABLE_INS | CACHE_DISABLE_MMU)) == CACHE_ENABLE_INS &&
+		(ce_cachable[addr >> 16] & CACHE_ENABLE_INS)) {
+		const auto &entry = icache040_host_slot(aligned);
+		if (entry.key == (aligned | 1)) {
+			count_icache040_halfline(lws);
+			return entry.data[lws];
+		}
+	}
+	return fill_icache040_slow(addr);
+}
+
+// A verified hit in each adjacent line permits both fetches to share the
+// cacheability check and half-line accounting.
+STATIC_INLINE bool fetch_and_prefetch040(struct regstruct *r, uae_u32 pc)
+{
+	const uae_u32 aligned = pc & ~15u;
+	const uae_u32 next = aligned + 16;
+	const auto &current = icache040_host_slot(aligned);
+	const auto &following = icache040_host_slot(next);
+	if (current.key != (aligned | 1) || following.key != (next | 1) ||
+		pc != r->instruction_pc || !(r->cacr & 0x8000) ||
+		((aligned ^ next) & 0xffff0000u) ||
+		r->prefetch020addr == aligned || r->prefetch020addr == next ||
+		(mmu_cache_state & (CACHE_ENABLE_INS | CACHE_DISABLE_MMU)) != CACHE_ENABLE_INS ||
+		!(ce_cachable[pc >> 16] & CACHE_ENABLE_INS))
+		return false;
+	const int lws = (pc >> 2) & 3;
+	r->opcode = current.data[lws] >> ((pc & 2) ? 0 : 16);
+	count_icache040_halfline(lws);
+	return true;
+}
+
 /* "cycle exact" 68040/060 */
 
 static void m68k_run_3ce ()
@@ -8181,17 +8364,43 @@ static void m68k_run_3ce ()
 	struct regstruct *r = &regs;
 	bool exit = false;
 	TRY_VOLATILE int extracycles = 0;
+	TRY_VOLATILE uae_u32 cache_cycle_fraction = 0;
+	const bool cpu060 = currprefs.cpu_model == 68060;
+	int cache_cycles = CYCLE_UNIT;
+	uae_u32 cache_cycle_denominator = 1;
+	uae_u32 cache_cycle_remainder = 0;
+	if (cpu060) {
+		// Estimate one processor clock per uncharged instruction. The CE
+		// access timings use their own 040/060 approximation in multiplier
+		// mode; use the configured clock without rounding each batch.
+		uae_u64 numerator;
+		if (currprefs.cpu_clock_multiplier >= 256) {
+			numerator = 4 * CYCLE_UNIT;
+			cache_cycle_denominator = currprefs.cpu_clock_multiplier >> 8;
+		} else if (!currprefs.cpu_clock_multiplier && currprefs.cpu_frequency > 0) {
+			numerator = static_cast<uae_u64>(4 * CYCLE_UNIT) * (baseclock / 8);
+			cache_cycle_denominator = currprefs.cpu_frequency;
+		} else {
+			numerator = 4 * static_cast<uae_u64>(cpucycleunit);
+		}
+		cache_cycles = static_cast<int>(numerator / cache_cycle_denominator);
+		cache_cycle_remainder = numerator % cache_cycle_denominator;
+	}
 
 	while (!exit) {
 		check_debugger();
 		TRY(prb) {
 			while (!exit) {
-				evt_t c = get_cycles();
+				const evt_t c = get_cycles();
+				const int pending = cpu060 ? ce020_cycle_remainder : 0;
 				r->instruction_pc = m68k_getpc();
-				r->opcode = get_iword_cache_040(0);
-				// "prefetch"
-				if (regs.cacr & 0x8000)
-					fill_icache040(r->instruction_pc + 16);
+				const uae_u32 fetch_pc = m68k_getpci();
+				if (!fetch_and_prefetch040(r, fetch_pc)) {
+					r->opcode = fill_icache040_inline(fetch_pc) >> ((fetch_pc & 2) ? 0 : 16);
+					// "prefetch"
+					if (r->cacr & 0x8000)
+						fill_icache040_inline(r->instruction_pc + 16);
+				}
 #ifdef DEBUGGER
 				if (debug_opcode_watch) {
 					debug_trainer_match();
@@ -8204,13 +8413,14 @@ static void m68k_run_3ce ()
 						exit = true;
 				}
 
-				// workaround for situation when all accesses are cached
-				if (c == get_cycles()) {
-					extracycles++;
-					if (extracycles >= 4) {
-						extracycles = 0;
-						x_do_cycles(CYCLE_UNIT);
-					}
+				// The chipset counter alone misses charges smaller than one tick.
+				if (c == get_cycles() && (!cpu060 || pending == ce020_cycle_remainder) && ++extracycles == 4) {
+					extracycles = 0;
+					cache_cycle_fraction = cache_cycle_fraction + cache_cycle_remainder;
+					const bool carry = cache_cycle_fraction >= cache_cycle_denominator;
+					if (carry)
+						cache_cycle_fraction = cache_cycle_fraction - cache_cycle_denominator;
+					x_do_cycles(cache_cycles + carry);
 				}
 
 				regs.instruction_cnt++;
@@ -8238,10 +8448,11 @@ static void m68k_run_3p()
 		TRY(prb) {
 			while (!exit) {
 				r->instruction_pc = m68k_getpc();
-				r->opcode = get_iword_cache_040(0);
+				const uae_u32 fetch_pc = m68k_getpci();
+				r->opcode = fill_icache040_inline(fetch_pc) >> ((fetch_pc & 2) ? 0 : 16);
 				// "prefetch"
-				if (regs.cacr & 0x8000)
-					fill_icache040(r->instruction_pc + 16);
+				if (r->cacr & 0x8000)
+					fill_icache040_inline(r->instruction_pc + 16);
 #ifdef DEBUGGER
 				if (debug_opcode_watch) {
 					debug_trainer_match();
@@ -8818,6 +9029,9 @@ static bool cpu_thread_wanted(void (*run_func)(void))
 	// software tends to depend on the CPU's timing.
 	if (currprefs.m68k_speed >= 0 || currprefs.cpu_model < 68020)
 		return false;
+	// The worker runs through the main thread's scanline waits.
+	if (currprefs.m68k_speed_throttle < 0)
+		return false;
 	if (currprefs.cpu_cycle_exact || currprefs.cpu_memory_cycle_exact)
 		return false;
 	if (run_func == m68k_run_1_ce || run_func == m68k_run_2ce || run_func == m68k_run_3ce)
@@ -9128,6 +9342,7 @@ void m68k_go (int may_quit)
 			hsync_counter = 0;
 			vsync_counter = 0;
 			if (quit_program) {
+				ce020_cycle_remainder = 0;
 				set_cycles(start_cycles);
 				clear_events();
 			}
@@ -9236,6 +9451,15 @@ void m68k_go (int may_quit)
 			}
 			if (cpu_prefs_changed_flag & 2) {
 				fixup_cpu(&changed_prefs);
+#ifdef JIT
+				// Both JITs embed the block cost. A soft flush could reuse the
+				// old cost, so force a hard flush and restore the guest CACR state.
+				if (currprefs.cachesize && (currprefs.m68k_speed != changed_prefs.m68k_speed
+					|| (currprefs.m68k_speed == 0 && currprefs.m68k_speed_throttle != changed_prefs.m68k_speed_throttle))) {
+					set_cache_state(0);
+					set_cpu_caches(true);
+				}
+#endif
 				currprefs.m68k_speed = changed_prefs.m68k_speed;
 				currprefs.m68k_speed_throttle = changed_prefs.m68k_speed_throttle;
 				update_68k_cycles();
@@ -9772,6 +9996,7 @@ void restore_cpu_finish (void)
 	m68k_setpc_normal (regs.pc);
 	doint ();
 	fill_prefetch_quick ();
+	ce020_cycle_remainder = 0;
 	set_cycles (start_cycles);
 	events_schedule ();
 	//activate_debugger ();
@@ -11979,8 +12204,9 @@ static NOINLINE uae_u32 fill_icache040_uncached(uae_u32 addr2, int lws)
 	return regs.prefetch040[lws];
 }
 
-static NOINLINE uae_u32 fill_icache040_miss(uae_u32 addr2, int lws, struct cache040 *c, uae_u32 tag, uae_u8 cs)
+static NOINLINE uae_u32 fill_icache040_miss(uae_u32 addr2, int lws, int index, uae_u32 tag, uae_u8 cs)
 {
+	auto *c = &icaches040[index];
 	int line;
 
 	regs.prefetch020addr = 0xffffffff;
@@ -12004,58 +12230,42 @@ static NOINLINE uae_u32 fill_icache040_miss(uae_u32 addr2, int lws, struct cache
 				break;
 		}
 	}
+	if (c->valid[line])
+		forget_icache040_host_line(c->tag[line] | (static_cast<uae_u32>(index) << 4));
+	icache040_way_hint[index] = line;
 	c->tag[line] = tag;
 	c->valid[line] = true;
 	c->data[line][0] = regs.prefetch040[0];
 	c->data[line][1] = regs.prefetch040[1];
 	c->data[line][2] = regs.prefetch040[2];
 	c->data[line][3] = regs.prefetch040[3];
-	if ((lws & 1) != icachehalfline) {
-		icachehalfline ^= 1;
-		icachelinecnt++;
-	}
+	icache040_host_slot(addr2) = { addr2 | 1, c->data[line] };
+	count_icache040_halfline(lws);
 	return c->data[line][lws];
 }
 
-// Hit path is inlined into the instruction fetch helpers; misses and
-// uncached fetches go out of line so the hot path needs no stack frame.
-static inline __attribute__((always_inline)) uae_u32 fill_icache040_inline(uae_u32 addr)
+static NOINLINE uae_u32 fill_icache040_slow(uae_u32 addr)
 {
-	uae_u32 addr2 = addr & ~15;
-	int lws = (addr >> 2) & 3;
-
-	if (regs.prefetch020addr == addr2) {
-		return regs.prefetch040[lws];
-	}
-
+	const uae_u32 addr2 = addr & ~15u;
+	const int lws = (addr >> 2) & 3;
 	if (regs.cacr & 0x8000) {
-		uae_u8 cs = mmu_cache_state;
-
-		if (!(ce_cachable[addr >> 16] & CACHE_ENABLE_INS))
-			cs = CACHE_DISABLE_MMU;
-
-		int index = (addr >> 4) & cacheisets04060mask;
-		uae_u32 tag = addr & cacheitag04060mask;
-		struct cache040 *c = &icaches040[index];
-		for (int i = 0; i < CACHELINES040; i++) {
-			if (c->valid[cache_lastline] && c->tag[cache_lastline] == tag) {
-				// cache hit
-				if (!(cs & CACHE_ENABLE_INS) || (cs & CACHE_DISABLE_MMU)) {
-					c->valid[cache_lastline] = false;
-					return fill_icache040_uncached(addr2, lws);
-				}
-				if ((lws & 1) != icachehalfline) {
-					icachehalfline ^= 1;
-					icachelinecnt++;
-				}
-				return c->data[cache_lastline][lws];
-			}
-			cache_lastline++;
-			cache_lastline &= (CACHELINES040 - 1);
+		const uae_u8 cs = (ce_cachable[addr >> 16] & CACHE_ENABLE_INS) ? mmu_cache_state : CACHE_DISABLE_MMU;
+		const int index = (addr >> 4) & cacheisets04060mask;
+		const uae_u32 tag = addr & cacheitag04060mask;
+		auto *c = &icaches040[index];
+		const int line = cache040_find_line(c, tag, icache040_way_hint[index]);
+		if (line < 0)
+			return fill_icache040_miss(addr2, lws, index, tag, cs);
+		if (!(cs & CACHE_ENABLE_INS) || (cs & CACHE_DISABLE_MMU)) {
+			forget_icache040_host_line(addr2);
+			c->valid[line] = false;
+			return fill_icache040_uncached(addr2, lws);
 		}
-		return fill_icache040_miss(addr2, lws, c, tag, cs);
+		icache040_way_hint[index] = line;
+		icache040_host_slot(addr2) = { addr2 | 1, c->data[line] };
+		count_icache040_halfline(lws);
+		return c->data[line][lws];
 	}
-
 	return fill_icache040_uncached(addr2, lws);
 }
 
@@ -12270,8 +12480,10 @@ void mem_access_delay_long_write_c040 (uaecptr addr, uae_u32 v)
 	}
 }
 
-static uae_u32 dcache040_get_data(uaecptr addr, struct cache040 *c, int line, int size)
+STATIC_INLINE uae_u32 dcache040_get_data(uaecptr addr, struct cache040 *c, int line, int size)
 {
+	if (size == 2 && (addr & 3) == 0)
+		return c->data[line][(addr >> 2) & 3];
 	static const uae_u32 mask[3] = { 0x000000ff, 0x0000ffff, 0xffffffff };
 	int offset = (addr & 15) * 8;
 	int offset32 = offset & 31;
@@ -12300,8 +12512,17 @@ static uae_u32 dcache040_get_data(uaecptr addr, struct cache040 *c, int line, in
 	return vv;
 }
 
-static void dcache040_update(uaecptr addr, struct cache040 *c, int line, uae_u32 val, int size)
+STATIC_INLINE void dcache040_update(uaecptr addr, struct cache040 *c, int line, uae_u32 val, int size)
 {
+#if VALIDATE_68040_DATACACHE <= 1
+	if (size == 2 && (addr & 3) == 0) {
+		const int slot = (addr >> 2) & 3;
+		c->data[line][slot] = val;
+		c->dirty[line][slot] = true;
+		c->gdirty[line] = true;
+		return;
+	}
+#endif
 	static const uae_u64 mask64[3] = { 0xff, 0xffff, 0xffffffff };
 	static const uae_u32 mask32[3] = { 0xff, 0xffff, 0xffffffff };
 	int offset = (addr & 15) * 8;
@@ -12369,6 +12590,10 @@ static int dcache040_fill_line(int index, uae_u32 tag, uaecptr addr)
 	// With MMU emulation a hardware bus error only sets hardware_bus_error and
 	// the accessor raises it after this fill: do not keep a line of failed reads.
 	c->valid[line] = hardware_bus_error == 0;
+	if (c->valid[line]) {
+		dcache040_way_hint[index] = line;
+		dcache040_host_slot(addr) = { addr | 1, line, c };
+	}
 	return line;
 }
 
@@ -12407,7 +12632,7 @@ nocache:
 }
 #endif
 
-static uae_u32 read_dcache040(uae_u32 addr, int size, uae_u32 (*fetch)(uaecptr))
+static NOINLINE uae_u32 read_dcache040_slow(uae_u32 addr, int size, uae_u32 (*fetch)(uaecptr))
 {
 	int index;
 	uae_u32 tag;
@@ -12431,17 +12656,17 @@ static uae_u32 read_dcache040(uae_u32 addr, int size, uae_u32 (*fetch)(uaecptr))
 	index = (addr >> 4) & cachedsets04060mask;
 	tag = addr & cachedtag04060mask;
 	c = &dcaches040[index];
-	for (line = 0; line < CACHELINES040; line++) {
-		if (c->valid[line] && c->tag[line] == tag) {
-			// cache hit
-			dcachelinecnt++;
-			// Cache hit but MMU disabled: do not cache, push and invalidate possible existing line
-			if (cs & CACHE_DISABLE_MMU) {
-				dcache040_push_line(index, line, false, true);
-				goto nocache;
-			}
-			return dcache040_get_data(addr_o, c, line, size);
+	line = cache040_find_line(c, tag, dcache040_way_hint[index]);
+	if (line >= 0) {
+		dcachelinecnt++;
+		// A cache-inhibited access pushes and invalidates any existing line.
+		if (cs & CACHE_DISABLE_MMU) {
+			dcache040_push_line(index, line, false, true);
+			goto nocache;
 		}
+		dcache040_way_hint[index] = line;
+		dcache040_host_slot(addr) = { addr | 1, line, c };
+		return dcache040_get_data(addr_o, c, line, size);
 	}
 	// Cache miss
 	// 040+ always caches whole line
@@ -12454,9 +12679,10 @@ nocache:
 	return dcache040_get_data(addr_o, c, line, size);
 }
 
-static void write_dcache040(uae_u32 addr, uae_u32 val, int size, void (*store)(uaecptr, uae_u32))
+static constexpr uae_u32 dcache040_write_mask[3] = { 0xff, 0xffff, 0xffffffff };
+
+static NOINLINE void write_dcache040_slow(uae_u32 addr, uae_u32 val, int size, void (*store)(uaecptr, uae_u32))
 {
-	static const uae_u32 mask[3] = { 0x000000ff, 0x0000ffff, 0xffffffff };
 	int index;
 	uae_u32 tag;
 	struct cache040 *c;
@@ -12464,7 +12690,7 @@ static void write_dcache040(uae_u32 addr, uae_u32 val, int size, void (*store)(u
 	uae_u32 addr_o = addr;
 	uae_u8 cs = mmu_cache_state;
 
-	val &= mask[size];
+	val &= dcache040_write_mask[size];
 
 	if (!(regs.cacr & 0x80000000))
 		goto nocache;
@@ -12476,22 +12702,21 @@ static void write_dcache040(uae_u32 addr, uae_u32 val, int size, void (*store)(u
 	index = (addr >> 4) & cachedsets04060mask;
 	tag = addr & cachedtag04060mask;
 	c = &dcaches040[index];
-	for (line = 0; line < CACHELINES040; line++) {
-		if (c->valid[line] && c->tag[line] == tag) {
-			// cache hit
-			dcachelinecnt++;
-			// Cache hit but MMU disabled: do not cache, push and invalidate possible existing line
-			if (cs & CACHE_DISABLE_MMU) {
-				dcache040_push_line(index, line, false, true);
-				goto nocache;
-			}
-			dcache040_update(addr_o, c, line, val, size);
-			// If not copyback mode: push modifications immediately (write-through)
-			if (!(cs & CACHE_ENABLE_COPYBACK) || DISABLE_68040_COPYBACK) {
-				dcache040_push_line(index, line, true, false);
-			}
-			return;
+	line = cache040_find_line(c, tag, dcache040_way_hint[index]);
+	if (line >= 0) {
+		dcachelinecnt++;
+		if (cs & CACHE_DISABLE_MMU) {
+			dcache040_push_line(index, line, false, true);
+			goto nocache;
 		}
+		dcache040_way_hint[index] = line;
+		dcache040_host_slot(addr) = { addr | 1, line, c };
+		dcache040_update(addr_o, c, line, val, size);
+		// Write-through always goes to memory, even on a host lookup hit.
+		if (!(cs & CACHE_ENABLE_COPYBACK) || DISABLE_68040_COPYBACK) {
+			dcache040_push_line(index, line, true, false);
+		}
+		return;
 	}
 	// Cache miss
 	// 040+ always caches whole line
@@ -12511,6 +12736,38 @@ nocache:
 	if (DISABLE_68040_COPYBACK) {
 		dcache040_push_line(index, line, true, false);
 	}
+}
+
+STATIC_INLINE uae_u32 read_dcache040(uae_u32 addr, int size, uae_u32 (*fetch)(uaecptr))
+{
+#if VALIDATE_68040_DATACACHE <= 1
+	if ((regs.cacr & 0x80000000) && !(mmu_cache_state & CACHE_DISABLE_MMU) &&
+		(ce_cachable[addr >> 16] & CACHE_ENABLE_DATA)) {
+		const auto &entry = dcache040_host_slot(addr);
+		if (entry.key == ((addr & ~15u) | 1)) {
+			dcachelinecnt++;
+			return dcache040_get_data(addr, entry.set, entry.way, size);
+		}
+	}
+#endif
+	return read_dcache040_slow(addr, size, fetch);
+}
+
+STATIC_INLINE void write_dcache040(uae_u32 addr, uae_u32 val, int size, void (*store)(uaecptr, uae_u32))
+{
+#if VALIDATE_68040_DATACACHE <= 1 && !DISABLE_68040_COPYBACK
+	if ((regs.cacr & 0x80000000) &&
+		(mmu_cache_state & (CACHE_ENABLE_COPYBACK | CACHE_DISABLE_MMU)) == CACHE_ENABLE_COPYBACK &&
+		(ce_cachable[addr >> 16] & CACHE_ENABLE_DATA)) {
+		const auto &entry = dcache040_host_slot(addr);
+		if (entry.key == ((addr & ~15u) | 1)) {
+			dcachelinecnt++;
+			dcache040_update(addr, entry.set, entry.way, val & dcache040_write_mask[size], size);
+			return;
+		}
+	}
+#endif
+	write_dcache040_slow(addr, val, size, store);
 }
 
 // really unoptimized

@@ -60,6 +60,9 @@
 #include "amiberry_autocrop_helpers.h"
 #include "amiberry_gfx_geometry.h"
 #include "amiberry_gui_geometry.h"
+#include "imgui_osk.h"
+#include "on_screen_joystick.h"
+#include "rtg_present_state.h"
 
 #ifdef USE_OPENGL
 #include "gl_platform.h"
@@ -120,6 +123,7 @@ constexpr int auto_crop_guard_top_base_tolerance = 8;
 constexpr int auto_crop_wide_aspect_w = 21;
 constexpr int auto_crop_wide_aspect_h = 9;
 constexpr int auto_crop_shrink_stable_frames = 6;
+// Lores single-line pixels; see amiberry_auto_crop_surface_pixels().
 constexpr int auto_crop_min_outside_pixels = 16;
 constexpr int auto_crop_horizontal_jitter_tolerance = 2;
 // After a trigger-initiated scan that does not move the crop rect, pause
@@ -279,7 +283,8 @@ static bool get_auto_crop_pixel_buffer(const SDL_Surface* surface,
 }
 
 static void expand_auto_crop_rect_to_visible_content(const SDL_Surface* surface,
-	SDL_Rect& rect, const bool interlaced, AmiberryAutoCropScanState& scan_state)
+	SDL_Rect& rect, const int hres, const int vres, const bool interlaced,
+	AmiberryAutoCropScanState& scan_state)
 {
 	clamp_auto_crop_rect(surface, rect);
 	if (rect.w <= 0 || rect.h <= 0) {
@@ -292,7 +297,8 @@ static void expand_auto_crop_rect_to_visible_content(const SDL_Surface* surface,
 	}
 	AmiberryAutoCropRect visible_rect = { rect.x, rect.y, rect.w, rect.h };
 	if (amiberry_auto_crop_expand_to_visible_content(buffer,
-		auto_crop_min_outside_pixels, interlaced, visible_rect, scan_state)) {
+		amiberry_auto_crop_surface_pixels(auto_crop_min_outside_pixels, hres, vres),
+		interlaced, visible_rect, scan_state)) {
 		rect = { visible_rect.x, visible_rect.y, visible_rect.w, visible_rect.h };
 	}
 }
@@ -348,8 +354,9 @@ static void preserve_auto_crop_visible_content(const SDL_Surface* surface,
 		if (auto_crop_rect_equals(state.source_rect, source_rect)
 			&& border.count > 0 && get_auto_crop_pixel_buffer(surface, buffer)
 			&& amiberry_auto_crop_stabilize_vertical_transition(
-				buffer, auto_crop_min_outside_pixels, previous_rect, current_rect,
-				border, vertical_tolerance)) {
+				buffer,
+				amiberry_auto_crop_surface_pixels(auto_crop_min_outside_pixels, hres, vres),
+				previous_rect, current_rect, border, vertical_tolerance)) {
 			visible_rect = { current_rect.x, current_rect.y,
 				current_rect.w, current_rect.h };
 			state.visible_rect = visible_rect;
@@ -1017,7 +1024,7 @@ static bool amiberry_renderframe(const int monid, int mode, int immediate)
 void flush_screen(struct vidbuffer* vb, int y_start, int y_end)
 {
 	AmigaMonitor* mon = &AMonitors[vb->monitor_id];
-	mon->full_render_needed = true;
+	amiberry_mark_rtg_full_render(mon);
 }
 
 static void amiberry_refresh(const int monid)
@@ -1266,9 +1273,11 @@ void show_screen(const int monid, int mode)
 	}
 
 	const frame_time_t perf_t0 = read_processor_time();
-	renderer->present_frame(monid, mode);
+	const bool presented = renderer->present_frame(monid, mode);
 	perf_monitor_add_present(read_processor_time() - perf_t0);
-	mon->render_ok = false;
+	if (presented) {
+		mon->render_ok = false;
+	}
 }
 
 int lockscr(struct vidbuffer* vb, bool fullupdate, bool skip)
@@ -1317,30 +1326,33 @@ int lockscr(struct vidbuffer* vb, bool fullupdate, bool skip)
 
 static void add_dirty_rect(struct AmigaMonitor* mon, const SDL_Rect& new_rect)
 {
-	// If the whole screen is already marked for update, do nothing.
-	if (mon->full_render_needed) {
-		return;
-	}
+	std::lock_guard<std::mutex> lock(mon->dirty_rects_mutex);
 
-	// Attempt to merge with the last rectangle if they are contiguous.
-	if (!mon->dirty_rects.empty()) {
-		SDL_Rect& last_rect = mon->dirty_rects.back();
-		// Check if new_rect starts exactly where last_rect ends and they have the same width.
-		if (last_rect.x == new_rect.x && last_rect.w == new_rect.w && (last_rect.y + last_rect.h) == new_rect.y) {
-			// Merge by extending the height of the last rectangle.
-			last_rect.h += new_rect.h;
-			return;
+	if (!mon->full_render_needed) {
+		bool merged = false;
+		// Attempt to merge with the last rectangle if they are contiguous.
+		if (!mon->dirty_rects.empty()) {
+			SDL_Rect& last_rect = mon->dirty_rects.back();
+			// Check if new_rect starts exactly where last_rect ends and they have the same width.
+			if (last_rect.x == new_rect.x && last_rect.w == new_rect.w && (last_rect.y + last_rect.h) == new_rect.y) {
+				// Merge by extending the height of the last rectangle.
+				last_rect.h += new_rect.h;
+				merged = true;
+			}
+		}
+
+		if (!merged) {
+			// If we have too many separate rectangles, it's more efficient to just do a full update.
+			if (mon->dirty_rects.size() > 32) {
+				mon->full_render_needed = true;
+				mon->dirty_rects.clear();
+			} else {
+				mon->dirty_rects.push_back(new_rect);
+			}
 		}
 	}
 
-	// If we have too many separate rectangles, it's more efficient to just do a full update.
-	if (mon->dirty_rects.size() > 32) {
-		mon->full_render_needed = true;
-		mon->dirty_rects.clear();
-		return;
-	}
-
-	mon->dirty_rects.push_back(new_rect);
+	mon->rtg_render_generation.fetch_add(1, std::memory_order_release);
 }
 
 void unlockscr(struct vidbuffer* vb, int y_start, int y_end)
@@ -1461,22 +1473,31 @@ static uae_u8* gfx_lock_picasso2(int monid, bool fullupdate)
 uae_u8* gfx_lock_picasso(const int monid, bool fullupdate)
 {
 	struct AmigaMonitor* mon = &AMonitors[monid];
-	if (mon->rtg_locked) {
+	const SDL_ThreadID self = uae_thread_get_id(nullptr);
+	if (mon->rtg_lock_owner.load(std::memory_order_acquire) == self) {
 		return mon->rtg_locked_ptr;
 	}
 	uae_u8* p = gfx_lock_picasso2(monid, fullupdate);
 	if (p) {
 		mon->rtg_locked = true;
 		mon->rtg_locked_ptr = p;
+		mon->rtg_lock_owner.store(self, std::memory_order_release);
 	}
 	return p;
 }
 
 void gfx_unlock_picasso(const int monid, const bool dorender)
 {
+	if (monid < 0 || monid >= MAX_AMIGAMONITORS)
+		return;
 	struct AmigaMonitor* mon = &AMonitors[monid];
 
-	mon->rtg_locked = false;
+	const SDL_ThreadID self = uae_thread_get_id(nullptr);
+	if (mon->rtg_lock_owner.load(std::memory_order_acquire) == self) {
+		mon->rtg_locked = false;
+		mon->rtg_lock_owner.store(0, std::memory_order_release);
+		mon->rtg_render_generation.fetch_add(1, std::memory_order_release);
+	}
 	if (dorender) {
 		if (mon->p96_double_buffer_needs_flushing) {
 			//D3D_flushtexture(monid, mon->p96_double_buffer_first, mon->p96_double_buffer_last);
@@ -1485,9 +1506,42 @@ void gfx_unlock_picasso(const int monid, const bool dorender)
 	}
 	//SDL_UnlockTexture(amiga_texture);
 	if (dorender) {
-		if (amiberry_renderframe(monid, true, false)) {
+		const amigadisplay* ad = &adisplays[monid];
+		const apmode* ap = &currprefs.gfx_apmode[APMODE_RTG];
+		const IRenderer* renderer = get_renderer(monid);
+		if (ad->picasso_zero_copy_update_needed) {
+			amiberry_mark_rtg_full_render(mon);
+		}
+		RtgFrameState current_frame;
+		current_frame.render_generation = mon->rtg_render_generation.load(std::memory_order_acquire);
+		current_frame.overlay_active = p96_overlay_active()
+			|| minigl_display_active()
+			|| (renderer && renderer->has_active_shader(monid))
+			|| (currprefs.leds_on_screen & STATUSLINE_RTG) != 0
+			|| (vkbd_allowed(monid) && imgui_osk_should_render())
+			|| on_screen_joystick_is_enabled();
+		p96_get_cursor_overlay_state(&current_frame.cursor);
+		const bool needs_present = !gfx_platform_requires_window()
+			|| ap->gfx_vsync > 0
+			|| ad->picasso_zero_copy_update_needed
+			|| zero_copy_saw_overlay[monid]
+			|| (renderer && renderer->needs_present_retry())
+			|| rtg_frame_needs_present(mon->rtg_present_tracker, current_frame);
+		if (needs_present && amiberry_renderframe(monid, true, false)) {
 			mon->render_ok = true;
 			show_screen_maybe(monid, true);
+			if (!mon->render_ok) {
+				{
+					std::lock_guard<std::mutex> lock(mon->dirty_rects_mutex);
+					if (rtg_can_clear_dirty_state(
+						mon->rtg_render_generation.load(std::memory_order_acquire),
+						current_frame)) {
+						mon->dirty_rects.clear();
+						mon->full_render_needed = false;
+					}
+				}
+				rtg_frame_presented(mon->rtg_present_tracker, current_frame);
+			}
 		}
 	}
 }
@@ -1706,6 +1760,8 @@ void gfx_set_picasso_state(const int monid, const int on)
 	if (mon->screen_is_picasso == on)
 		return;
 	amiberry_gui_geometry_invalidate(monid);
+	rtg_present_tracker_reset(mon->rtg_present_tracker);
+	amiberry_mark_rtg_full_render(mon);
 	// Absolute coordinates from the previous display mode use a different coordinate space.
 	input_mousehack_invalidate_last_abs_position();
 	mon->screen_is_picasso = on;
@@ -2041,9 +2097,6 @@ bool target_graphics_buffer_update(const int monid, const bool force)
 					vbout->width_allocated = w;
 					vbout->height_allocated = h;
 				}
-				if (force) {
-					mon->full_render_needed = true;
-				}
 				return false;
 			}
 		}
@@ -2138,7 +2191,7 @@ bool target_graphics_buffer_update(const int monid, const bool force)
 			write_log("!!! Failed to create surface for monid %d.\n", monid);
 			return false;
 		}
-		mon->full_render_needed = true;
+		amiberry_mark_rtg_full_render(mon);
 		struct picasso_vidbuf_description* vidinfo = &picasso_vidinfo[mon->monitor_id];
 		const auto* fmt = SDL_GetPixelFormatDetails(surface_ref->format);
 		vidinfo->pixbytes = fmt ? fmt->bytes_per_pixel : 4;
@@ -2152,6 +2205,9 @@ bool target_graphics_buffer_update(const int monid, const bool force)
 	IRenderer* texture_renderer = get_renderer(mon->monitor_id);
 	if (!texture_renderer || !texture_renderer->alloc_texture(mon->monitor_id, w, h)) {
 		return false;
+	}
+	if (!recreate_surface) {
+		amiberry_mark_rtg_full_render(mon);
 	}
 
 	// Update video buffer dimensions (consolidated)
@@ -2627,8 +2683,8 @@ void auto_crop_image()
 				// conservative minimum frame that keeps intentional black borders.
 				// Only a line-doubled interlaced buffer weaves two fields together.
 				const bool interlaced = interlace_seen > 0 && vres > VRES_NONDOUBLE;
-				expand_auto_crop_rect_to_visible_content(surface, crop_rect, interlaced,
-					scan_state);
+				expand_auto_crop_rect_to_visible_content(surface, crop_rect, hres, vres,
+					interlaced, scan_state);
 				{
 					int left = crop_rect.x;
 					int right = crop_rect.x + crop_rect.w;
@@ -2792,7 +2848,9 @@ void auto_crop_image()
 #ifdef LIBRETRO
 		apply_auto_crop_policy(surface, crop_rect, hres, vres, is_ntsc, crop_state, reset_policy);
 #else
-		// The native crop was clamped and checked for visible content above.
+		const auto limited = amiberry_gfx_limit_auto_crop_zoom(
+			{ crop_rect.x, crop_rect.y, crop_rect.w, crop_rect.h }, surface_w, surface_h);
+		crop_rect = { limited.x, limited.y, limited.w, limited.h };
 #endif
 		cx = crop_rect.x;
 		cy = crop_rect.y;

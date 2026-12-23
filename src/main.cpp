@@ -1102,7 +1102,10 @@ void usage()
 	std::cout << "Usage:" << '\n';
 	std::cout << " -h                         Show this help." << '\n';
 	std::cout << " --help                     \n" << '\n';
+	std::cout << " --version                  Print the version and exit." << '\n';
 	std::cout << " --log                      Show log output to console." << '\n';
+	std::cout << " --perf-log                 Log frame timing statistics (the Performance log setting)." << '\n';
+	std::cout << " --rescan-roms              Rescan the ROM folder at startup." << '\n';
 	std::cout << " --jit-selftest             Run JIT VM/write/execute selftest (ARM64 or x86_64) and exit." << '\n';
 	std::cout << " --dump-paths               Resolve startup paths, print them, and exit." << '\n';
 	std::cout << " --dump-config              Print the resolved configuration (defaults, config file and" << '\n';
@@ -1132,6 +1135,9 @@ void usage()
 		'\n';
 	std::cout << "                            Edit a configuration file in order to know valid parameters and settings." <<
 		'\n';
+	std::cout << " -cfgparam <option>=<value> Set a configuration option again after each configuration file loads." << '\n';
+	std::cout << " --cli [<directory>]        Console mode: boot an A1200 setup with <directory> (default: the current" << '\n';
+	std::cout << "                            directory) as DH0: and use the terminal as the Amiga console." << '\n';
 	std::cout << "\nAdditional options:" << '\n';
 	std::cout << "amiberry <file>             Auto-detect the type of file and use the default action for it." << '\n';
 	std::cout << "                            Supported file types are: .uae configs, .rp9 packages, .lha WHDLoad games, CD and disk images." << '\n';
@@ -1144,18 +1150,21 @@ void usage()
 	std::cout << " -r <kick.rom>              Load main ROM from the specified path." << '\n';
 	std::cout << " -K <kick.rom>              Load extended ROM from the specified path." << '\n';
 	std::cout << " -m VOLNAME:mount_point     Attach a volume directly to the specified mount point." << '\n';
+	std::cout << " -M VOLNAME:mount_point     Attach a read-only volume." << '\n';
 	std::cout << " -W DEVNAME:hardfile        Attach a hardfile with the specified device name." << '\n';
+	std::cout << " -p <printer>               Set the printer name for the parallel port." << '\n';
+	std::cout << " -d <S|P>                   Open the serial (S) or parallel (P) port only when the Amiga uses it." << '\n';
+	std::cout << " -D                         Start the built-in debugger." << '\n';
 	std::cout << " -S <value>                 Sound parameter specification." << '\n';
-	std::cout << " -R <value>                 Output framerate in frames per second." << '\n';
-	std::cout << " -i                         Enable illegal memory." << '\n';
+	std::cout << " -R <value>                 Frame skip (gfx_framerate): draw one of every <value> frames." << '\n';
+	std::cout << " -i                         Log illegal memory accesses (log_illegal_mem)." << '\n';
 	std::cout << " -J <xy>                    Specify joystick 0 (x) and 1 (y). Possible values: 0/1 for joystick, M for mouse, and a/b/c/d." <<
 		'\n';
-	std::cout << " -w <value>                 CPU emulation speed. Possible values: 0 (Cycle Exact), -1 (Max)." << '\n';
+	std::cout << " -w <value>                 CPU emulation speed. Possible values: 0 (real), -1 (fastest possible)." << '\n';
 	std::cout << " -G                         Don't show the GUI, start emulation directly." << '\n';
-	std::cout << " -n                         Enable Immediate Blits. Only available when illegal memory is not enabled." <<
-		'\n';
-	std::cout << " -v <value>                 Set Chipset. Possible values: 0 (OCS), 1 (ECS Agnus), 2 (ECS Denise), 3 (Full ECS), 4 (AGA)." <<
-		'\n';
+	std::cout << " -n <value>                 Enable Immediate Blits when <value> contains 'i'." << '\n';
+	std::cout << " -v <value>                 Set Chipset. Possible values: 0 (A1000 without EHB), 1 (A1000), 2 (OCS)," << '\n';
+	std::cout << "                            3 (ECS Agnus), 4 (ECS Denise), 5 (Full ECS), 6 (AGA)." << '\n';
 	std::cout << " -C <value>                 Set CPU specs." << '\n';
 	std::cout << " -Z <value>                 Z3 FastRAM size, value in 1MB blocks, i.e. 2=2MB." << '\n';
 	std::cout << " -U <value>                 RTG Memory size, value in 1MB blocks, i.e. 2=2MB." << '\n';
@@ -1165,7 +1174,6 @@ void usage()
 	std::cout << " -l <value>                 Set keyboard layout language. Possible values: de, dk, us, se, fr, it, es." <<
 		'\n';
 	std::cout << " -O <value>                 Set graphics specs." << '\n';
-	std::cout << " -H <value>                 Color mode." << '\n';
 	std::cout << " -o <amiberry cnf>=<value>  Set Amiberry configuration parameter with value." << '\n';
 	std::cout << "                            See: https://github.com/BlitterStudio/amiberry/wiki/Amiberry.conf-options" <<
 		'\n';
@@ -1178,6 +1186,7 @@ void usage()
 	std::cout << "This will load the conf/A500.uae configuration file, with the save state named game." << '\n';
 	std::cout << "It will override 'use_gui' to 'no', so that it enters emulation directly." << '\n';
 	std::cout << "\nExample 3:" << '\n';
+	std::cout << "amiberry lha/MyGame.lha" << '\n';
 	std::cout << "This will load the WHDLoad game MyGame.lha, using the autoload mechanism." << '\n';
 	exit(0);
 }

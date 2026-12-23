@@ -96,6 +96,8 @@ struct host_setting {
 	// The descriptor's unit and level (amiberry_settings.h).
 	const char* unit = nullptr;
 	bool level = false;
+	// Shown as min + max - value (a volume stored as attenuation).
+	bool reversed = false;
 	// The Android build's default where it differs from default_value; the
 	// schema export (--settings-schema, made on a desktop build) carries it
 	// to the Android launcher, as it does for options.
@@ -179,6 +181,16 @@ host_setting measured(const char* id, const char* group, const char* label, cons
 	host_setting s = integer(id, group, label, help, def, min, max, field);
 	s.unit = unit;
 	s.level = level;
+	return s;
+}
+
+// A volume stored as its attenuation, 0 (full volume) to 100 (silent), as
+// the configuration's volumes are; label and help speak of the shown volume.
+host_setting attenuation(const char* id, const char* group, const char* label, const char* help,
+	const char* def, int amiberry_options::* field)
+{
+	host_setting s = measured(id, group, label, help, def, 0, 100, field, "%", true);
+	s.reversed = true;
 	return s;
 }
 
@@ -471,6 +483,11 @@ const std::vector<host_setting>& settings()
 			"0", fullscreen_choices, sizeof fullscreen_choices / sizeof fullscreen_choices[0],
 			&amiberry_options::default_fullscreen_mode)),
 
+		sets(attenuation("default_sound_volume", "global_sound", "Master volume",
+			"Master output volume for new configurations and WHDLoad titles; 100% is full volume and 0% "
+			"silent. A saved configuration keeps its own volume.",
+			"0", &amiberry_options::default_sound_volume),
+			"sound_volume"),
 		sets(choices_of("default_stereo_separation", "global_sound", "Stereo separation",
 			"Default stereo separation between the left and right channels.",
 			"7", stereo_choices, sizeof stereo_choices / sizeof stereo_choices[0],
@@ -764,6 +781,7 @@ amiberry_setting_descriptor descriptor_of(const host_setting& s)
 	d.choice_count = s.choice_count;
 	d.unit = s.unit;
 	d.level = s.level;
+	d.reversed = s.reversed;
 	d.hidden_on = s.hidden_on;
 	return d;
 }

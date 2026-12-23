@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <atomic>
+#include <mutex>
 #include <vector>
 
 #include "uae.h"
@@ -60,6 +61,7 @@
 #include "options.h"
 #ifdef AMIBERRY
 #include "amiberry_cursor.h"
+#include "rtg_present_state.h"
 #include "amiberry_gfx.h"
 #include "amiberry_input_helpers.h"
 #include "gfx_colors.h"
@@ -89,6 +91,9 @@
 #include "gfxboard.h"
 #include "devices.h"
 #include "statusline.h"
+#ifdef WITH_PPC
+#include "uae/ppc.h"
+#endif
 
 int debug_rtg_blitter = 3;
 
@@ -196,6 +201,7 @@ static uae_u8 *cursordata;
 static uae_u32 cursorrgb[4], cursorrgbn[4];
 static int cursordeactivate, setupcursor_needed;
 static bool cursorvisible;
+static std::mutex cursor_overlay_mutex;
 #if defined(_WIN32) && !defined(AMIBERRY)
 static HCURSOR wincursor;
 #else
@@ -206,6 +212,7 @@ static SDL_Surface* cursor_overlay_surface = nullptr;
 static SDL_Texture* cursor_overlay_texture = nullptr;
 static int cursor_overlay_x = 0, cursor_overlay_y = 0;
 static bool cursor_overlay_needs_update = false;
+static std::uint32_t cursor_overlay_image_generation = 0;
 #endif
 static int wincursor_shown;
 static uaecptr boardinfo, ABI_interrupt;
@@ -565,6 +572,8 @@ static void NOINLINE mark_dirty(int index, uae_u8* addr, int size)
 void picasso_mark_host_write(const uae_u8 *addr, uae_u32 size)
 {
 #if !defined(_WIN32) || defined(AMIBERRY)
+	if (!addr || size == 0)
+		return;
 	for (int i = 0; i < MAX_RTG_BOARDS; i++) {
 		const addrbank *bank = gfxmem_banks[i];
 		if (!bank || !bank->baseaddr || !dirty_page_map[i])
@@ -964,18 +973,17 @@ bool p96_uses_software_cursor()
 {
 	// Always return true if we have a hardware sprite and valid data,
 	// as we now rely on the software overlay for all RTG cursor rendering.
-	if (!hwsprite || !cursorvisible)
-		return false;
-		
 	if (magic_mouse_host_only_enabled())
 		return false;
-	
-	return true;
+
+	std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+	return hwsprite && cursorvisible;
 }
 
 // Get current cursor position (used for software cursor rendering)
 void p96_get_cursor_position(int *x, int *y)
 {
+	std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 	if (x) *x = cursor_overlay_x;
 	if (y) *y = cursor_overlay_y;
 }
@@ -983,32 +991,45 @@ void p96_get_cursor_position(int *x, int *y)
 // Get cursor dimensions
 void p96_get_cursor_dimensions(int *w, int *h)
 {
+	std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 	if (w) *w = cursorwidth;
 	if (h) *h = cursorheight;
 }
 
-// Update the software cursor overlay surface from cursor data
-static void update_cursor_overlay_surface()
+// Update the software cursor overlay surface from cursor data (main thread only)
+static bool update_cursor_overlay_surface()
 {
-	if (!cursorwidth || !cursorheight || !hwsprite)
-		return;
-	if (!cursordata)
-		return;
+	// Snapshot shared cursor state under the mutex so SDL surface
+	// updates run without holding cursor_overlay_mutex.
+	int w = 0, h = 0;
+	uae_u8 local_data[CURSORMAXWIDTH * CURSORMAXHEIGHT];
+	uae_u32 local_rgb[4];
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		if (!cursorwidth || !cursorheight || !hwsprite || !cursordata
+			|| cursorwidth > CURSORMAXWIDTH || cursorheight > CURSORMAXHEIGHT)
+			return false;
+		w = cursorwidth;
+		h = cursorheight;
+		memcpy(local_data, cursordata, static_cast<size_t>(w) * static_cast<size_t>(h));
+		memcpy(local_rgb, cursorrgb, sizeof(local_rgb));
+		setupcursor_needed = 0;
+	}
 
 	// (Re)create surface if dimensions or format changed
 	if (!cursor_overlay_surface ||
-		cursor_overlay_surface->w != cursorwidth ||
-		cursor_overlay_surface->h != cursorheight ||
+		cursor_overlay_surface->w != w ||
+		cursor_overlay_surface->h != h ||
 		cursor_overlay_surface->format != SDL_PIXELFORMAT_RGBA32) {
 
 		if (cursor_overlay_surface) {
 			SDL_DestroySurface(cursor_overlay_surface);
 		}
-		cursor_overlay_surface = SDL_CreateSurface(cursorwidth, cursorheight, SDL_PIXELFORMAT_RGBA32);
+		cursor_overlay_surface = SDL_CreateSurface(w, h, SDL_PIXELFORMAT_RGBA32);
 		if (!cursor_overlay_surface)
-			return;
+			return false;
 		// Zero any pitch padding once at create time. The per-row copies
-		// below only write cursorwidth*4 bytes, so if SDL picked a pitch
+		// below only write w*4 bytes, so if SDL picked a pitch
 		// larger than that (alignment), trailing bytes would otherwise
 		// hold uninitialized data and display as fringe artifacts.
 		SDL_FillSurfaceRect(cursor_overlay_surface, nullptr, 0);
@@ -1016,21 +1037,23 @@ static void update_cursor_overlay_surface()
 
 	// Keep this independent of the RTG framebuffer pixel format. This
 	// surface is always RGBA32 and uses raw RGB cursor palette entries.
-	for (int y = 0; y < cursorheight; y++) {
-		uae_u8 *p1 = cursordata + cursorwidth * y;
+	for (int y = 0; y < h; y++) {
+		const uae_u8 *p1 = local_data + w * y;
 		auto *p2 = reinterpret_cast<uae_u32*>(
 			static_cast<uint8_t*>(cursor_overlay_surface->pixels) +
 			cursor_overlay_surface->pitch * y);
-		for (int x = 0; x < cursorwidth; x++) {
+		for (int x = 0; x < w; x++) {
 			uae_u8 c = *p1++;
 			if (c < 4) {
-				*p2 = c ? amiberry_cursor_rgba32_from_rgb24(cursorrgb[c]) : 0;
+				*p2 = c ? amiberry_cursor_rgba32_from_rgb24(local_rgb[c]) : 0;
 			}
 			p2++;
 		}
 	}
 
 	cursor_overlay_needs_update = true;
+	cursor_overlay_image_generation++;
+	return true;
 }
 
 // Get the cursor overlay surface (for texture update in rendering code)
@@ -1047,6 +1070,28 @@ bool p96_cursor_needs_update()
 	return needs;
 }
 
+void p96_get_cursor_overlay_state(RtgCursorOverlayState* state)
+{
+	if (!state)
+		return;
+	const bool host_only = magic_mouse_host_only_enabled();
+	std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+	state->active = hwsprite && cursorvisible && !host_only;
+	if (state->active) {
+		state->x = cursor_overlay_x;
+		state->y = cursor_overlay_y;
+		state->width = cursorwidth;
+		state->height = cursorheight;
+		state->image_generation = cursor_overlay_image_generation;
+	} else {
+		state->x = 0;
+		state->y = 0;
+		state->width = 0;
+		state->height = 0;
+		state->image_generation = 0;
+	}
+}
+
 // Cleanup cursor overlay resources
 void p96_cleanup_cursor_overlay()
 {
@@ -1054,6 +1099,7 @@ void p96_cleanup_cursor_overlay()
 		SDL_DestroySurface(cursor_overlay_surface);
 		cursor_overlay_surface = nullptr;
 	}
+	cursor_overlay_image_generation++;
 	// Note: texture cleanup is handled by the renderer in amiberry_gfx.cpp
 }
 #endif
@@ -1066,27 +1112,36 @@ static void setupcursor()
 	if (rbc->rtgmem_type >= GFXBOARD_HARDWARE)
 		return;
 
-	if (magic_mouse_host_only_enabled()) {
-		if (cursordata && cursorwidth && cursorheight) {
-			createwindowscursor(rbc->monitor_id, 1, 0);
-		}
-		setupcursor_needed = 0;
+	if (!is_mainthread()) {
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		setupcursor_needed = 1;
 		return;
 	}
 
-	setupcursor_needed = 1;
-	if (cursordata && cursorwidth && cursorheight) {
-		// Always update the overlay surface (used in software cursor mode)
-		// We use a software overlay for RTG cursors to ensure consistency
-		// across different mouse modes (relative/absolute) and drivers.
-		update_cursor_overlay_surface();
-		
+	if (magic_mouse_host_only_enabled()) {
+		bool has_data = false;
+		{
+			std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+			has_data = cursordata && cursorwidth > 0 && cursorheight > 0;
+			setupcursor_needed = 0;
+		}
+		if (has_data) {
+			createwindowscursor(rbc->monitor_id, 1, 0);
+		}
+		return;
+	}
+
+	// Always update the overlay surface (used in software cursor mode).
+	// We use a software overlay for RTG cursors to ensure consistency
+	// across different mouse modes (relative/absolute) and drivers.
+	if (update_cursor_overlay_surface()) {
 		// Ensure any native SDL cursor is hidden/freed so it doesn't conflict
 		destroy_p96_host_cursor();
 
-		setupcursor_needed = 0;
 		P96TRACE_SPR((_T("cursorsurface3d updated (overlay)\n")));
 	} else {
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		setupcursor_needed = 1;
 		P96TRACE_SPR((_T("cursorsurface3d LockRect() failed\n")));
 	}
 #else
@@ -1130,9 +1185,14 @@ static void setupcursor()
 
 static void disablemouse ()
 {
-	cursorok = FALSE;
-	cursordeactivate = 0;
-	if (!hwsprite)
+	int hw = 0;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		cursorok = FALSE;
+		cursordeactivate = 0;
+		hw = hwsprite;
+	}
+	if (!hw)
 		return;
 #ifdef AMIBERRY
 	destroy_p96_host_cursor();
@@ -1144,25 +1204,43 @@ static void disablemouse ()
 static void mouseupdate(struct AmigaMonitor *mon)
 {
 	struct picasso96_state_struct *state = &picasso96_state[mon->monitor_id];
-	int x = newcursor_x;
-	int y = newcursor_y;
+	int x = 0;
+	int y = 0;
 	float mx = currprefs.gf[GF_RTG].gfx_filter_horiz_zoom_mult;
 	float my = currprefs.gf[GF_RTG].gfx_filter_vert_zoom_mult;
 	int forced = 0;
+	bool do_disable = false;
 
-	if (!hwsprite)
-		return;
-	if (cursordeactivate > 0) {
-		cursordeactivate--;
-		if (cursordeactivate == 0) {
-			disablemouse ();
-			cursorvisible = false;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		if (!hwsprite)
+			return;
+		x = newcursor_x;
+		y = newcursor_y;
+		if (cursordeactivate > 0) {
+			cursordeactivate--;
+			if (cursordeactivate == 0) {
+				do_disable = true;
+				cursorvisible = false;
+			}
 		}
+	}
+	if (do_disable) {
+		disablemouse();
 	}
 
 #ifdef AMIBERRY
-	if (p96_cursor == nullptr)
+	const bool host_only = magic_mouse_host_only_enabled();
+	static bool last_host_only_valid = false;
+	static bool last_host_only = false;
+	const bool previous_host_only = last_host_only_valid ? last_host_only : host_only;
+	if (amiberry_cursor_rtg_setup_needed(host_only, previous_host_only,
+		p96_cursor != nullptr, cursor_overlay_surface != nullptr)) {
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 		setupcursor_needed = 1;
+	}
+	last_host_only = host_only;
+	last_host_only_valid = true;
 #else
 	if (D3D_setcursor) {
 		if (!D3D_setcursorsurface(mon->monitor_id, true, NULL)) {
@@ -1453,23 +1531,52 @@ int getconvert(int rgbformat, int pixbytes)
 	return v;
 }
 
+// The 24- and 32-bit conversions in copyrow() write B8G8R8A8 (SDL ARGB8888).
+// uaegfx presents RTG on an R8G8B8A8 (SDL ABGR8888) surface unless the guest
+// format is B8G8R8A8, so map each conversion to its red/blue mirror there.
+// R8G8B8A8 is left alone: copyrow() copies it directly onto an R8G8B8A8 host.
+static int host_convert(const int convert_mode, const int host_mode)
+{
+#ifndef WORDS_BIGENDIAN
+	if (host_mode == RGBFB_R8G8B8A8) {
+		switch (convert_mode) {
+		case RGBFB_R8G8B8_32: return RGBFB_B8G8R8_32;
+		case RGBFB_B8G8R8_32: return RGBFB_R8G8B8_32;
+		case RGBFB_A8R8G8B8_32: return RGBFB_A8B8G8R8_32;
+		case RGBFB_A8B8G8R8_32: return RGBFB_A8R8G8B8_32;
+		default: break;
+		}
+	}
+#endif
+	return convert_mode;
+}
+
+// The overlay is always shown on monitor 0. Its 24/32-bit conversion follows
+// that monitor's host format, so it is set up again whenever the format is.
+static void set_overlay_convert()
+{
+	overlay_convert = host_convert(getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes), picasso_vidinfo[0].host_mode);
+}
+
 static void setconvert(int monid)
 {
 	lockrtg();
 	struct picasso_vidbuf_description *vidinfo = &picasso_vidinfo[monid];
 	struct picasso96_state_struct *state = &picasso96_state[monid];
 
-	if (state->advDragging) {
-		vidinfo->picasso_convert[0] = getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes);
-		vidinfo->picasso_convert[1] = getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes);
-	} else {
-		vidinfo->picasso_convert[0] = vidinfo->picasso_convert[1] = getconvert(state->RGBFormat, picasso_vidinfo[monid].pixbytes);
-	}
 #ifdef AMIBERRY
 	vidinfo->host_mode = p96_get_host_rgb_format_for_monitor(monid, picasso_vidinfo[monid].pixbytes);
 #else
 	vidinfo->host_mode = picasso_vidinfo[monid].pixbytes == 4 ? RGBFB_B8G8R8A8 : RGBFB_B5G6R5PC;
 #endif
+	if (state->advDragging) {
+		vidinfo->picasso_convert[0] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+		vidinfo->picasso_convert[1] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+	} else {
+		vidinfo->picasso_convert[0] = vidinfo->picasso_convert[1] = host_convert(getconvert(state->RGBFormat, picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+	}
+	if (monid == 0 && overlay_vram)
+		set_overlay_convert();
 	if (picasso_vidinfo[monid].pixbytes == 4)
 #ifdef AMIBERRY
 		alloc_colors_rgb(8, 8, 8,
@@ -1492,7 +1599,10 @@ static void setconvert(int monid)
 		vidinfo->orgbformat = state->RGBFormat;
 	}
 	vidinfo->full_refresh = 1;
-	setupcursor_needed = 1;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		setupcursor_needed = 1;
+	}
 	unlockrtg();
 }
 
@@ -1580,8 +1690,8 @@ static void picasso_handle_vsync2(struct AmigaMonitor *mon)
 	if (state & PICASSO_STATE_SETDAC) {
 		atomic_and(&vidinfo->picasso_state_change, ~PICASSO_STATE_SETDAC);
 		if (p96state->advDragging) {
-			vidinfo->picasso_convert[0] = getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes);
-			vidinfo->picasso_convert[1] = getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes);
+			vidinfo->picasso_convert[0] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[0]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
+			vidinfo->picasso_convert[1] = host_convert(getconvert(static_cast<int>(vidinfo->dacrgbformat[1]), picasso_vidinfo[monid].pixbytes), vidinfo->host_mode);
 		}
 		rtg_clear(mon->monitor_id);
 	}
@@ -1638,7 +1748,7 @@ static void picasso_handle_vsync2(struct AmigaMonitor *mon)
 	// texture stays bound to (or shows) the previous screen's content.
 	if (panning_state_changed || gc_state_changed) {
 		target_graphics_buffer_update(monid, true);
-		mon->full_render_needed = true;
+		amiberry_mark_rtg_full_render(mon);
 		vidinfo->full_refresh = 1;
 	}
 
@@ -1678,7 +1788,12 @@ static void picasso_handle_vsync2(struct AmigaMonitor *mon)
 	}
 
 	if (uaegfx && uaegfx_active) {
-		if (setupcursor_needed) {
+		bool need_setup = false;
+		{
+			std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+			need_setup = setupcursor_needed != 0;
+		}
+		if (need_setup) {
 			setupcursor();
 		}
 		mouseupdate(mon);
@@ -2272,14 +2387,19 @@ static uae_u32 REGPARAM2 picasso_SetSpritePosition (TrapContext *ctx)
 	if (vidinfo->splitypos >= 0) {
 		y += vidinfo->splitypos;
 	}
-	newcursor_x = x;
-	newcursor_y = y;
+	int hw = 0;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		newcursor_x = x;
+		newcursor_y = y;
 #ifdef AMIBERRY
-	// Also update software cursor overlay position
-	cursor_overlay_x = x;
-	cursor_overlay_y = y;
+		// Also update software cursor overlay position
+		cursor_overlay_x = x;
+		cursor_overlay_y = y;
 #endif
-	if (!hwsprite)
+		hw = hwsprite;
+	}
+	if (!hw)
 		return 0;
 	return 1;
 }
@@ -2324,15 +2444,18 @@ static uae_u32 REGPARAM2 picasso_SetSpriteColor (TrapContext *ctx)
 	const uae_u8 blue = trap_get_dreg(ctx, 3);
 	boardinfo = bi;
 	idx++;
-	if (!hwsprite)
-		return 0;
 	if (idx >= 4)
 		return 0;
-	const uae_u32 oc = cursorrgb[idx];
-	cursorrgb[idx] = (red << 16) | (green << 8) | (blue << 0);
-	if (oc != cursorrgb[idx]) {
-		updatesprcolors();
-		setupcursor_needed = 1;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		if (!hwsprite)
+			return 0;
+		const uae_u32 oc = cursorrgb[idx];
+		cursorrgb[idx] = (red << 16) | (green << 8) | (blue << 0);
+		if (oc != cursorrgb[idx]) {
+			updatesprcolors();
+			setupcursor_needed = 1;
+		}
 	}
 	P96TRACE_SPR ((_T("SetSpriteColor(%08x,%d:%02X%02X%02X). %x\n"), bi, idx, red, green, blue, bi + PSSO_BoardInfo_MousePens));
 	return 1;
@@ -2455,6 +2578,9 @@ static int createwindowscursor(int monid, int set, int chipset)
 	int w, h;
 	uae_u8 *image = nullptr;
 	uae_u8 tmp_sprite[CURSORMAXWIDTH * CURSORMAXHEIGHT];
+	uae_u32 local_cursorrgb[4] = {};
+	int local_cursorxoffset = 0, local_cursoryoffset = 0;
+	int local_newcursor_x = 0, local_newcursor_y = 0;
 	int datasize;
 	int hotspot_x = 0, hotspot_y = 0;
 	int residual_x = 0, residual_y = 0;
@@ -2526,13 +2652,22 @@ static int createwindowscursor(int monid, int set, int chipset)
 		ct = sprite_0_colors;
 		image = tmp_sprite;
 	} else {
+		// Snapshot shared cursor state under the mutex so SDL cursor
+		// creation runs without holding cursor_overlay_mutex.
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 		w = cursorwidth;
 		h = cursorheight;
-		ct = cursorrgb;
-		image = cursordata;
-		if (!image || w <= 0 || h <= 0 || w > CURSORMAXWIDTH || h > CURSORMAXHEIGHT) {
+		if (!cursordata || w <= 0 || h <= 0 || w > CURSORMAXWIDTH || h > CURSORMAXHEIGHT) {
 			goto exit;
 		}
+		memcpy(tmp_sprite, cursordata, static_cast<size_t>(w) * static_cast<size_t>(h));
+		memcpy(local_cursorrgb, cursorrgb, sizeof(local_cursorrgb));
+		local_cursorxoffset = cursorxoffset;
+		local_cursoryoffset = cursoryoffset;
+		local_newcursor_x = newcursor_x;
+		local_newcursor_y = newcursor_y;
+		ct = local_cursorrgb;
+		image = tmp_sprite;
 	}
 
 	// Both native and P96 cursor images are tightly packed after decoding.
@@ -2585,20 +2720,20 @@ static int createwindowscursor(int monid, int set, int chipset)
 		}
 	} else {
 		reset_native_cursor_hotspot_tracker();
-		hotspot_x = amiberry_cursor_hotspot_from_p96_offset(cursorxoffset, w);
-		hotspot_y = amiberry_cursor_hotspot_from_p96_offset(cursoryoffset, h);
+		hotspot_x = amiberry_cursor_hotspot_from_p96_offset(local_cursorxoffset, w);
+		hotspot_y = amiberry_cursor_hotspot_from_p96_offset(local_cursoryoffset, h);
 
-		if (amiberry_cursor_p96_hotspot_needs_tracking(cursorxoffset, cursoryoffset)) {
+		if (amiberry_cursor_p96_hotspot_needs_tracking(local_cursorxoffset, local_cursoryoffset)) {
 			// Track pending shapes independently from the SDL cursor that is still
 			// displayed when P96 does not provide a usable hotspot.
 			const uae_u64 hotspot_signature = amiberry_input_cursor_hotspot_signature(
-				cursor_signature, cursorxoffset, cursoryoffset);
+				cursor_signature, local_cursorxoffset, local_cursoryoffset);
 			auto* hotspot_tracker = amiberry_input_cursor_hotspot_tracker_cache_acquire(
 				&p96_cursor_hotspot_tracker_cache, w, h, hotspot_signature);
 
 			if (amiberry_input_cursor_hotspot_tracker_sample(hotspot_tracker,
 				pointer_valid, vsync_counter, pointer_x, pointer_y,
-				newcursor_x, newcursor_y, w, h, 3, &hotspot_x, &hotspot_y)) {
+				local_newcursor_x, local_newcursor_y, w, h, 3, &hotspot_x, &hotspot_y)) {
 				residual_x = 0;
 				residual_y = 0;
 			}
@@ -2994,11 +3129,12 @@ static uae_u32 setspriteimage(TrapContext *ctx, uaecptr bi)
 	int ret = 0;
 	int w, h;
 
-	cursordeactivate = 0;
-	if (!hwsprite)
-		return 0;
-	xfree (cursordata);
-	cursordata = nullptr;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		cursordeactivate = 0;
+		if (!hwsprite)
+			return 0;
+	}
 	bpp = 4;
 	w = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseWidth);
 	h = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseHeight);
@@ -3006,8 +3142,8 @@ static uae_u32 setspriteimage(TrapContext *ctx, uaecptr bi)
 	// P96 stores these fields as UBYTE but interprets them as signed BYTE
 	// displacements. Keep the raw byte here; hotspot conversion sign-extends it.
 	// Some versions leave them zero, in which case the live tracker can refine it.
-	cursorxoffset = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseXOffset);
-	cursoryoffset = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseYOffset);
+	const int xoffset = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseXOffset);
+	const int yoffset = trap_get_byte(ctx, bi + PSSO_BoardInfo_MouseYOffset);
 #endif
 	flags = trap_get_long(ctx, bi + PSSO_BoardInfo_Flags);
 	hiressprite = 1;
@@ -3016,7 +3152,10 @@ static uae_u32 setspriteimage(TrapContext *ctx, uaecptr bi)
 		hiressprite = 2;
 	if (flags & BIF_BIGSPRITE)
 		doubledsprite = 1;
-	updatesprcolors();
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		updatesprcolors();
+	}
 
 	P96TRACE_SPR ((_T("SetSpriteImage(%08x,%08x,w=%d,h=%d,%d/%d,%08x)\n"),
 		bi, trap_get_long(ctx, bi + PSSO_BoardInfo_MouseImage), w, h,
@@ -3028,14 +3167,24 @@ static uae_u32 setspriteimage(TrapContext *ctx, uaecptr bi)
 	const int datasize = 4 * hiressprite + h * 4 * hiressprite;
 
 	if (!w || !h || iptr == 0 || !valid_address(iptr, datasize)) {
-		cursordeactivate = 1;
+		uae_u8 *old_data = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+			old_data = cursordata;
+			cursordata = nullptr;
+#ifdef AMIBERRY
+			cursorxoffset = xoffset;
+			cursoryoffset = yoffset;
+#endif
+			cursordeactivate = 1;
+		}
+		xfree(old_data);
 		ret = 1;
 		goto end;
 	}
 
 	// Build the full image, then keep what fits the cursor surface.
 	uae_u8 *image = xmalloc(uae_u8, w * h);
-	cursordata = nullptr;
 	for (y = 0, yy = 0; y < h; y++, yy++) {
 		uae_u8 *p = image + w * y;
 		const uae_u8 *pprev = p;
@@ -3065,26 +3214,45 @@ static uae_u32 setspriteimage(TrapContext *ctx, uaecptr bi)
 		}
 	}
 
-	cursorwidth = w;
-	if (cursorwidth > CURSORMAXWIDTH)
-		cursorwidth = CURSORMAXWIDTH;
-	cursorheight = h;
-	if (cursorheight > CURSORMAXHEIGHT)
-		cursorheight = CURSORMAXHEIGHT;
+	int clamped_w = w;
+	if (clamped_w > CURSORMAXWIDTH)
+		clamped_w = CURSORMAXWIDTH;
+	int clamped_h = h;
+	if (clamped_h > CURSORMAXHEIGHT)
+		clamped_h = CURSORMAXHEIGHT;
 	// Readers walk rows of cursorwidth bytes, so store with that stride.
-	cursordata = xcalloc(uae_u8, cursorwidth * cursorheight);
-	if (cursordata) {
-		for (y = 0; y < cursorheight; y++) {
-			memcpy(cursordata + cursorwidth * y, image + w * y, cursorwidth);
+	uae_u8 *new_data = xcalloc(uae_u8, clamped_w * clamped_h);
+	if (new_data) {
+		for (y = 0; y < clamped_h; y++) {
+			memcpy(new_data + clamped_w * y, image + w * y, clamped_w);
 		}
 	}
 	xfree(image);
 
-	createwindowscursor(currprefs.rtgboards[0].monitor_id, 1, 0);
+	uae_u8 *old_data = nullptr;
+	const bool on_main_thread = is_mainthread();
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		old_data = cursordata;
+		cursordata = new_data;
+		cursorwidth = clamped_w;
+		cursorheight = clamped_h;
+#ifdef AMIBERRY
+		cursorxoffset = xoffset;
+		cursoryoffset = yoffset;
+#endif
+		cursorok = TRUE;
+		if (!on_main_thread) {
+			setupcursor_needed = 1;
+		}
+	}
+	xfree(old_data);
 
-	setupcursor ();
+	if (on_main_thread) {
+		createwindowscursor(currprefs.rtgboards[0].monitor_id, 1, 0);
+		setupcursor();
+	}
 	ret = 1;
-	cursorok = TRUE;
 	P96TRACE_SPR ((_T("hardware sprite created\n")));
 	}
 end:
@@ -3136,12 +3304,17 @@ static uae_u32 REGPARAM2 picasso_SetSprite (TrapContext *ctx)
 {
 	uae_u32 result = 0;
 	const uae_u32 activate = trap_get_dreg(ctx, 0);
-	if (!hwsprite)
-		return 0;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		if (!hwsprite)
+			return 0;
+	}
 	if (activate) {
 		picasso_SetSpriteImage (ctx);
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 		cursorvisible = true;
 	} else {
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
 		cursordeactivate = 2;
 	}
 	result = 1;
@@ -3810,9 +3983,12 @@ void picasso96_alloc (TrapContext *ctx)
 static void inituaegfxfuncs (TrapContext *ctx, uaecptr start, uaecptr ABI);
 static void inituaegfx(TrapContext *ctx, uaecptr ABI)
 {
-	cursorvisible = false;
-	cursorok = 0;
-	cursordeactivate = 0;
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		cursorvisible = false;
+		cursorok = 0;
+		cursordeactivate = 0;
+	}
 	write_log (_T("RTG mode mask: %x BI=%08x\n"), currprefs.picasso96_modeflags, ABI);
 	trap_put_word(ctx, ABI + PSSO_BoardInfo_BitsPerCannon, 8);
 	trap_put_word(ctx, ABI + PSSO_BoardInfo_RGBFormats, currprefs.picasso96_modeflags);
@@ -3861,11 +4037,17 @@ static void inituaegfx(TrapContext *ctx, uaecptr ABI)
 #else
 	if (D3D_setcursor && D3D_setcursor(0, -1, -1, -1, -1, 0, 0, false, false) && USE_HARDWARESPRITE && currprefs.rtg_hardwaresprite) {
 #endif
-		hwsprite = 1;
+		{
+			std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+			hwsprite = 1;
+		}
 		flags |= BIF_HARDWARESPRITE;
 		write_log (_T("P96: Hardware sprite support enabled\n"));
 	} else {
-		hwsprite = 0;
+		{
+			std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+			hwsprite = 0;
+		}
 		write_log (_T("P96: Hardware sprite support disabled\n"));
 	}
 	if (currprefs.rtg_hardwareinterrupt && !uaegfx_old)
@@ -6612,7 +6794,8 @@ uae_u8 *uaegfx_getrtgbuffer(const int monid, int *widthp, int *heightp, int *pit
 	dst = xmalloc (uae_u8, width * height * pixbytes);
 	if (!dst)
 		return nullptr;
-	convert[0] = getconvert(state->RGBFormat, pixbytes);
+	// The 15/16-bit table below is R8G8B8A8, so make 24/32-bit match it.
+	convert[0] = host_convert(getconvert(state->RGBFormat, pixbytes), RGBFB_R8G8B8A8);
 	convert[1] = convert[0];
 	alloc_colors_picasso(8, 8, 8, 0, 8, 16, state->RGBFormat, p96_rgbx16);
 
@@ -6707,8 +6890,13 @@ struct vram_shadow {
 };
 static vram_shadow vram_shadows[MAX_RTG_BOARDS][2];
 
-static bool jit_direct_vram_stores_possible()
+static bool direct_vram_stores_possible()
 {
+#ifdef WITH_PPC
+	// QEMU PPC maps RTG VRAM directly because the banks lack ABFLAG_PPCIOSPACE.
+	if (ppc_state)
+		return true;
+#endif
 #ifdef JIT
 	return currprefs.cachesize > 0 && canbang
 		&& (!currprefs.comptrustbyte || !currprefs.comptrustword
@@ -6895,7 +7083,7 @@ static void picasso_flushpixels(int index, uae_u8 *src, int off, bool render)
 				// and leave it stale.
 				if (split == 0) {
 					partial_gwwcnt = picasso_getwritewatch(index, off, (uae_u8***)&gwwbuf[index], &src_start[split]);
-					if (partial_gwwcnt >= 0 && jit_direct_vram_stores_possible()) {
+					if (partial_gwwcnt >= 0 && direct_vram_stores_possible()) {
 						const int drained = partial_gwwcnt;
 						for (int region = 0; region < 2 && src_start[region]; region++) {
 							partial_gwwcnt = queue_unmarked_vram_pages(index, region, src_start[region], src_end[region], drained, partial_gwwcnt);
@@ -7750,7 +7938,7 @@ static uae_u32 REGPARAM2 picasso_CreateFeature(TrapContext *ctx)
 	overlay_src_height = src_height;
 	overlay_vram = vram;
 	overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-	overlay_convert = getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes);
+	set_overlay_convert();
 	if (!p96_rgbx16_ovl)
 		p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 	int of = static_cast<int>(overlay_format);
@@ -8263,7 +8451,7 @@ void restore_p96_finish ()
 
 		if (overlay_vram) {
 			overlay_vram_offset = static_cast<int>(overlay_vram - gfxmem_banks[0]->start);
-			overlay_convert = getconvert(static_cast<int>(overlay_format), picasso_vidinfo[0].pixbytes);
+			set_overlay_convert();
 			if (!p96_rgbx16_ovl)
 				p96_rgbx16_ovl = xcalloc(uae_u32, 65536);
 			alloc_colors_picasso(8, 8, 8, 0, 8, 16, overlay_format, p96_rgbx16_ovl);
@@ -8295,8 +8483,11 @@ uae_u8 *restore_p96 (uae_u8 *src)
 		return src;
 	InitPicasso96(0);
 	p96_restored_flags = flags = restore_u32 ();
-	hwsprite = !!(flags & 8);
-	cursorvisible = !!(flags & 16);
+	{
+		std::lock_guard<std::mutex> lock(cursor_overlay_mutex);
+		hwsprite = !!(flags & 8);
+		cursorvisible = !!(flags & 16);
+	}
 	init_picasso_screen_called = 0;
 	set_gc_called = !!(flags & 2);
 	vidinfo->set_panning_called = !!(flags & 4);

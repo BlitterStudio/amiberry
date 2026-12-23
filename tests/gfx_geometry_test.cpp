@@ -532,8 +532,23 @@ static void test_osk_dock_top_aligns_tall_picture_and_never_moves_down()
 		0, 10, 1600, 400, "a picture already above the keyboard must not move down");
 }
 
+static void test_auto_crop_zoom_preserves_content_and_stays_inside_frame()
+{
+	expect_rect_eq(amiberry_gfx_limit_auto_crop_zoom({300, 240, 40, 20}, 640, 500),
+		215, 168, 211, 165, "a tiny picture expands around its center");
+	expect_rect_eq(amiberry_gfx_limit_auto_crop_zoom({620, 0, 20, 200}, 640, 500),
+		429, 0, 211, 200, "a narrow picture at the edge expands inward only");
+	expect_rect_eq(amiberry_gfx_limit_auto_crop_zoom({5, 490, 400, 10}, 640, 500),
+		5, 335, 400, 165, "a short picture at the bottom expands inward only");
+	expect_rect_eq(amiberry_gfx_limit_auto_crop_zoom({20, 10, 400, 300}, 640, 500),
+		20, 10, 400, 300, "a normal crop is unchanged");
+	expect_rect_eq(amiberry_gfx_limit_auto_crop_zoom({0, 0, 0, 0}, 640, 500),
+		0, 0, 0, 0, "an empty crop stays empty");
+}
+
 int main()
 {
+	test_auto_crop_zoom_preserves_content_and_stays_inside_frame();
 	test_ntsc_integer_scaling_without_aspect_uses_crop_geometry();
 	test_ntsc_aspect_correction_applies_only_when_requested();
 	test_uncorrected_crop_keeps_its_own_aspect();

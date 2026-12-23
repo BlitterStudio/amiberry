@@ -100,6 +100,10 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         mHeight = 1.0f;
 
         mIsSurfaceReady = false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            // We can use CapturedPointerListener and avoid many shenanigans and problems
+            setOnCapturedPointerListener((View.OnCapturedPointerListener)SDLActivity.getMotionListener());
+        }
     }
 
     protected void handlePause() {

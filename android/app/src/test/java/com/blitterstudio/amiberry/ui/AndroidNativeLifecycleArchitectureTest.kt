@@ -10,7 +10,9 @@ class AndroidNativeLifecycleArchitectureTest {
 	@Test
 	fun `android native clean exit preserves session marker for Kotlin recovery`() {
 		val amiberryCpp = File("../../src/osdep/amiberry.cpp").readText()
-		val targetQuit = Regex("""void target_quit\(\)[\s\S]*?#endif""")
+		// The whole function, up to its closing brace in column 0: it holds
+		// more than one #ifdef block.
+		val targetQuit = Regex("""void target_quit\(\)\s*\{[\s\S]*?\n\}""")
 			.find(amiberryCpp)
 			?.value
 			.orEmpty()

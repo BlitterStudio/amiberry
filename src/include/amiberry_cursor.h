@@ -88,6 +88,17 @@ static inline bool amiberry_cursor_rtg_needs_separate_sprite(bool rtg_hardware_s
 	return rtg_hardware_sprite || host_only_cursor;
 }
 
+// Whether the RTG cursor must be set up again. Each cursor mode updates
+// only its own cursor (Host Only the SDL cursor, otherwise the overlay
+// surface), so a switch between them leaves the other one stale.
+static inline bool amiberry_cursor_rtg_setup_needed(bool host_only, bool previous_host_only,
+	bool host_cursor_exists, bool overlay_surface_exists)
+{
+	if (host_only != previous_host_only)
+		return true;
+	return host_only ? !host_cursor_exists : !overlay_surface_exists;
+}
+
 static inline std::uint16_t amiberry_cursor_rtg_softsprite_fallback_mask()
 {
 	return 0;

@@ -1,6 +1,6 @@
 # QEMU-UAE PPC Plugin
 
-Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.4 plus the UAE PPC patch deck. The plugin is loaded at runtime, so Amiberry can keep the emulator core and the QEMU-derived code in separate build and release pipelines.
+Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.2.0 plus the UAE PPC patch deck. The plugin is loaded at runtime, so Amiberry can keep the emulator core and the QEMU-derived code in separate build and release pipelines.
 
 ## Architecture
 
@@ -11,7 +11,7 @@ Amiberry PPC emulation uses an external `qemu-uae` plugin built from QEMU 11.1.4
 
 ## Plugin Source
 
-The [QEMU-UAE plugin repository](https://github.com/BlitterStudio/amiberry-qemu-uae) applies its PPC patch deck to the official QEMU 11.1.4 source. Amiberry CI and AppImage builds use [v11.1.4-amiberry.2](https://github.com/BlitterStudio/amiberry-qemu-uae/releases/tag/v11.1.4-amiberry.2), which includes the WinUAE PPC optimizations and fixes a hang when the guest reboots while Amiberry is trying to pause it.
+Amiberry CI and AppImage builds use [v11.2.0-amiberry.1](https://github.com/BlitterStudio/amiberry-qemu-uae/releases/tag/v11.2.0-amiberry.1). This release includes WinUAE fixes for Blizzard PPC boot, MorphOS SCSI initialization, iFUSION and code rewritten through RAM aliases. It retains the fixes for rebooting during a host pause and waking an idle PPC after the m68k rewrites its code.
 
 The patch deck descends from:
 

@@ -869,6 +869,17 @@ static inline size_t amiberry_auto_crop_exclude_surface_background(
 	return excluded_pixels;
 }
 
+// Outside-content thresholds are given in lores single-line pixels. The surface
+// holds 1 << hres columns per lores pixel and 1 << vres rows per scanline, so
+// scale them to keep one Amiga scanline of border colour change (a copper
+// split, #2890) below the threshold in every render mode. hres is clamped to
+// RES_LORES..RES_SUPERHIRES and vres to VRES_NONDOUBLE..VRES_DOUBLE.
+static inline int amiberry_auto_crop_surface_pixels(const int lores_pixels,
+	const int hres, const int vres)
+{
+	return lores_pixels << (std::clamp(hres, 0, 2) + std::clamp(vres, 0, 1));
+}
+
 static inline bool amiberry_auto_crop_expand_to_visible_content(
 	const AmiberryAutoCropPixelBuffer& buffer, const int min_outside_pixels,
 	const bool interlaced, AmiberryAutoCropRect& crop,

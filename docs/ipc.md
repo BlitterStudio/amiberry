@@ -1,8 +1,8 @@
 # IPC controller interface
 
 Amiberry exposes a line-oriented local control socket when it is built with
-`USE_IPC_SOCKET=ON`. On Linux and macOS it is a Unix-domain socket; on Windows
-it is a named pipe. It is used by controller software such as the
+`USE_IPC_SOCKET=ON`. On Linux, macOS and other Unix-like hosts it is a
+Unix-domain socket; on Windows it is a named pipe. It is used by controller software such as the
 [Amiberry MCP server](https://github.com/BlitterStudio/amiberry-mcp-server),
 which presents stable, action-level MCP tools and HTTP endpoints.
 
@@ -14,7 +14,7 @@ public automation API.
 
 ## Transport
 
-On Linux and macOS the first instance listens on
+On Unix-like hosts the first instance listens on
 `$XDG_RUNTIME_DIR/amiberry.sock`, or `/tmp/amiberry.sock` when
 `XDG_RUNTIME_DIR` is not set. Further instances use `amiberry_1.sock` through
 `amiberry_9.sock` in the same directory.
@@ -452,8 +452,8 @@ hotkey button held (`hotkey`):
 Host settings are the Global Settings panel (`amiberry.conf`), process-wide
 rather than part of a configuration. The list depends on the build: the
 ImGui GUI's own settings (`Quickstart`, `gui_layout_scale`, `gui_theme`, …)
-are absent from builds without ImGui (the native Apple apps, and Android,
-whose IPC socket is off anyway), `use_adpf`
+are absent from builds without ImGui (the native Apple apps, the native
+Windows UI build, and Android, whose IPC socket is off anyway), `use_adpf`
 exists only on Android, and the update settings are absent from iOS and Mac
 App Store builds:
 
@@ -526,6 +526,9 @@ frames, so it is also accepted when the CPU is not threaded.
 Use `SAVESTATE` and `LOADSTATE`. Note that `SAVESTATE` and `QUICKSAVE` are
 refused while the CPU is stopped by the debugger (native or GDB); resume
 execution or `PAUSE` first so the snapshot is taken at a clean frame boundary.
+`QUIT` is accepted during a stop; with `statefile_quit` set, the emulation
+runs to the next frame start before that file is written, so it holds a state
+up to one frame later than the stop.
 `input sequence` is refused. Its steps advance from the frame hook only while
 a GDB client is connected. Use `input event`.
 

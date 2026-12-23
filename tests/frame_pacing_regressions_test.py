@@ -17,6 +17,8 @@ class FramePacingProductionTest(unittest.TestCase):
         wait = source[start:end]
         advance = source[source.index("\t\tvsyncmintime = curr_time;", end):
                          source.index("\n\t\tif (frame_rendered)", end)]
+        split = source.index("\t\tvsynctimeperline = (vstb - t", end)
+        line_budget = source[split:source.index("\n\t\tframe_shown", split)]
         fixture = r"""
 #include <cassert>
 #include <cstdint>
@@ -25,7 +27,7 @@ class FramePacingProductionTest(unittest.TestCase):
 #define AMIBERRY 1
 using frame_time_t = int64_t;
 static constexpr int64_t syncbase = 1000000;
-static struct { bool turbo_emulation = false; } currprefs;
+static struct { bool turbo_emulation, cpu_memory_cycle_exact; } currprefs;
 static bool cpu_threaded_run;
 static int64_t now, deadline;
 static int sleeps, audio_calls, rtg_calls, audio_cost, overshoot;
@@ -51,20 +53,22 @@ static void production_wait() {
         fixture += wait
         fixture += r"""
 }
-static void advance_deadline(frame_time_t vstb) {
+static frame_time_t advance_deadline(frame_time_t vstb, frame_time_t t = 0) {
     const frame_time_t curr_time = now;
-    frame_time_t vsyncmintime, vsyncmaxtime;
+    frame_time_t vsyncmintime, vsyncmaxtime, vsynctimeperline;
+    constexpr int FRAMEWAIT_SPLIT = 4;
     auto& vsyncwaittime = deadline;
 """
-        fixture += advance
+        fixture += advance + line_budget
         fixture += r"""
     assert(vsyncmintime == now && vsyncmaxtime == deadline);
+    return vsynctimeperline;
 }
 static void reset(int period) {
     now = 0; deadline = period;
     sleeps = audio_calls = rtg_calls = audio_cost = overshoot = 0;
     sleep_fails = false;
-    currprefs.turbo_emulation = false;
+    currprefs = {};
     cpu_threaded_run = false;
 }
 int main() {
@@ -139,6 +143,23 @@ int main() {
         now = deadline + 500;
         advance_deadline(1000);
         assert(deadline == now + 1000);
+
+        // A cycle-exact CPU keeps PAL/NTSC on cadence after a scheduler stall.
+        reset(period);
+        currprefs.cpu_memory_cycle_exact = true;
+        now = deadline + 5000;
+        assert(advance_deadline(period, 300) == (period - 5000 - 300) / 4);
+        assert(deadline == 2 * period);
+
+        // If a frame was missed, catch up without a negative line budget.
+        now = deadline + 2 * period;
+        assert(advance_deadline(period) == 1);
+        assert(deadline == 3 * period);
+
+        // A host clock discontinuity is not time to catch up.
+        now = deadline + syncbase;
+        assert(advance_deadline(period) == period / 4);
+        assert(deadline == now + period);
     }
     std::cout << "Production frame pacing tests passed\n";
 }

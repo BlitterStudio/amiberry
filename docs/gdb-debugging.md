@@ -41,15 +41,15 @@ configuration to keep it.
 `WinUAE GDB: listening on 127.0.0.1:<port>` when the server starts.
 
 The standalone application and libretro core build the server when both
-`DEBUGGER` and `GDBSERVER` are defined. Both poll it from `handle_events()`.
+`DEBUGGER` and `GDBSERVER` are defined. Both call `gdb_server_poll()` from
+`handle_events()`, so the server never accesses emulated state from a socket
+thread.
 
 While the server is enabled, the CPU emulation runs on the main thread
-instead of a CPU thread of its own (see `docs/cpu-threading.md`). Enabling it
-at run time restarts the CPU loop that way before the server listens.
+instead of a CPU thread of its own (see [Multi-threaded CPU](cpu-threading.md)).
+Enabling it at run time restarts the CPU loop that way before the server
+listens.
 
-
-`gdb_server_poll()` runs from Amiberry's `handle_events()` loop. It never
-accesses emulated state from a socket thread.
 The server listens on `127.0.0.1` only and accepts one client at a time. It is
 unauthenticated: any local process that connects gets full control of the
 guest. When it is enabled but no client is attached, the only cost is a
@@ -181,3 +181,16 @@ conditions, exception selection, entry state, history recording, the watch
 event log, captured output, and held input. Breakpoints and watchpoints set
 from Amiberry's own debugger stay in place. A hard reset of the emulated
 machine closes the connection.
+
+## Quitting while stopped
+
+A state file describes the machine at the start of a frame, so every save is
+taken there. If Amiberry quits while a client holds the CPU stopped and
+`statefile_quit` is set, the emulation leaves the stop, runs the rest of the
+current frame and writes the file at the next frame start. The saved CPU and
+memory state is then up to one frame later than the state the client last
+read. The same applies to a stop in Amiberry's own debugger.
+
+To keep a state that matches what the client shows, use `monitor checkpoint
+save` before quitting: it stops again right after the save, so the registers
+and memory read afterwards are the ones in the file.

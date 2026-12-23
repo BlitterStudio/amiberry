@@ -545,12 +545,17 @@ static bool SDLCALL android_touch_event_filter(void*, SDL_Event* event)
 	case SDL_EVENT_WILL_ENTER_BACKGROUND:
 	case SDL_EVENT_DID_ENTER_BACKGROUND:
 	case SDL_EVENT_WILL_ENTER_FOREGROUND:
-	case SDL_EVENT_DID_ENTER_FOREGROUND:
 	case SDL_EVENT_WINDOW_FOCUS_LOST:
 	case SDL_EVENT_WINDOW_MINIMIZED:
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 		amiberry_android_clear_gui_swipe_filter();
 		android_touch_neutralization_pending.store(true, std::memory_order_release);
+		break;
+	case SDL_EVENT_DID_ENTER_FOREGROUND:
+		amiberry_android_clear_gui_swipe_filter();
+		android_touch_neutralization_pending.store(true, std::memory_order_release);
+		for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+			amiberry_mark_rtg_full_render(&AMonitors[i]);
 		break;
 	case SDL_EVENT_FINGER_CANCELED:
 		android_touch_neutralization_pending.store(true, std::memory_order_release);
@@ -560,6 +565,79 @@ static bool SDLCALL android_touch_event_filter(void*, SDL_Event* event)
 	}
 	return true;
 }
+#endif
+
+#if defined(_WIN32) && !defined(LIBRETRO)
+namespace {
+
+bool windows_clock_sync_pending;
+
+class WindowsResumeNotifications
+{
+	using RegisterNotification = HPOWERNOTIFY (WINAPI*)(HANDLE, DWORD);
+	using UnregisterNotification = BOOL (WINAPI*)(HPOWERNOTIFY);
+
+	static constexpr wchar_t class_name[] = L"AmiberryPowerNotifications";
+	const HINSTANCE instance = GetModuleHandleW(nullptr);
+	ATOM window_class = 0;
+	HWND window = nullptr;
+	HPOWERNOTIFY notification = nullptr;
+	UnregisterNotification unregister_notification = nullptr;
+
+	static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+	{
+		if (message == WM_POWERBROADCAST && wparam == PBT_APMRESUMEAUTOMATIC) {
+			// setsystime() touches guest state; defer it to the emulation loop.
+			windows_clock_sync_pending = true;
+			return TRUE;
+		}
+		return DefWindowProcW(hwnd, message, wparam, lparam);
+	}
+
+public:
+	WindowsResumeNotifications()
+	{
+		const auto user32 = GetModuleHandleW(L"user32.dll");
+		const auto register_notification = reinterpret_cast<RegisterNotification>(
+			GetProcAddress(user32, "RegisterSuspendResumeNotification"));
+		unregister_notification = reinterpret_cast<UnregisterNotification>(
+			GetProcAddress(user32, "UnregisterSuspendResumeNotification"));
+		if (!register_notification || !unregister_notification)
+			return;
+
+		// SDL dispatches messages for all windows on this thread. A dedicated
+		// recipient stays registered when the emulation window is minimized or recreated,
+		// and handles sent messages that bypass SDL's message hook.
+		WNDCLASSW cls{};
+		cls.hInstance = instance;
+		cls.lpszClassName = class_name;
+		cls.lpfnWndProc = window_proc;
+		window_class = RegisterClassW(&cls);
+		if (window_class)
+			window = CreateWindowExW(0, class_name, nullptr, 0, 0, 0, 0, 0,
+				HWND_MESSAGE, nullptr, instance, nullptr);
+		if (window)
+			notification = register_notification(window, DEVICE_NOTIFY_WINDOW_HANDLE);
+		if (!notification)
+			write_log("Could not register Windows resume notifications (error %lu).\n", GetLastError());
+	}
+
+	WindowsResumeNotifications(const WindowsResumeNotifications&) = delete;
+	WindowsResumeNotifications& operator=(const WindowsResumeNotifications&) = delete;
+
+	~WindowsResumeNotifications()
+	{
+		if (notification)
+			unregister_notification(notification);
+		if (window)
+			DestroyWindow(window);
+		if (window_class)
+			UnregisterClassW(class_name, instance);
+		windows_clock_sync_pending = false;
+	}
+};
+
+} // namespace
 #endif
 
 static void neutralize_touch_controls()
@@ -620,6 +698,8 @@ static void apply_app_lifecycle_event(Uint32 type)
 		break;
 	case SDL_EVENT_DID_ENTER_FOREGROUND:
 		neutralize_touch_controls();
+		for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+			amiberry_mark_rtg_full_render(&AMonitors[i]);
 		if (background_pause.active) {
 			background_pause.active = false;
 			// Only the pause this set ends (not the settings UI's, say).
@@ -2893,10 +2973,11 @@ static void handle_minimized_event(const AmigaMonitor* mon)
 	}
 }
 
-static void handle_restored_event(const AmigaMonitor* mon)
+static void handle_restored_event(AmigaMonitor* mon)
 {
 	amiberry_active(mon, minimized);
 	unsetminimized(mon->monitor_id);
+	amiberry_mark_rtg_full_render(mon);
 }
 
 static void handle_moved_event(AmigaMonitor* mon)
@@ -2941,6 +3022,7 @@ static void handle_resized_event(AmigaMonitor* mon, int width, int height)
 		renderer->refresh_scaling_after_resize(mon->monitor_id);
 	// A running machine presents its next frame at the new size; a paused one
 	// has none coming, so repaint the retained frame now.
+	amiberry_mark_rtg_full_render(mon);
 	if (pause_emulation)
 		redraw_display(mon->monitor_id);
 }
@@ -3004,6 +3086,13 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 	case SDL_EVENT_WINDOW_RESTORED:
 		handle_restored_event(mon);
 		break;
+#ifndef LIBRETRO
+	case SDL_EVENT_WINDOW_EXPOSED:
+	case SDL_EVENT_WINDOW_SHOWN:
+	case SDL_EVENT_WINDOW_MAXIMIZED:
+		amiberry_mark_rtg_full_render(mon);
+		break;
+#endif
 	case SDL_EVENT_WINDOW_MOVED:
 		handle_moved_event(mon);
 		break;
@@ -3013,6 +3102,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 		// decision to re-probe against the new display's refresh rate.
 		amiberry_hw_vsync_pacing_invalidate();
 		amiberry_gui_geometry_invalidate(mon->monitor_id);
+		amiberry_mark_rtg_full_render(mon);
 		break;
 #endif
 	case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
@@ -3039,6 +3129,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 			*p = GFX_FULLWINDOW;
 			set_config_changed();
 		}
+		amiberry_mark_rtg_full_render(mon);
 		break;
 	}
 	case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
@@ -3052,6 +3143,7 @@ static void handle_window_event(const SDL_Event& event, AmigaMonitor* mon)
 			*p = GFX_WINDOW;
 			set_config_changed();
 		}
+		amiberry_mark_rtg_full_render(mon);
 		break;
 	}
 	case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
@@ -4455,6 +4547,12 @@ static void process_event(const SDL_Event& event)
 			// move or the Amiga target refresh to change.
 			amiberry_hw_vsync_pacing_invalidate();
 			break;
+
+		case SDL_EVENT_RENDER_TARGETS_RESET:
+		case SDL_EVENT_RENDER_DEVICE_RESET:
+			for (int i = 0; i < MAX_AMIGAMONITORS; ++i)
+				amiberry_mark_rtg_full_render(&AMonitors[i]);
+			break;
 #endif
 
 		case SDL_EVENT_JOYSTICK_ADDED:
@@ -4807,6 +4905,13 @@ bool handle_events()
 		sound_closed = 0;
 		was_paused = 0;
 	}
+#if defined(_WIN32) && !defined(LIBRETRO)
+	if (is_mainthread() && windows_clock_sync_pending) {
+		windows_clock_sync_pending = false;
+		if (!quit_program)
+			setsystime();
+	}
+#endif
 	// Insert a 10ms delay to prevent 100% CPU usage
 	if (pause_emulation && osdep_platform_should_delay_on_pause())
 		SDL_Delay(10);
@@ -6603,6 +6708,12 @@ void target_default_options(uae_prefs* p, const int type)
 	if (amiberry_options.default_stereo_separation >= 0 && amiberry_options.default_stereo_separation <= 10)
 		p->sound_stereo_separation = amiberry_options.default_stereo_separation;
 
+	// Full volume (0) is what a fresh configuration already has. Leaving it
+	// alone keeps a volume set by hand when a preset or WHDLoad title is
+	// picked, as built_in_prefs() runs this over the current preferences.
+	if (amiberry_options.default_sound_volume > 0 && amiberry_options.default_sound_volume <= 100)
+		p->sound_volume_master = amiberry_options.default_sound_volume;
+
 	if (amiberry_options.default_sound_buffer > 0 && amiberry_options.default_sound_buffer <= 65536)
 		p->sound_maxbsiz = amiberry_options.default_sound_buffer;
 
@@ -8222,6 +8333,9 @@ static bool write_amiberry_settings()
 	// Default Stereo Separation
 	write_int_option("default_stereo_separation", amiberry_options.default_stereo_separation);
 
+	// Default master volume, as attenuation (0 = full volume, 100 = silent)
+	write_int_option("default_sound_volume", amiberry_options.default_sound_volume);
+
 	// Default Sound Frequency
 	write_int_option("default_sound_frequency", amiberry_options.default_sound_frequency);
 
@@ -8742,6 +8856,7 @@ static int parse_amiberry_settings_line(const char *path, char *linea)
 		amiberry_options.default_fullscreen_mode = amiberry_normalize_gfx_fullscreen_mode(
 			amiberry_options.default_fullscreen_mode);
 		ret |= cfgfile_intval(option, value, "default_stereo_separation", &amiberry_options.default_stereo_separation, 1);
+		ret |= cfgfile_intval(option, value, "default_sound_volume", &amiberry_options.default_sound_volume, 1);
 		ret |= cfgfile_intval(option, value, "default_sound_buffer", &amiberry_options.default_sound_buffer, 1);
 		ret |= cfgfile_intval(option, value, "default_sound_frequency", &amiberry_options.default_sound_frequency, 1);
 		ret |= cfgfile_intval(option, value, "default_joystick_deadzone", &amiberry_options.default_joystick_deadzone, 1);
@@ -14787,7 +14902,12 @@ int amiberry_main(int argc, char* argv[])
 #endif
 	enummidiports();
 
-	osdep_platform_call_real_main(argc, argv);
+	{
+#if defined(_WIN32) && !defined(LIBRETRO)
+		const WindowsResumeNotifications resume_notifications;
+#endif
+		osdep_platform_call_real_main(argc, argv);
+	}
 
 #ifdef USE_GPIOD
 #if defined(GPIOD_VERSION_MAJOR) && GPIOD_VERSION_MAJOR >= 2

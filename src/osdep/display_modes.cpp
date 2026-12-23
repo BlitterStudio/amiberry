@@ -27,7 +27,12 @@
 // ---------------------------------------------------------------------------
 
 int deskhz;
-bool calculated_scanline = false;
+// There is no hardware scanline source: target_get_display_scanline2() derives
+// the position from wait_vblank_timestamp, which only some renderers refresh
+// and which never wraps per frame. Spin calibration needs a wrapping beam
+// position; against this monotonic estimate its unbounded loops hang the main
+// thread once more than one frame has passed since the timestamp.
+bool calculated_scanline = true;
 
 // ---------------------------------------------------------------------------
 // Externs from amiberry_gfx.cpp and other TUs

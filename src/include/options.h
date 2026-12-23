@@ -576,7 +576,7 @@ struct whdload_custom
 	/**
 	 * \brief The type of the custom field: None, Boolean, Bit or List
 	 */
-	custom_type type;
+	custom_type type = none;
 	/**
 	 * \brief Caption for this custom field function. Used in the label which describes what this option does
 	 */
@@ -1545,6 +1545,8 @@ struct amiberry_options
 	int default_height = 568;
 	int default_fullscreen_mode = 0;
 	int default_stereo_separation = 7;
+	// Attenuation, as uae_prefs::sound_volume_master: 0 is full volume, 100 silent.
+	int default_sound_volume = 0;
 #ifdef __ANDROID__
 	int default_sound_buffer = ANDROID_DEFAULT_SOUND_BUFFER;
 	int default_sound_frequency = ANDROID_DEFAULT_SOUND_FREQUENCY;

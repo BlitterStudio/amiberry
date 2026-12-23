@@ -43,12 +43,14 @@ def check(name, condition, detail=""):
 
 
 class Emulator:
-    def __init__(self, binary, env, model="A500", options=(), host_options=()):
+    def __init__(self, binary, env, model="A500", options=(), *, log_file=None):
         self.output = []
         extra = [arg for option in options for arg in ("-s", option)]
-        extra.extend(arg for option in host_options for arg in ("-o", option))
+        # Windows GUI builds write --log to a console, not redirected stdout.
+        logging = ["--log"] if log_file is None else [
+            "-o", "write_logfile=yes", "-o", f"logfile_path={log_file}"]
         self.proc = subprocess.Popen(
-            [binary, "--model", model, *extra, "-G", "--log"], env=env,
+            [binary, "--model", model, *extra, "-G", *logging], env=env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         threading.Thread(target=self._drain, daemon=True).start()
         deadline = time.monotonic() + 60
@@ -669,10 +671,13 @@ def main():
         check("SEND_KEY press under the settings UI is refused",
               reply == "ERROR\tThe settings UI is open", reply)
         check("SEND_KEY release under the settings UI", control.request("SEND_KEY\t69\t0") == "OK")
-        check("RESET closes the settings UI (key checks)", control.request("RESET") == "OK")
+        reply = control.request("RESET")
+        check("RESET accepted (key checks)", reply == "OK", reply)
         deadline = time.monotonic() + 5
         while "Paused=false" not in control.request("GET_STATUS") and time.monotonic() < deadline:
             time.sleep(0.05)
+        check("RESET leaves settings and resumes emulation (key checks)",
+              "Paused=false" in control.request("GET_STATUS"))
 
         # OPEN_SETTINGS opens the settings UI at the next frame. It holds the
         # emulation paused, IPC keeps answering, and a reset (an emulation
@@ -687,7 +692,8 @@ def main():
                   "Paused=true" in control.request("GET_STATUS"))
             check(f"OPEN_SETTINGS while it is open changes nothing (round {round_})",
                   control.request("OPEN_SETTINGS") == "OK")
-            check(f"RESET from IPC closes the settings UI (round {round_})", control.request("RESET") == "OK")
+            reply = control.request("RESET")
+            check(f"RESET accepted from settings (round {round_})", reply == "OK", reply)
             deadline = time.monotonic() + 5
             while "Paused=false" not in control.request("GET_STATUS") and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -708,7 +714,8 @@ def main():
             reply = control.request("CHOOSE_MEDIA\tCD")
             check("CHOOSE_MEDIA while a requester is open is refused",
                   reply == "ERROR\tThe settings UI is open", reply)
-            check("RESET closes the requester", control.request("RESET") == "OK")
+            reply = control.request("RESET")
+            check("RESET accepted from the requester", reply == "OK", reply)
             deadline = time.monotonic() + 5
             while "Paused=false" not in control.request("GET_STATUS") and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -740,7 +747,7 @@ def main():
 
 def check_external_hardfile_states(binary, env, work):
     log_path = os.path.join(work, "external-state.log")
-    emu = Emulator(binary, env, host_options=("write_logfile=yes", f"logfile_path={log_path}"))
+    emu = Emulator(binary, env, log_file=log_path)
 
     def log_text():
         with open(log_path, encoding="utf-8", errors="replace") as f:

@@ -320,7 +320,7 @@ void check_admission_and_lifetime()
 	check_capabilities(mail, true);
 	mail.call(ring_acquire, acquire_request(1, codec | idle_paused), 48, bad_request);
 	mail.call(ring_acquire, acquire_request(1, source_s16be), 48, bad_request);
-	mail.call(ring_acquire, acquire_request(1, source_rate, 22050), 48, bad_request);
+	mail.call(ring_acquire, acquire_request(1, source_rate, 11025), 48, bad_request);
 	assert(mail.sdk.set_legacy_audio_playback(true));
 	mail.call(ring_acquire, acquire_request(1, source_rate | idle_paused, 44100), 48, busy);
 	mail.sdk.set_legacy_audio_playback(false);
@@ -338,7 +338,7 @@ void check_admission_and_lifetime()
 	mail.release(one);
 	assert(mail.state(1).state == free_slot);
 
-	for (uint32_t rate : {8000u, 12000u, 24000u, 32000u, 48000u}) {
+	for (uint32_t rate : {8000u, 12000u, 16000u, 22050u, 24000u, 32000u, 48000u}) {
 		const auto current = mail.acquire(1, source_rate, rate);
 		assert(current.generation != one.generation);
 		mail.release(one); // A stale release must not affect the current lease.

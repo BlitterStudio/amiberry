@@ -3,6 +3,7 @@
 #include <string>
 #include "imgui_panels.h"
 #include "options.h"
+#include "parallel.h"
 #include "file_dialog.h"
 #include "gui/gui_handling.h"
 #include "uae.h"
@@ -126,6 +127,12 @@ void render_panel_io()
 	std::string printer_path;
 	if (ConsumeDirDialogResultKey(PRINTER_FILE_DIALOG_KEY, printer_path) && !printer_path.empty())
 		put("amiberry.parallel_port:folder", printer_path);
+
+	ImGui::BeginDisabled(!print_to_file || !isprinteropen());
+	if (AmigaButton("Flush Print Job", ImVec2(BUTTON_WIDTH * 2.0f, BUTTON_HEIGHT)))
+		flushprinter();
+	ImGui::EndDisabled();
+	ShowHelpMarker("Finish the current print file now; the next print job starts a new one. This also happens by itself once the Amiga stops printing for a few seconds");
 	ImGui::Spacing();
 
 	ImGui::AlignTextToFramePadding();

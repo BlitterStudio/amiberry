@@ -56,13 +56,15 @@ public:
 
 	// --- Frame rendering ---
 	virtual bool render_frame(int monid, int mode, int immediate) = 0;
-	virtual void present_frame(int monid, int mode) = 0;
+	virtual bool present_frame(int monid, int mode) = 0;
+	virtual bool needs_present_retry() const { return false; }
 
 	// --- Shader management (default: no-op for non-GL backends) ---
 	virtual void destroy_shaders() {}
 	virtual void clear_shader_cache() {}
 	virtual void reset_state() {}
 	virtual bool has_valid_shader() const { return true; }
+	virtual bool has_active_shader(int /*monid*/) const { return false; }
 	virtual bool has_shader_parameters() const { return false; }
 
 	// --- Bezel overlay (default: no-op for non-GL backends) ---

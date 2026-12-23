@@ -4,6 +4,7 @@ We'd be really happy to get more people involved in the project! If you want to 
 
 If you haven't already, come find us in one of these platforms:
 
+* [Amiberry Discord server](https://discord.gg/wWndKTGpGV)
 * [Amiberry Facebook page](https://fb.me/amiberry.emulator)
 
 ## If you found a bug
@@ -24,7 +25,7 @@ the source of the problem and find a solution in the best way possible.
 
 * Ensure the PR description clearly describes the problem and solution. Include the relevant issue number if applicable.
 
-* Please use the relevant **pull request template** when submitting a PR.
+* Please use the **pull request template** when submitting a PR.
 
 * Please ensure that all your commits are atomic (one feature per commit).
 
@@ -40,13 +41,59 @@ might be that it's something quite easy to implement.
 * Please do not open an issue on Github until you have collected positive feedback about the change. Someone else might already be working
 on something similar, or perhaps this change could create a problem you haven't predicted.
 
+## Dependency updates
+
+* Renovate opens pull requests for the pinned dependencies every Monday: SDL3 and SDL3_image, the libraries
+`cmake/Dependencies.cmake` fetches from GitHub, FFmpeg and OpenSSL for the macOS builds from source, the Windows
+llvm-mingw toolchain, the QEMU-UAE plugin release in the CI workflow and download scripts, zlib for the libretro
+aarch64 cross build, the GitHub Actions, the Android Gradle dependencies and the git submodules. `renovate.json`
+lists them. Major updates wait for approval on the dependency dashboard issue. Runner labels and container images
+are not updated.
+
+* A few pins carry a checksum and are updated by hand: mpg123 and libmpeg2 in `cmake/Dependencies.cmake`, the
+SDL3_image tarball and libserialport source RPM in the AlmaLinux job, and the AppImage tools and QEMU-UAE plugin
+archives in `packaging/appimage/dependencies.env`.
+
+## Regression checks
+
+`tests/run_tests.sh` runs the test suite. Pass a built binary (`tests/run_tests.sh build/amiberry`) to also run
+the tests that start the emulator.
+
+These checks need no Kickstart ROMs or disk images:
+
+```sh
+bash tests/test_amitorture_regressions.sh  # CPU flags and exception frames, CIA timers, events, 68030 ATC,
+                                           # sprites, AGA collisions, RTC (the x86 JIT flag check runs on x86-64 only)
+bash tests/test_frame_pacing.sh            # frame pacing, scheduler overshoot margins, PAL/NTSC deadlines
+python3 tests/fpu_exception_regressions_test.py
+python3 tests/fpu_frame_regressions_test.py
+python3 tests/fpu_jit_compiler_regressions_test.py
+```
+
+These run a built emulator on a synthetic ROM and compare the interpreter with the JIT: FPU condition
+predicates and integer CCR preservation, and FMOVECR and FMOVE/FMOVEM loads in every rounding mode.
+
+```sh
+python3 tests/fpu_predicates_live_test.py build/amiberry
+python3 tests/fpu_jit_loads_live_test.py build/amiberry
+```
+
+The emulated RTC counts emulated (chipset) time, so it stays in step with the CIAs and the beam when emulation
+runs slower or faster than real time. It starts at the host clock, re-anchors to it on reset, state restore,
+pause and warp, and slews towards it by at most 1 % while running (`src/rtc.cpp`). The RTC tests in
+`tests/amitorture_regressions_test.py` check this behaviour; update them with any change to it.
+
+The interpreter handlers and the x86-64 JIT translators are generated and checked in. After changing
+`src/gencpu.cpp` or `src/jit/x86_64/gencomp.cpp`, regenerate their outputs and commit them: CMake does not run
+these generators.
+
 ## Did you write something that adds new features/functionality to Amiberry?
 
 * Open a new Github Pull Request with your changes.
 
 * Ensure the PR description clearly describes what your changes are designed to improve. Include the relevant issue number if applicable.
 
-* Please use the relevant **pull request template** when submitting a PR.
+* Please use the **pull request template** when submitting a PR.
 
 * Please ensure that all your commits are atomic (one feature per commit).
 

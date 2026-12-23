@@ -19,6 +19,7 @@ extern int special_mem;
 extern int special_mem_default;
 extern int jit_n_addr_unsafe;
 extern int jit_n_addr_bank_unsafe;
+extern int jit_n_addr_high_natmem;
 #endif
 
 #define S_READ 1

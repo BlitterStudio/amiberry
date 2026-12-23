@@ -5653,6 +5653,10 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 			/* normal fast read */
 			uae_u8 *realpt = get_real_address (addr);
 			actual = fs_read (k->fd, realpt, size);
+#ifdef PICASSO96
+			if (actual > 0)
+				picasso_mark_host_write(realpt, actual);
+#endif
 
 		}
 

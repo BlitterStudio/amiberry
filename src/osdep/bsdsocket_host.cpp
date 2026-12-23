@@ -49,6 +49,9 @@
 #include "bsdsocket_host.h"
 #include "bsdsocket_wait.h"
 #include "bsdsocket_netdb.h"
+#ifdef PICASSO96
+#include "picasso96.h"
+#endif
 
 // Verbose per-call tracing. Gated behind the shared bsdsocket log flag
 // (log_bsd, off by default; see ISBSDTRACE/BSDTRACE in bsdsocket.h). Genuine
@@ -1144,6 +1147,7 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 		} else {
 			realpt = (char*)hmsg;
 		}
+		char *const orig_realpt = realpt;
 
 		if (addr) {
 			if (!bsdsock_address_buffer(ctx, sb, addr, addrlen, &capacity)) {
@@ -1211,6 +1215,12 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 		}
 
 		ENDBLOCKING;
+
+#ifdef PICASSO96
+		if (hmsg == NULL && static_cast<int>(sb->resultval) > 0) {
+			picasso_mark_host_write(reinterpret_cast<const uae_u8*>(orig_realpt), sb->resultval);
+		}
+#endif
 
 		if (addr && sb->resultval >= 0) {
 			bsdsock_address value = { ntohl(native_address.sin_addr.s_addr),
@@ -4091,6 +4101,12 @@ void host_recvfrom(TrapContext *ctx, SB, uae_u32 sd, uae_u32 msg, uae_u8 *hmsg, 
 	uae_sem_post (&sb->sem);
 
 	WAITSIGNAL;
+
+#ifdef PICASSO96
+	if (hmsg == NULL && static_cast<int>(sb->resultval) > 0) {
+		picasso_mark_host_write(reinterpret_cast<const uae_u8*>(realpt), sb->resultval);
+	}
+#endif
 
 	if (addr && (int)sb->resultval >= 0)
 		write_guest_address(ctx, sb, addr, addrlen, capacity);

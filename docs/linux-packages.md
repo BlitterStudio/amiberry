@@ -16,7 +16,7 @@ curl -fsSL https://packages.amiberry.com/install.sh | sudo sh
 ```
 
 This script auto-detects your distribution and configures the repository.
-After setup, install with `sudo apt install amiberry` (Debian/Ubuntu) or `sudo dnf install amiberry` (Fedora).
+After setup, install with `sudo apt install amiberry` (Debian/Ubuntu) or `sudo dnf install amiberry` (Fedora, or AlmaLinux, Rocky Linux, CentOS Stream and RHEL 10).
 
 ---
 
@@ -94,6 +94,51 @@ sudo dnf update amiberry
 
 ---
 
+## Manual Installation — AlmaLinux 10 (EL10)
+
+These steps also work on Rocky Linux 10, CentOS Stream 10 and RHEL 10, which use the same packages.
+Amiberry on EL10 requires the EPEL repository for runtime dependencies (such as FFmpeg and PortMidi):
+
+```bash
+# Enable EPEL (on RHEL 10 itself, install
+# https://dl.fedoraproject.org/pub/epel/epel-release-latest-10.noarch.rpm instead)
+sudo dnf install -y epel-release
+
+# Add repository
+sudo curl -fsSL https://packages.amiberry.com/rpm/el10/amiberry.repo \
+  -o /etc/yum.repos.d/amiberry.repo
+
+# Import GPG key
+sudo rpm --import https://packages.amiberry.com/gpg.asc
+
+# Install
+sudo dnf install amiberry
+```
+
+The repository has packages for x86_64, aarch64 and AlmaLinux's x86_64_v2 variant; `dnf` picks the one that matches your system. It also provides the `libserialport` package Amiberry needs, which EPEL does not carry. EPEL 10 has no ENet library, so the EL10 packages are built without the serial port's `ENET:` network link.
+
+### Source RPMs
+
+From Amiberry 8.6.0, each GitHub release includes the source RPMs the Fedora and EL10 packages are built from (`amiberry-*.src.rpm`), and the source RPM of the EL10 `libserialport` package (`libserialport-*.src.rpm`).
+
+---
+
+## Installed files
+
+The native packages install the `amiberry` program in `/usr/bin` and its private libraries (CAPSImage, FloppyBridge, the QEMU-UAE PPC plugin and, where the package bundles them, SDL3 and SDL3_image) in a directory of their own:
+
+| Packages | Private library directory |
+|----------|---------------------------|
+| Debian, Ubuntu, Raspberry Pi OS (amd64) | `/usr/lib/x86_64-linux-gnu/amiberry` |
+| Debian, Ubuntu, Raspberry Pi OS (arm64) | `/usr/lib/aarch64-linux-gnu/amiberry` |
+| Fedora, EL10 | `/usr/lib64/amiberry` |
+
+Debian and Raspberry Pi OS arm64 packages up to Amiberry 8.5.0 used `/usr/lib/amiberry`.
+
+The packages for Debian 12, Ubuntu 22.04 and Ubuntu 24.04, and the amd64 package for Ubuntu 25.10, bundle SDL3 and SDL3_image. The other Debian and Ubuntu packages use the distribution's SDL3. The Fedora and EL10 packages use the system SDL3; the EL10 packages have SDL3_image built into the program.
+
+---
+
 ## AppImage
 
 Each GitHub release publishes `Amiberry-<version>-x86_64.AppImage` for Intel and AMD systems and `Amiberry-<version>-aarch64.AppImage` for 64-bit ARM systems, with a corresponding `.zsync` file for each image. Download the matching image from the [GitHub releases page](https://github.com/BlitterStudio/amiberry/releases/latest), make it executable, and run it:
@@ -146,7 +191,8 @@ The AppImage uses your system's certificate store for update checks and download
 | Debian | 12 (Bookworm) | bookworm | amd64, arm64 |
 | Debian | 13 (Trixie) | trixie | amd64, arm64 |
 | Raspberry Pi OS | Bookworm, Trixie | bookworm, trixie | arm64 |
-| Fedora | 44 | rpm | x86_64, aarch64 |
+| Fedora | 45 | rpm | x86_64, aarch64 |
+| AlmaLinux | 10 (EL10) | rpm/el10 | x86_64, x86_64_v2, aarch64 |
 
 The install script also maps compatible derivatives to the matching base suite:
 
@@ -168,6 +214,9 @@ The install script also maps compatible derivatives to the matching base suite:
 | Parrot OS | 7 | trixie |
 | SparkyLinux | 7 | bookworm |
 | SparkyLinux | 8 | trixie |
+| Rocky Linux | 10 | rpm/el10 |
+| CentOS Stream | 10 | rpm/el10 |
+| RHEL | 10 | rpm/el10 |
 
 For manual APT setup on derivatives, use the repository suite shown above instead
 of the derivative distribution codename.
@@ -233,6 +282,12 @@ curl -fsSL https://packages.amiberry.com/install.sh | sudo AMIBERRY_APT_SUITE=re
 
 Older-release packages can fail to install if your release has moved to newer
 library versions; Flatpak is the fallback in that case.
+
+### "the Amiberry RPM repository only publishes EL10 packages"
+
+On AlmaLinux, Rocky Linux, CentOS Stream and RHEL, the install script supports
+version 10 only. On version 9 or older, use Flatpak: the system glibc is too old
+for the AppImage.
 
 ### Conflicting versions (Flatpak + APT/DNF both installed)
 
