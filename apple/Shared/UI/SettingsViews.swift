@@ -958,17 +958,14 @@ struct ModelSections: View {
 	}
 }
 
-/// The buttons that close a settings sheet. On iOS a plain button is bare
-/// text: these get a shape, a touch-sized target and room between them. The
-/// Mac's buttons have all three already.
+/// The buttons that close a settings sheet, apart enough for a finger on iOS.
 private struct SheetButtons<Buttons: View>: View {
 	@ViewBuilder let buttons: Buttons
 
 	var body: some View {
 		#if os(iOS)
 		HStack(spacing: 16) { buttons }
-			.buttonStyle(.bordered)
-			.controlSize(.large)
+			.touchButtons()
 		#else
 		HStack { buttons }
 		#endif
@@ -976,8 +973,18 @@ private struct SheetButtons<Buttons: View>: View {
 }
 
 private extension View {
-	/// The sheet's default button, filled on iOS.
-	@ViewBuilder func defaultSheetButton() -> some View {
+	/// On iOS a plain button is bare text: this gives the buttons inside a
+	/// shape and a touch-sized target. The Mac's have both already.
+	@ViewBuilder func touchButtons() -> some View {
+		#if os(iOS)
+		buttonStyle(.bordered).controlSize(.large)
+		#else
+		self
+		#endif
+	}
+
+	/// The default button of a sheet or the editor, filled on iOS.
+	@ViewBuilder func defaultButton() -> some View {
 		#if os(iOS)
 		keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
 		#else
@@ -1237,7 +1244,7 @@ private struct MountPropertiesSheet: View {
 				Spacer()
 				Button("Cancel", role: .cancel) { dismiss() }
 				Button("OK") { save() }
-					.defaultSheetButton()
+					.defaultButton()
 					#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
 					.disabled(locatingExternalHardfile)
 					#endif
@@ -1461,7 +1468,7 @@ private struct CreateHardfileSheet: View {
 				Button("Cancel", role: .cancel) { dismiss() }
 					.disabled(creating)
 				Button("Create") { create() }
-					.defaultSheetButton()
+					.defaultButton()
 					.disabled(creating)
 			}
 		}
@@ -1714,8 +1721,16 @@ struct FooterView: View {
 	@Bindable var model: SettingsWindowModel
 	@State private var confirmingRevert = false
 
+	#if os(iOS)
+	private static let spacing: CGFloat = 12
+	private static let verticalPadding: CGFloat = 6
+	#else
+	private static let spacing: CGFloat = 10
+	private static let verticalPadding: CGFloat = 10
+	#endif
+
 	var body: some View {
-		HStack(alignment: .center, spacing: 10) {
+		HStack(alignment: .center, spacing: Self.spacing) {
 			VStack(alignment: .leading, spacing: 2) {
 				if let error = model.store.lastError {
 					Label(SettingsWindowModel.describe(error), systemImage: "exclamationmark.triangle.fill")
@@ -1759,14 +1774,15 @@ struct FooterView: View {
 				.accessibilityIdentifier("editor.save")
 			if model.emulating {
 				Button("Resume") { model.startOrResume() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
 			} else {
 				Button("Start") { model.startOrResume() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
 			}
 		}
+		.touchButtons()
 		.padding(.horizontal, 16)
-		.padding(.vertical, 10)
+		.padding(.vertical, Self.verticalPadding)
 		.background(.bar)
 		// However it closes (Escape, a swipe), a close-after-save request ends.
 		.sheet(isPresented: $model.showingSaveSheet, onDismiss: { model.saveSheetFinished(saved: false) }) {
@@ -1836,7 +1852,7 @@ struct SaveMachineSheet: View {
 						}
 					}
 				}
-				.defaultSheetButton()
+				.defaultButton()
 				.disabled(working || name.trimmingCharacters(in: .whitespaces).isEmpty)
 				.accessibilityIdentifier("save.confirm")
 			}
