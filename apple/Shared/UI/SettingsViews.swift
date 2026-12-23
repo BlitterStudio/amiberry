@@ -14,38 +14,39 @@ struct SettingsRootView: View {
 	/// The sidebar's selection: nil when a collapsed split view (iPhone)
 	/// goes back to the list. The page shown stays model.page.
 	@State private var selection: SettingsPage?
+	#if os(iOS)
+	@Environment(\.horizontalSizeClass) private var sizeClass
+	/// An iPhone shows the page list and a page one at a time.
+	private var collapsed: Bool { sizeClass == .compact }
+	// Collapsed, the system's own place for the field is the bottom of the
+	// screen, under the footer.
+	private var searchPlacement: SearchFieldPlacement {
+		collapsed ? .navigationBarDrawer(displayMode: .always) : .sidebar
+	}
+	@State private var keyboardShown = false
+	/// Above an iPhone's keyboard the footer would cover the results.
+	private var footerHidden: Bool { collapsed && searching && keyboardShown }
+	#else
+	private let collapsed = false
+	private let searchPlacement = SearchFieldPlacement.sidebar
+	#endif
+
+	private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
 
 	var body: some View {
 		NavigationSplitView {
-			List(selection: $selection) {
-				ForEach(SettingsPage.sidebar) { page in
-					HStack {
-						Label(page.title, systemImage: page.symbol)
-						Spacer(minLength: 4)
-						// A new machine is all model: only an existing one's
-						// edits are worth pointing out page by page.
-						if page != .advanced, !model.isNewMachine, page.isEdited(in: model.store) {
-							Circle()
-								.fill(Color.accentColor)
-								.frame(width: 7, height: 7)
-								.help("Changed since the settings opened")
-								.accessibilityLabel("Edited")
-						}
+			if collapsed, searching {
+				// The detail column is not on screen while the user types.
+				SearchResultsView(query: search, model: model)
+					.safeAreaInset(edge: .top, spacing: 0) {
+						ApplyBanner(model: model)
 					}
-					.tag(page)
-				}
+			} else {
+				pageList
 			}
-			#if os(macOS)
-			// As System Settings: the page list is the only way between pages,
-			// so it cannot be collapsed away.
-			.toolbar(removing: .sidebarToggle)
-			// An iPad's sidebar keeps the system width: a narrower one wraps
-			// "Display & Sound" and cuts the search field's prompt.
-			.navigationSplitViewColumnWidth(min: 190, ideal: 210)
-			#endif
 		} detail: {
 			Group {
-				if search.trimmingCharacters(in: .whitespaces).isEmpty {
+				if !searching {
 					PageView(page: model.page, model: model)
 						#if os(iOS)
 						.navigationTitle(model.page.title)
@@ -61,7 +62,7 @@ struct SettingsRootView: View {
 			// A Mac window is titled by its document: the machine, with the
 			// page under it.
 			.navigationTitle(model.title)
-			.navigationSubtitle(search.trimmingCharacters(in: .whitespaces).isEmpty ? model.page.title : "Search")
+			.navigationSubtitle(searching ? "Search" : model.page.title)
 			#endif
 			.safeAreaInset(edge: .top, spacing: 0) {
 				ApplyBanner(model: model)
@@ -74,10 +75,22 @@ struct SettingsRootView: View {
 			}
 			#endif
 		}
-		.searchable(text: $search, placement: .sidebar, prompt: "Search all settings")
+		.searchable(text: $search, placement: searchPlacement, prompt: "Search all settings")
 		#if os(iOS)
 		.safeAreaInset(edge: .bottom, spacing: 0) {
+			// Collapsed, not removed: it presents the save sheet, whose own
+			// fields bring the keyboard up.
 			FooterView(model: model)
+				.frame(height: footerHidden ? 0 : nil)
+				.opacity(footerHidden ? 0 : 1)
+				.allowsHitTesting(!footerHidden)
+				.accessibilityHidden(footerHidden)
+		}
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+			keyboardShown = true
+		}
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+			keyboardShown = false
 		}
 		#endif
 		.environment(model)
@@ -89,6 +102,35 @@ struct SettingsRootView: View {
 		}
 		#if os(macOS)
 		.frame(minWidth: 720, minHeight: 480)
+		#endif
+	}
+
+	private var pageList: some View {
+		List(selection: $selection) {
+			ForEach(SettingsPage.sidebar) { page in
+				HStack {
+					Label(page.title, systemImage: page.symbol)
+					Spacer(minLength: 4)
+					// A new machine is all model: only an existing one's
+					// edits are worth pointing out page by page.
+					if page != .advanced, !model.isNewMachine, page.isEdited(in: model.store) {
+						Circle()
+							.fill(Color.accentColor)
+							.frame(width: 7, height: 7)
+							.help("Changed since the settings opened")
+							.accessibilityLabel("Edited")
+					}
+				}
+				.tag(page)
+			}
+		}
+		#if os(macOS)
+		// As System Settings: the page list is the only way between pages,
+		// so it cannot be collapsed away.
+		.toolbar(removing: .sidebarToggle)
+		// An iPad's sidebar keeps the system width: a narrower one wraps
+		// "Display & Sound" and cuts the search field's prompt.
+		.navigationSplitViewColumnWidth(min: 190, ideal: 210)
 		#endif
 	}
 }
