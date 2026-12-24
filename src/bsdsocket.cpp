@@ -459,7 +459,8 @@ void waitsig (TrapContext *ctx, SB)
 {
 	long sigs;
 	trap_call_add_dreg(ctx, 0, (((uae_u32) 1) << sb->signal) | sb->eintrsigs);
-	if ((sigs = trap_call_lib(ctx, sb->sysbase, -0x13e)) & sb->eintrsigs) { /* Wait */
+	sigs = trap_call_lib(ctx, sb->sysbase, -0x13e); /* Wait */
+	if ((sigs & sb->eintrsigs) || trap_cancelled(ctx)) {
 		sockabort (sb);
 		bsdsocklib_seterrno(ctx, sb, 4); /* EINTR */
 
@@ -669,6 +670,8 @@ static uae_u32 REGPARAM2 bsdsocklib_Open (TrapContext *ctx)
 		trap_call_add_dreg(ctx, 0, sizeof (struct UAEBSDBase));
 		trap_call_add_dreg(ctx, 1, 0);
 		result = trap_call_lib(ctx, sb->sysbase, -0x54); /* MakeLibrary */
+		if (trap_cancelled(ctx))
+			return 0; /* bsdlib_reset() frees sb */
 
 		put_pointer(result + offsetof(struct UAEBSDBase, sb), sb);
 		sb->libbase = result;
