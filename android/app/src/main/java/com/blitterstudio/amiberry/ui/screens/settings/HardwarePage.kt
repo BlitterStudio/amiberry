@@ -36,6 +36,7 @@ fun HardwarePage(viewModel: SettingsViewModel) {
 		SettingsGroups.byPage.getValue(SettingsPage.Hardware).forEach { placement ->
 			SchemaGroupSection(placement, viewModel, leading = leadingRows(placement.group, viewModel))
 		}
+		if (!viewModel.showAdvanced) return@Column
 
 		// The accelerator board (its own collapsed section: the board list
 		// and the jumper codec come from the schema's catalogs, not the
@@ -56,33 +57,37 @@ fun HardwarePage(viewModel: SettingsViewModel) {
 private fun leadingRows(group: String?, viewModel: SettingsViewModel): (@Composable ColumnScope.() -> Unit)? = when (group) {
 	"cpu" -> {
 		{
-			SettingsOptionRow("cpu_model", viewModel)
-			SettingsOptionRow("cpu_compatible", viewModel)
-			SettingsOptionRow("cpu_24bit_addressing", viewModel)
-			SettingsOptionRow("cpu_speed", viewModel)
-			SettingsOptionRow("fpu_model", viewModel)
+			PageOptionRow("cpu_model", viewModel)
+			PageOptionRow("cpu_compatible", viewModel)
+			PageOptionRow("cpu_24bit_addressing", viewModel)
+			PageOptionRow("cpu_speed", viewModel)
+			PageOptionRow("fpu_model", viewModel)
 		}
 	}
 	"chipset" -> {
 		{
-			SettingsOptionRow("chipset", viewModel)
-			SettingsOptionRow("chipset_compatible", viewModel)
-			SettingsOptionRow("ntsc", viewModel)
-			SettingsOptionRow("cycle_exact", viewModel)
-			SettingsOptionRow("immediate_blits", viewModel)
-			SettingsOptionRow("collision_level", viewModel)
+			PageOptionRow("chipset", viewModel)
+			PageOptionRow("chipset_compatible", viewModel)
+			PageOptionRow("ntsc", viewModel)
+			PageOptionRow("cycle_exact", viewModel)
+			PageOptionRow("immediate_blits", viewModel)
+			PageOptionRow("collision_level", viewModel)
 		}
 	}
 	"memory" -> {
 		{
-			SettingsOptionRow("chipmem_size", viewModel)
-			SettingsOptionRow("bogomem_size", viewModel)
-			SettingsOptionRow("fastmem_size", viewModel)
-			SettingsOptionRow("z3mem_size", viewModel)
+			PageOptionRow("chipmem_size", viewModel)
+			PageOptionRow("bogomem_size", viewModel)
+			PageOptionRow("fastmem_size", viewModel)
+			PageOptionRow("z3mem_size", viewModel)
 		}
 	}
-	"rom" -> {
-		{ KickstartRomRow(viewModel) }
-	}
+	// The Overview has the picker; only the full page repeats it.
+	"rom" -> if (viewModel.showAdvanced) {
+		{
+			KickstartRomRow(viewModel)
+			ExtendedRomRow(viewModel)
+		}
+	} else null
 	else -> null
 }

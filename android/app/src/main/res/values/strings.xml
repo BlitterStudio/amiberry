@@ -91,6 +91,8 @@
     <string name="settings_new_configuration">New configuration</string>
     <string name="settings_setup_title">Machine setup</string>
     <string name="settings_setup_more_settings">More settings</string>
+    <string name="settings_advanced_options">Advanced options</string>
+    <string name="settings_advanced_options_help">Show every option of the machine, and search them all.</string>
     <string name="settings_setup_boot_media">Boot media</string>
     <string name="settings_setup_storage_settings">Storage settings</string>
     <string name="settings_setup_rom_missing">Import the Kickstart ROMs for %1$s before starting.</string>
@@ -165,6 +167,7 @@
     <string name="file_manager_scanning_files">Scanning files</string>
     <string name="msg_imported_multiple">Imported %1$d of %2$d files</string>
     <string name="msg_imported_multiple_with_failures">Imported %1$d of %2$d files (%3$d unsupported, %4$d failed)</string>
+    <string name="msg_imported_multiple_no_space">Imported %1$d of %2$d files. Not enough free space for %3$d.</string>
     <string name="msg_imported_none">No files imported (%1$d unsupported, %2$d failed)</string>
     <string name="msg_import_folder_no_supported_files">No supported files found in the selected folder</string>
     <string name="msg_import_failed">Import failed</string>
@@ -172,6 +175,12 @@
     <string name="msg_intent_imported_file">Imported %1$s</string>
     <string name="msg_intent_unsupported_file_type">Unsupported file type: %1$s</string>
     <string name="msg_intent_import_failed">Could not import %1$s</string>
+    <!-- %1$s the file, %2$s its size, %3$s the free space -->
+    <string name="msg_import_no_space">Not enough free space for %1$s: it needs %2$s and %3$s is free. Nothing was copied.</string>
+    <string name="msg_import_no_space_hardfile">Not enough free space for %1$s: it needs %2$s and %3$s is free. Nothing was copied. You can use it where it is: add it as a hardfile in the machine\'s Storage settings.</string>
+    <!-- %1$s the file, %2$s the free space -->
+    <string name="msg_import_no_space_unknown">Not enough free space for %1$s: only %2$s is free. Nothing was copied.</string>
+    <string name="msg_import_no_space_unknown_hardfile">Not enough free space for %1$s: only %2$s is free. Nothing was copied. You can use it where it is: add it as a hardfile in the machine\'s Storage settings.</string>
     <string name="msg_deleted_file">Deleted %1$s</string>
     <string name="msg_failed_delete_file">Failed to delete %1$s</string>
 
@@ -357,6 +366,10 @@
 
     <!-- Rules: Kickstart ROMs and the built-in AROS fallback -->
     <string name="rom_aros_builtin">AROS (built-in)</string>
+    <!-- A ROM's name and its file, where two files hold the same ROM -->
+    <string name="rom_file_detail">%1$s · %2$s</string>
+    <string name="rom_show_others">Show other ROM files (%1$d)…</string>
+    <string name="rom_hide_others">Only show ROMs for %1$s</string>
     <string name="quick_start_summary_rom">Kickstart</string>
     <string name="file_manager_rom_file_detail">%1$s · %2$s</string>
 
@@ -584,6 +597,7 @@
     <string name="device_browser_access_title">Allow access to your files</string>
     <string name="device_browser_access_message">To browse this device\'s storage and USB drives, Amiberry needs All files access. Turn it on for Amiberry on the next screen, then come back: the browser opens by itself.</string>
     <string name="device_browser_access_open_settings">Open settings</string>
+    <string name="device_browser_system_picker">Use system picker</string>
 
     <!-- Home: Quick Start, shell, About (UX audit) -->
     <string name="msg_quit_emulation_to_open_file">A game is running. Quit it from its menu (Back, then Quit), then open the file again.</string>

@@ -97,7 +97,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
 				val outcome = if (results.size == 1) {
 					val message = ImportFeedback.fromImportResult(results.first())
-					app.getString(message.stringRes, message.argument)
+					app.getString(message.stringRes, *message.args)
 				} else {
 					val message = ImportBatchFeedback.messageFor(results)
 					app.getString(message.stringRes, *message.args.map { it as Any }.toTypedArray())

@@ -361,7 +361,7 @@ fun LibraryScreen(
 	fun romImportFeedback(results: List<FileManager.ImportResult>) {
 		val message = if (results.size == 1) {
 			val feedback = ImportFeedback.fromImportResult(results.first())
-			context.getString(feedback.stringRes, feedback.argument)
+			context.getString(feedback.stringRes, *feedback.args)
 		} else {
 			val feedback = ImportBatchFeedback.messageFor(results)
 			context.getString(feedback.stringRes, *feedback.args.map { it as Any }.toTypedArray())

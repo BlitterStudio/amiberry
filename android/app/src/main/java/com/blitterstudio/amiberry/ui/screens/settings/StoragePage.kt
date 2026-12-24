@@ -321,13 +321,15 @@ internal fun StoragePage(
 			Column(modifier = Modifier.padding(16.dp)) {
 				StorageHeading(Icons.Default.SaveAlt, stringResource(R.string.settings_storage_floppy_drives_title))
 				Spacer(modifier = Modifier.height(8.dp))
-				for (index in 0..3) {
+				for (index in shownFloppyDrives(viewModel, 0..3)) {
 					FloppyDriveRow(
 						index = index,
 						label = stringResource(driveLabelRes(index)),
 						files = floppies,
 						selectedPath = settings.drivePath(index),
 						driveType = settings.driveType(index),
+						// DF1 is off on most machines: its type is what turns it on.
+						showType = viewModel.showAdvanced || index == 1,
 						onSelect = { path -> viewModel.updateSettings { s -> s.withDrivePath(index, path) } },
 						onClear = { viewModel.updateSettings { s -> s.withDrivePath(index, "") } },
 						onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } }
@@ -338,7 +340,9 @@ internal fun StoragePage(
 			}
 		}
 
-		DiskSwapperSection(viewModel, settingsSearchAnchor(searchLink == SettingsSearchLink.DiskSwapper, onSearchLinkHandled))
+		if (viewModel.showAdvanced) {
+			DiskSwapperSection(viewModel, settingsSearchAnchor(searchLink == SettingsSearchLink.DiskSwapper, onSearchLinkHandled))
+		}
 
 		SettingsGroups.placementOf(SettingsPage.Storage, "filesystem")?.let { SchemaGroupSection(it, viewModel) }
 	}
@@ -459,16 +463,19 @@ internal const val DISK_SWAPPER_SLOTS = 20
 private val DISK_SWAPPER_IDS = List(DISK_SWAPPER_SLOTS) { "diskimage$it" }
 
 /**
- * The Kickstart picker: the scanned ROMs by what they are, with the
- * built-in AROS and an empty (the model's own) entry. The Overview leads
- * with it, and the Hardware page's ROMs section re-shows it (the Apple
- * Hardware page's first ROM row).
+ * The Kickstart picker: the installed Kickstarts that work in the machine, by
+ * what they are, with the built-in AROS (where it can stand in) and an empty
+ * (the model's own) entry; the other ROM files stay one step away. The
+ * Overview leads with it, and the Hardware page's ROMs section re-shows it
+ * (the Apple Hardware page's first ROM row).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun KickstartRomRow(viewModel: SettingsViewModel, allowAros: Boolean = true) {
+internal fun KickstartRomRow(viewModel: SettingsViewModel) {
 	val roms by viewModel.availableRoms.collectAsState()
 	val settings = viewModel.settings
+	val model = settings.baseModel
+	val fitting = remember(roms, model) { ModelRomAvailability.kickstartsFor(model, roms) }
 	if (!shouldShowStorageFileDropdown(roms, settings.romFile)) {
 		Text(
 			stringResource(R.string.settings_storage_no_roms_found),
@@ -478,12 +485,14 @@ internal fun KickstartRomRow(viewModel: SettingsViewModel, allowAros: Boolean = 
 	} else {
 		FileDropdown(
 			label = schemaLabel("kickstart_rom_file"),
-			files = kickstartRomFiles(roms),
+			files = fitting,
+			otherFiles = remember(roms, fitting) { kickstartRomFiles(roms) - fitting.toSet() },
+			machineName = model.displayName,
 			selectedPath = settings.romFile,
 			onSelect = { path -> viewModel.updateSettings { s -> s.withKickstartRom(path) } },
 			onClear = { viewModel.updateSettings { s -> s.copy(romFile = "") } },
 			emptyLabel = stringResource(R.string.settings_storage_rom_automatic),
-			extraPaths = if (allowAros && ModelRomAvailability.hasBuiltInAros(roms)) {
+			extraPaths = if (ModelRomAvailability.canBootAros(model) && ModelRomAvailability.hasBuiltInAros(roms)) {
 				listOf(ModelRomAvailability.arosRomFile)
 			} else {
 				emptyList()
@@ -493,6 +502,27 @@ internal fun KickstartRomRow(viewModel: SettingsViewModel, allowAros: Boolean = 
 			pathLabel = { path -> romPathLabel(path, roms) }
 		)
 	}
+}
+
+/** The extended ROM picker, for a machine that has one (CDTV, CD32) or a configuration that names one. */
+@Composable
+internal fun ExtendedRomRow(viewModel: SettingsViewModel) {
+	val roms by viewModel.availableRoms.collectAsState()
+	val settings = viewModel.settings
+	val model = settings.baseModel
+	if (!ModelRomAvailability.usesExtendedRom(model) && settings.romExtFile.isBlank()) return
+	val fitting = remember(roms, model) { ModelRomAvailability.extendedRomsFor(model, roms) }
+	FileDropdown(
+		label = schemaLabel("kickstart_ext_rom_file"),
+		files = fitting,
+		otherFiles = remember(roms, fitting) { kickstartRomFiles(roms) - fitting.toSet() },
+		machineName = model.displayName,
+		selectedPath = settings.romExtFile,
+		onSelect = { path -> viewModel.updateSettings { it.copy(romExtFile = path) } },
+		onClear = { viewModel.updateSettings { it.copy(romExtFile = "") } },
+		fileLabel = { romLabel(it) },
+		pathLabel = { romPathLabel(it, roms) }
+	)
 }
 
 internal fun shouldShowStorageFileDropdown(files: List<AmigaFile>, selectedPath: String): Boolean =
@@ -518,7 +548,7 @@ internal fun EmulatorSettings.withKickstartRom(path: String): EmulatorSettings =
 /** A scanned ROM by what it is: its Kickstart name, or its file name. */
 @Composable
 internal fun romLabel(rom: AmigaFile): String = when (val identity = ModelRomAvailability.romIdentity(rom)) {
-	is RomIdentity.Kickstart -> identity.name
+	is RomIdentity.Kickstart -> identity.displayName
 	RomIdentity.BuiltInAros, RomIdentity.Unknown -> rom.name
 }
 
@@ -537,6 +567,7 @@ internal fun romPathLabel(path: String, roms: List<AmigaFile>): String = when {
  * A file picked from [files], or none ([emptyLabel]). [extraPaths] are
  * values that are no scanned file (the built-in AROS), listed after the
  * empty entry and read by [pathLabel]; [help] shows under the row.
+ * [otherFiles], which do not suit [machineName], show only once asked for.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -549,10 +580,13 @@ internal fun FileDropdown(
 	emptyLabel: String = stringResource(R.string.placeholder_none),
 	extraPaths: List<String> = emptyList(),
 	help: String? = null,
+	otherFiles: List<AmigaFile> = emptyList(),
+	machineName: String = "",
 	fileLabel: @Composable (AmigaFile) -> String = { it.name },
 	pathLabel: @Composable (String) -> String = { LauncherChoices.fileName(it) }
 ) {
 	var expanded by remember { mutableStateOf(false) }
+	var showOthers by remember(expanded) { mutableStateOf(false) }
 	val selectedName = if (selectedPath.isEmpty()) emptyLabel else pathLabel(selectedPath)
 
 	Column(modifier = Modifier.fillMaxWidth()) {
@@ -599,15 +633,36 @@ internal fun FileDropdown(
 							}
 						)
 					}
-					files.forEach { file ->
+					// Two dumps of one ROM read alike: their file names tell them apart.
+					val labels = (files + otherFiles).associateWith { fileLabel(it) }
+					val repeated = labels.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+					val fileItem: @Composable (AmigaFile) -> Unit = { file ->
+						val name = labels.getValue(file)
 						DropdownMenuItem(
-							text = { Text(fileLabel(file)) },
+							text = {
+								Text(if (name in repeated && name != file.name) stringResource(R.string.rom_file_detail, name, file.name) else name)
+							},
 							modifier = Modifier.dpadMenuItemInitialFocus(file.path == selectedPath),
 							onClick = {
 								onSelect(file.path)
 								expanded = false
 							}
 						)
+					}
+					files.forEach { fileItem(it) }
+					if (otherFiles.isNotEmpty()) {
+						// Keeps its place (and the D-pad focus) as the others open below it.
+						DropdownMenuItem(
+							text = {
+								Text(
+									if (showOthers) stringResource(R.string.rom_hide_others, machineName)
+									else stringResource(R.string.rom_show_others, otherFiles.size),
+									color = MaterialTheme.colorScheme.primary
+								)
+							},
+							onClick = { showOthers = !showOthers }
+						)
+						if (showOthers) otherFiles.forEach { fileItem(it) }
 					}
 				}
 			}
@@ -624,6 +679,10 @@ internal fun FileDropdown(
 	}
 }
 
+/** The floppy drives a page shows of [drives]: without Advanced options DF0, DF1 and any other the machine has. */
+internal fun shownFloppyDrives(viewModel: SettingsViewModel, drives: IntRange): List<Int> =
+	drives.filter { viewModel.showAdvanced || it <= 1 || viewModel.settings.driveType(it) >= 0 }
+
 @Composable
 internal fun FloppyDriveRow(
 	index: Int,
@@ -633,17 +692,22 @@ internal fun FloppyDriveRow(
 	driveType: Int,
 	onSelect: (String) -> Unit,
 	onClear: () -> Unit,
-	onTypeChange: (Int) -> Unit
+	onTypeChange: (Int) -> Unit,
+	/** The drive's type row; an absent drive with it hidden shows nothing. */
+	showType: Boolean = true
 ) {
+	if (!showType && driveType < 0) return
 	Column(modifier = Modifier.fillMaxWidth()) {
 		Text(label, style = MaterialTheme.typography.labelMedium)
 		Spacer(modifier = Modifier.height(4.dp))
 
-		SchemaChoiceRow(
-			id = "floppy${index}type",
-			value = driveType.toString(),
-			onSelect = { value -> value.toIntOrNull()?.let(onTypeChange) }
-		)
+		if (showType) {
+			SchemaChoiceRow(
+				id = "floppy${index}type",
+				value = driveType.toString(),
+				onSelect = { value -> value.toIntOrNull()?.let(onTypeChange) }
+			)
+		}
 
 		if (driveType >= 0) {
 			Spacer(modifier = Modifier.height(8.dp))

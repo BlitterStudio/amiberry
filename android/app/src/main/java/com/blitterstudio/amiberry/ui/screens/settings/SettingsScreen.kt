@@ -48,6 +48,9 @@ import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,6 +114,7 @@ import com.blitterstudio.amiberry.ui.LocalStartGuard
 import com.blitterstudio.amiberry.ui.components.rememberImportPicker
 import com.blitterstudio.amiberry.ui.components.SidePaneEntry
 import com.blitterstudio.amiberry.ui.components.SidePaneList
+import com.blitterstudio.amiberry.ui.components.settings.SettingSwitchRow
 import com.blitterstudio.amiberry.ui.components.settings.settingText
 import com.blitterstudio.amiberry.ui.components.settings.settingsSchema
 import com.blitterstudio.amiberry.ui.contentEntryFocus
@@ -180,8 +184,9 @@ fun SettingsScreen(
 	val categoryFocus = remember { FocusRequester() }
 	val keyboardMode = LocalInputModeManager.current.inputMode == InputMode.Keyboard
 	val wide = windowWidthClass().showsSideList
-	val pages = SettingsPages.all
-	val page = SettingsPages.pageFor(selectedPage)
+	val showAdvanced = viewModel.showAdvanced
+	val pages = SettingsPages.shown(showAdvanced)
+	val page = SettingsPages.pageFor(selectedPage, showAdvanced)
 	fun selectPage(index: Int) {
 		setupOpen = false
 		searchLink = null
@@ -234,7 +239,7 @@ fun SettingsScreen(
 		}
 	}
 
-	val validSelectedPage = SettingsPages.validSelectedIndex(selectedPage)
+	val validSelectedPage = SettingsPages.validSelectedIndex(selectedPage, showAdvanced)
 	val categoryOffset = if (newEditor) 1 else 0
 	val entries = buildList {
 		if (newEditor) add(SidePaneEntry(label = stringResource(R.string.settings_setup_title)))
@@ -386,6 +391,18 @@ fun SettingsScreen(
 					}
 				},
 				actions = {
+					// Beside the pages it changes; a phone has it under its page list.
+					if (wide) {
+						FilterChip(
+							selected = showAdvanced,
+							onClick = { viewModel.setShowAdvanced(!showAdvanced) },
+							label = { Text(stringResource(R.string.settings_advanced_options)) },
+							leadingIcon = if (showAdvanced) {
+								{ Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+							} else null,
+							modifier = Modifier.testTag("settings-advanced").dpadFocusIndicator()
+						)
+					}
 					TextButton(
 						onClick = ::save,
 						enabled = saveEnabled,
@@ -496,6 +513,8 @@ fun SettingsScreen(
 			PageList(
 				entries = entries,
 				onOpen = ::openCategory,
+				showAdvanced = showAdvanced,
+				onShowAdvanced = viewModel::setShowAdvanced,
 				modifier = Modifier
 					.fillMaxSize()
 					.padding(innerPadding)
@@ -713,6 +732,8 @@ private const val EDITED_DOT = "•"
 private fun PageList(
 	entries: List<SidePaneEntry>,
 	onOpen: (Int) -> Unit,
+	showAdvanced: Boolean,
+	onShowAdvanced: (Boolean) -> Unit,
 	modifier: Modifier = Modifier
 ) {
 	val firstRowFocus = remember { FocusRequester() }
@@ -753,6 +774,14 @@ private fun PageList(
 				}
 			}
 		}
+		HorizontalDivider()
+		SettingSwitchRow(
+			label = stringResource(R.string.settings_advanced_options),
+			help = stringResource(R.string.settings_advanced_options_help),
+			checked = showAdvanced,
+			onCheckedChange = onShowAdvanced,
+			modifier = Modifier.testTag("settings-advanced")
+		)
 	}
 }
 

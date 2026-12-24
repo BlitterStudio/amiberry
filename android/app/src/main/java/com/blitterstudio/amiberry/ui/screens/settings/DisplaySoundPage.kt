@@ -70,14 +70,6 @@ fun DisplaySoundPage(viewModel: SettingsViewModel) {
 		onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
 	}
 
-	val resolutionPresets = listOf(
-		Triple(640, 256, stringResource(R.string.settings_display_resolution_pal_low)),
-		Triple(640, 512, stringResource(R.string.settings_display_resolution_pal_high)),
-		Triple(720, 568, stringResource(R.string.settings_display_resolution_default)),
-		Triple(800, 600, stringResource(R.string.settings_display_resolution_800_600)),
-		Triple(1024, 768, stringResource(R.string.settings_display_resolution_1024_768))
-	)
-
 	Column(
 		modifier = Modifier
 			.fillMaxWidth()
@@ -90,49 +82,10 @@ fun DisplaySoundPage(viewModel: SettingsViewModel) {
 				Text(stringResource(R.string.settings_display_title), style = MaterialTheme.typography.titleMedium)
 				Spacer(modifier = Modifier.height(8.dp))
 
-				// Resolution preset
-				var resExpanded by remember { mutableStateOf(false) }
-				val currentRes = "${settings.gfxWidth}x${settings.gfxHeight}"
-				val currentLabel = resolutionPresets.firstOrNull {
-					it.first == settings.gfxWidth && it.second == settings.gfxHeight
-				}?.third ?: currentRes
-
-				ExposedDropdownMenuBox(
-					expanded = resExpanded,
-					onExpandedChange = { resExpanded = it }
-				) {
-					OutlinedTextField(
-						value = currentLabel,
-						onValueChange = {},
-						readOnly = true,
-						label = { Text(stringResource(R.string.settings_display_resolution_label)) },
-						trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = resExpanded) },
-						modifier = Modifier
-							.dpadFieldFocusIndicator()
-							.dpadArrowsMoveFocus()
-							.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
-							.fillMaxWidth()
-					)
-					ExposedDropdownMenu(
-						expanded = resExpanded,
-						onDismissRequest = { resExpanded = false }
-					) {
-						resolutionPresets.forEach { (w, h, label) ->
-							DropdownMenuItem(
-								text = { Text(label) },
-								modifier = Modifier.dpadMenuItemInitialFocus(w == settings.gfxWidth && h == settings.gfxHeight),
-								onClick = {
-									viewModel.updateSettings { s ->
-										s.copy(gfxWidth = w, gfxHeight = h)
-									}
-									resExpanded = false
-								}
-							)
-						}
-					}
+				if (viewModel.showAdvanced) {
+					ResolutionRow(viewModel)
+					Spacer(modifier = Modifier.height(8.dp))
 				}
-
-				Spacer(modifier = Modifier.height(8.dp))
 
 				SchemaSwitchRow(
 					id = "amiberry.gfx_correct_aspect",
@@ -164,6 +117,56 @@ fun DisplaySoundPage(viewModel: SettingsViewModel) {
 	}
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ResolutionRow(viewModel: SettingsViewModel) {
+	val settings = viewModel.settings
+	val presets = listOf(
+		Triple(640, 256, stringResource(R.string.settings_display_resolution_pal_low)),
+		Triple(640, 512, stringResource(R.string.settings_display_resolution_pal_high)),
+		Triple(720, 568, stringResource(R.string.settings_display_resolution_default)),
+		Triple(800, 600, stringResource(R.string.settings_display_resolution_800_600)),
+		Triple(1024, 768, stringResource(R.string.settings_display_resolution_1024_768))
+	)
+	var expanded by remember { mutableStateOf(false) }
+	val currentLabel = presets.firstOrNull {
+		it.first == settings.gfxWidth && it.second == settings.gfxHeight
+	}?.third ?: "${settings.gfxWidth}x${settings.gfxHeight}"
+
+	ExposedDropdownMenuBox(
+		expanded = expanded,
+		onExpandedChange = { expanded = it }
+	) {
+		OutlinedTextField(
+			value = currentLabel,
+			onValueChange = {},
+			readOnly = true,
+			label = { Text(stringResource(R.string.settings_display_resolution_label)) },
+			trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+			modifier = Modifier
+				.dpadFieldFocusIndicator()
+				.dpadArrowsMoveFocus()
+				.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable)
+				.fillMaxWidth()
+		)
+		ExposedDropdownMenu(
+			expanded = expanded,
+			onDismissRequest = { expanded = false }
+		) {
+			presets.forEach { (w, h, label) ->
+				DropdownMenuItem(
+					text = { Text(label) },
+					modifier = Modifier.dpadMenuItemInitialFocus(w == settings.gfxWidth && h == settings.gfxHeight),
+					onClick = {
+						viewModel.updateSettings { s -> s.copy(gfxWidth = w, gfxHeight = h) }
+						expanded = false
+					}
+				)
+			}
+		}
+	}
+}
+
 /** The sound sections: output, volumes and the drives' sounds (the drive types are on the Storage page). */
 @Composable
 private fun SoundSections(viewModel: SettingsViewModel) {
@@ -176,10 +179,10 @@ private fun SoundSections(viewModel: SettingsViewModel) {
 	Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
 		SettingsGroups.placementOf(SettingsPage.DisplaySound, "sound")?.let { sound ->
 			SchemaGroupSection(sound, viewModel, footer = needsSound) {
-				SettingsOptionRow("sound_output", viewModel)
-				SettingsOptionRow("sound_channels", viewModel)
-				SettingsOptionRow("sound_frequency", viewModel)
-				SettingsOptionRow("sound_max_buff", viewModel)
+				PageOptionRow("sound_output", viewModel)
+				PageOptionRow("sound_channels", viewModel)
+				PageOptionRow("sound_frequency", viewModel)
+				PageOptionRow("sound_max_buff", viewModel)
 			}
 		}
 
@@ -189,6 +192,7 @@ private fun SoundSections(viewModel: SettingsViewModel) {
 				stored = settings.soundVolume,
 				onStoredChange = { v -> viewModel.updateSettings { s -> s.copy(soundVolume = v) } }
 			)
+			if (!viewModel.showAdvanced) return@SettingsSection
 			SchemaLevelRow(
 				id = "sound_volume_paula",
 				stored = settings.soundVolumePaula,
@@ -221,7 +225,7 @@ private fun SoundSections(viewModel: SettingsViewModel) {
 
 		// Drive sounds for the drives that are enabled (drive types are set on
 		// the Storage page); the rows are the registry's, as in All Settings.
-		val drives = (0..3).filter { settings.driveType(it) != -1 }
+		val drives = (0..3).filter { viewModel.showAdvanced && settings.driveType(it) != -1 }
 		if (drives.isNotEmpty()) {
 			SettingsSection(title = stringResource(R.string.settings_sound_drive_sounds_title), footer = needsSound) {
 				drives.forEach { index ->

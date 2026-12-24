@@ -29,6 +29,27 @@ class ModelRomAvailabilityTest {
 	}
 
 	@Test
+	fun `a machine is offered only the Kickstarts made for it, newest releases too`() {
+		val roms = listOf(
+			rom("A1200.47.115.rom", crc("KS ROM v3.2.3 (A1200)")),
+			rom("A4000.47.115.rom", crc("KS ROM v3.2.3 (A4000)")),
+			rom("kick31-a600.rom", crc("KS ROM v3.1 (A500,A600,A2000)")),
+			rom("kick13.rom", crc("KS ROM v1.3 (A500,A1000,A2000)")),
+			rom("kick31-a1200.rom", crc("KS ROM v3.1 (A1200)")),
+			rom("unknown.rom", 0x12345678L)
+		)
+		fun offered(model: AmigaModel) = ModelRomAvailability.kickstartsFor(model, roms).map { it.name }.toSet()
+
+		assertEquals(setOf("kick31-a1200.rom", "A1200.47.115.rom"), offered(AmigaModel.A1200))
+		assertEquals(setOf("A4000.47.115.rom"), offered(AmigaModel.A4000))
+		assertEquals(setOf("kick13.rom", "kick31-a600.rom"), offered(AmigaModel.A500))
+		assertEquals("Kickstart 3.2.3 (A1200)", (ModelRomAvailability.romIdentity(roms[0]) as RomIdentity.Kickstart).displayName)
+	}
+
+	/** The schema's checksum of the ROM of this name. */
+	private fun crc(name: String): Long = SettingsSchema.current!!.roms.values.first { it.name == name }.crc32
+
+	@Test
 	fun `CD32 split Kickstart requires extended ROM`() {
 		val splitKickOnly = listOf(rom("cd32-kick.rom", 0x1e62d4a5L))
 		val splitKickAndExt = splitKickOnly + rom("cd32-ext.rom", 0x87746be2L)

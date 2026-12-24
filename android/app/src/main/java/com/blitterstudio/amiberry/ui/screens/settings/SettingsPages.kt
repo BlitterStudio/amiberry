@@ -32,10 +32,18 @@ object SettingsPages {
 	/** The editor's pages, in the sidebar's order. */
 	val all: List<SettingsPage> = SettingsPage.entries.toList()
 
-	/** A remembered selection index clamped to the pages there are. */
-	fun validSelectedIndex(index: Int): Int = index.coerceIn(0, all.lastIndex)
+	/**
+	 * The pages the editor lists: without [advanced], the first ones, whose
+	 * basic options set up a machine (SettingsGroups.basic). They lead [all],
+	 * so an index means the same page either way.
+	 */
+	fun shown(advanced: Boolean): List<SettingsPage> =
+		if (advanced) all else all.takeWhile { it != SettingsPage.PortsMisc }
 
-	fun pageFor(index: Int): SettingsPage = all[validSelectedIndex(index)]
+	/** A remembered selection index clamped to the pages listed. */
+	fun validSelectedIndex(index: Int, advanced: Boolean = true): Int = index.coerceIn(0, shown(advanced).lastIndex)
+
+	fun pageFor(index: Int, advanced: Boolean = true): SettingsPage = all[validSelectedIndex(index, advanced)]
 
 	/**
 	 * The pages the editor's unsaved edits are on, for the page list's mark:

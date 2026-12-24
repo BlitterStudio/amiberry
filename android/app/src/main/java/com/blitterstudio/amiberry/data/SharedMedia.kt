@@ -67,6 +67,8 @@ internal object SharedMedia {
 		data class Copy(val uri: Uri) : Pick
 		data object NeedsDeviceFolder : Pick
 		data class MissingCompanion(val name: String) : Pick
+		/** The copy the file needs does not fit on the device. */
+		data class NoSpace(val feedback: ImportFeedback.Message) : Pick
 		data object Unavailable : Pick
 		data object Unsupported : Pick
 	}

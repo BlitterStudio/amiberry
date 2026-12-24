@@ -81,6 +81,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 	var expandedSections by mutableStateOf(emptySet<String>())
 		private set
 
+	/** Whether the pages show every option (SettingsGroups.basic names the others); remembered across machines. */
+	val showAdvanced: Boolean
+		get() = appPreferences.showAdvancedOptions.value
+
+	fun setShowAdvanced(show: Boolean) = appPreferences.setShowAdvancedOptions(show)
+
 	/** Opens or closes a collapsed section; only the user's own opens are kept. */
 	fun setSectionExpanded(key: String, expanded: Boolean) {
 		expandedSections = if (expanded) expandedSections + key else expandedSections - key

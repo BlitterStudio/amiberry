@@ -41,6 +41,19 @@ object RemoteJoystick {
 		InputDevice.getDevice(id)?.let { !it.isVirtual && isGamepad(it.sources) } == true
 	}
 
+	/**
+	 * Whether a key is the Back of a remote (or a keyboard), which always opens the
+	 * in-game menu. SDL takes every device with a D-pad for a joystick, remotes too, and
+	 * then delivers Back as a button of that joystick, which nothing listens to unless a
+	 * port uses it. A real gamepad, known by its stick or hat axes, keeps its Back for
+	 * SDL's mapping; so does a mouse's back button. [deviceSources] is 0 for a key no
+	 * device sent (HDMI-CEC, a phone's remote app).
+	 */
+	fun isMenuKey(keyCode: Int, eventSource: Int, deviceSources: Int): Boolean =
+		keyCode == KeyEvent.KEYCODE_BACK &&
+			deviceSources and InputDevice.SOURCE_JOYSTICK != InputDevice.SOURCE_JOYSTICK &&
+			eventSource and InputDevice.SOURCE_MOUSE != InputDevice.SOURCE_MOUSE
+
 	/** The joystick button a remote key stands for; 0 for any other key. */
 	fun button(keyCode: Int): Int = when (keyCode) {
 		KeyEvent.KEYCODE_DPAD_UP -> OverlayNative.REMOTE_UP

@@ -37,7 +37,7 @@ fun SettingsSummaryCard(
 			SummaryRow(
 				stringResource(R.string.quick_start_summary_rom),
 				when (rom) {
-					is RomIdentity.Kickstart -> rom.name
+					is RomIdentity.Kickstart -> rom.displayName
 					RomIdentity.BuiltInAros -> stringResource(R.string.rom_aros_builtin)
 					RomIdentity.Unknown -> summary.romFileName
 				}

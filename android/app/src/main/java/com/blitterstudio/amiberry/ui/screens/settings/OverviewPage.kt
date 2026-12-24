@@ -177,6 +177,7 @@ fun OverviewPage(
 			}
 
 			KickstartRomRow(viewModel)
+			ExtendedRomRow(viewModel)
 
 			Spacer(modifier = Modifier.height(8.dp))
 
@@ -203,13 +204,14 @@ fun OverviewPage(
 
 			Spacer(modifier = Modifier.height(8.dp))
 
-			for (index in 0..1) {
+			for (index in shownFloppyDrives(viewModel, 0..1)) {
 				FloppyDriveRow(
 					index = index,
 					label = stringResource(driveLabelRes(index)),
 					files = floppies,
 					selectedPath = settings.drivePath(index),
 					driveType = settings.driveType(index),
+					showType = viewModel.showAdvanced,
 					onSelect = { path -> viewModel.updateSettings { s -> s.withDrivePath(index, path) } },
 					onClear = { viewModel.updateSettings { s -> s.withDrivePath(index, "") } },
 					onTypeChange = { type -> viewModel.updateSettings { s -> s.withDriveType(index, type) } }
