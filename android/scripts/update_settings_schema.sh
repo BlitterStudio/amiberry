@@ -3,7 +3,9 @@
 # desktop Amiberry build: the options the launcher writes (listed in
 # settings_schema_options.txt next to this script), the machine presets and
 # the resolution, availability and transition tables of the shared settings
-# layer. Run it after changing the layer or the list;
+# layer. The build needs USE_VIDEOGRAB (on by default): the launcher leaves
+# out the choices Android does not support itself, and CI compares the file
+# with a full build. Run it after changing the layer or the list;
 # tests/test_settings_schema.sh fails while the file is stale.
 #
 # Usage: android/scripts/update_settings_schema.sh <path-to-amiberry>
