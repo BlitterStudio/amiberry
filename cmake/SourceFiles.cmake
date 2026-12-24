@@ -490,6 +490,9 @@ if(ANDROID)
         src/osdep/android_whdboot.cpp
     )
     add_library(${PROJECT_NAME} SHARED ${SOURCE_FILES})
+    # Nothing overrides the emulator's own symbols: call and address them
+    # directly instead of through the PLT and GOT of a shared library.
+    target_link_options(${PROJECT_NAME} PRIVATE "LINKER:-Bsymbolic")
 elseif(IOS)
     add_executable(${PROJECT_NAME} MACOSX_BUNDLE ${SOURCE_FILES})
 elseif(WIN32)
