@@ -247,6 +247,12 @@ struct TrapContext
 	void *callback_ud;
 	int trap_mode;
 	int trap_slot;
+
+	/* Extended traps in progress. Only used by the emulation thread. */
+	TrapContext *next_extended;
+	/* The guest is gone: 68k calls return 0 until the handler has unwound.
+	* Written before switch_to_trap_sem is posted. */
+	bool cancelled;
 };
 
 static void copytocpucontext(struct TrapCPUContext *cpu)
@@ -271,6 +277,7 @@ static uaecptr exit_trap_trapaddr;
 /* For IPC between main thread and trap context */
 static uae_sem_t trap_mutex;
 static TrapContext *current_context;
+static TrapContext *extended_contexts;
 
 static smp_comm_pipe extended_trap_thread_pipe;
 static uae_thread_id extended_trap_thread_id;
@@ -290,6 +297,10 @@ static void execute_trap_context(TrapContext *context)
 
 	/* Execute trap handler function. */
 	context->trap_retval = context->trap_handler (context);
+
+	/* No 68k context to return to: cancel_extended_traps() cleans up. */
+	if (context->cancelled)
+		return;
 
 	/* Trap handler is done - we still need to tidy up
 	* and make sure the handler's return value is propagated
@@ -411,6 +422,60 @@ static bool start_reusable_extended_trap_thread(TrapContext *context)
 	return true;
 }
 
+/* Wait until the thread that ran a trap context is done with it. */
+static void wait_trap_context_thread(TrapContext *context)
+{
+	if (context->pooled_thread) {
+		uae_sem_wait(&context->thread_done_sem);
+		uae_sem_destroy(&context->thread_done_sem);
+	} else {
+		uae_wait_thread(&context->thread);
+	}
+}
+
+static void free_trap_context(TrapContext *context)
+{
+	for (TrapContext **link = &extended_contexts; *link; link = &(*link)->next_extended) {
+		if (*link == context) {
+			*link = context->next_extended;
+			break;
+		}
+	}
+	uae_sem_destroy(&context->switch_to_trap_sem);
+	uae_sem_destroy(&context->switch_to_emu_sem);
+	xfree(context);
+}
+
+/*
+* Unwind the extended traps that wait for a 68k call to return, for example a
+* bsdsocket call in Wait(). The guest is stopped and will never resume them.
+*/
+static void cancel_extended_traps(void)
+{
+	if (!extended_contexts)
+		return;
+
+	struct TrapCPUContext stopped;
+	memcpy(stopped.regs, regs.regs, sizeof(regs.regs));
+
+	/* One at a time: handlers use the global 68k registers. */
+	while (extended_contexts) {
+		TrapContext *context = extended_contexts;
+		memcpy(regs.regs, context->saved_regs.regs, sizeof(regs.regs));
+		context->cancelled = true;
+		uae_sem_post(&context->switch_to_trap_sem);
+		wait_trap_context_thread(context);
+		free_trap_context(context);
+	}
+
+	memcpy(regs.regs, stopped.regs, sizeof(regs.regs));
+
+	/* A trap stopped on its way into or out of the 68k still held this. */
+	current_context = NULL;
+	uae_sem_destroy(&trap_mutex);
+	uae_sem_init(&trap_mutex, 0, 1);
+}
+
 /*
 * Set up extended trap context and call handler function
 */
@@ -439,6 +504,8 @@ static void trap_HandleExtendedTrap(TrapHandler handler_func, int has_retval)
 			xfree(context);
 			return;
 		}
+		context->next_extended = extended_contexts;
+		extended_contexts = context;
 
 		/* Switch to trap context to begin execution of
 		* trap handler function.
@@ -473,6 +540,9 @@ static uae_u32 trap_Call68k(TrapContext *ctx, uaecptr func_addr)
 
 	} else {
 
+		if (ctx->cancelled)
+			return 0;
+
 		/* Enter critical section - only one trap at a time, please! */
 		uae_sem_wait(&trap_mutex);
 		current_context = ctx;
@@ -499,6 +569,9 @@ static uae_u32 trap_Call68k(TrapContext *ctx, uaecptr func_addr)
 
 		/* Wait for 68k call return handler to switch back to us. */
 		uae_sem_wait(&ctx->switch_to_trap_sem);
+
+		if (ctx->cancelled)
+			return 0;
 
 		/* End critical section. */
 		uae_sem_post(&trap_mutex);
@@ -597,12 +670,7 @@ static uae_u32 REGPARAM2 exit_trap_handler(TrapContext *dummy_ctx)
 	}
 
 	/* Wait for trap context thread to exit. */
-	if (context->pooled_thread) {
-		uae_sem_wait(&context->thread_done_sem);
-		uae_sem_destroy(&context->thread_done_sem);
-	} else {
-		uae_wait_thread(&context->thread);
-	}
+	wait_trap_context_thread(context);
 
 	/* Restore 68k state saved at trap entry. */
 	//regs = context->saved_regs;
@@ -613,10 +681,7 @@ static uae_u32 REGPARAM2 exit_trap_handler(TrapContext *dummy_ctx)
 	if (context->trap_has_retval)
 		m68k_dreg(regs, 0) = context->trap_retval;
 
-	uae_sem_destroy(&context->switch_to_trap_sem);
-	uae_sem_destroy(&context->switch_to_emu_sem);
-
-	xfree(context);
+	free_trap_context(context);
 
 	/* End critical section */
 	uae_sem_post(&trap_mutex);
@@ -667,7 +732,7 @@ volatile int trap_mode;
 
 bool trap_cancelled(TrapContext *ctx)
 {
-	return ctx && trap_is_indirect() && hardware_traps_paused;
+	return ctx && (ctx->cancelled || (trap_is_indirect() && hardware_traps_paused));
 }
 
 static void hardware_trap_ack(TrapContext *ctx)
@@ -970,6 +1035,7 @@ void pause_traps(void)
 {
 	if (hardware_traps_paused.exchange(true))
 		return;
+	cancel_extended_traps();
 	for (int i = 0; i < TRAP_THREADS; i++) {
 		if (trap_thread_id[i]) {
 			uae_sem_post(&hardware_trap_event[i]);
