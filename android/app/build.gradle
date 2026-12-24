@@ -94,6 +94,11 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+// -PamiberryPgoTraining builds the instrumented app that records the profile
+// used by release builds (see android/scripts/update_pgo_profile.sh). It
+// installs next to the released app.
+def pgoTraining = project.hasProperty('amiberryPgoTraining')
+
 android {
     // src/main/settings holds only settings_schema.json: the shared settings
     // layer's options, presets and rule tables, generated from a desktop
@@ -158,6 +163,21 @@ android {
             jniDebuggable = true
         }
         release {
+            externalNativeBuild {
+                cmake {
+                    // AGP's default is RelWithDebInfo (-O2). Keep the symbols:
+                    // AGP strips the packaged library itself and extracts them
+                    // for crash reports.
+                    arguments "-DCMAKE_BUILD_TYPE=Release", "-DWITH_STRIP=OFF"
+                    if (pgoTraining) {
+                        arguments "-DWITH_PGO_GENERATE=ON",
+                                "-DPGO_PROFILE_DIR=/sdcard/Android/data/com.blitterstudio.amiberry.pgo/files/pgo"
+                    }
+                }
+            }
+            if (pgoTraining) {
+                applicationIdSuffix = ".pgo"
+            }
             if (keystorePropertiesFile.exists()) {
                 signingConfig = signingConfigs.release
             }

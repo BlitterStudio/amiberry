@@ -4,6 +4,11 @@
 #include "perf_monitor.h"
 #include "amiberry_adpf.h"
 
+#ifdef AMIBERRY_PGO_TRAINING
+extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_reset_counters(void);
+#endif
+
 struct perf_line_counters perf_lines;
 
 // Accumulators for the periodic stats log
@@ -64,6 +69,19 @@ void perf_monitor_clear_warning(void)
 
 void perf_monitor_frame(uae_s64 frame_ns, uae_s64 idle_ns, uae_s64 vsynctime_ns, bool frameok)
 {
+#ifdef AMIBERRY_PGO_TRAINING
+	// Each write adds the counters to the profile file, so start over after it.
+	static int training_frames;
+	if (++training_frames >= 1024) {
+		training_frames = 0;
+		if (__llvm_profile_write_file() == 0) {
+			__llvm_profile_reset_counters();
+		} else {
+			write_log(_T("PGO: could not write the profile\n"));
+		}
+	}
+#endif
+
 	// Sample and reset the per-frame line counters regardless of logging state
 	const int lines_full = perf_lines.full;
 	const int lines_fast = perf_lines.fast;
