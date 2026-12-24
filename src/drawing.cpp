@@ -1821,7 +1821,13 @@ static void init_drawing_frame(void)
 
 	if (currprefs.gfx_resolution == changed_prefs.gfx_resolution && lines_count > 0 && resolution_detected) {
 
-		if (currprefs.gfx_autoresolution_vga && programmedmode == 1 && vidinfo->gfx_resolution_reserved >= RES_HIRES && vidinfo->gfx_vresolution_reserved >= VRES_DOUBLE) {
+		// Only one of the two autoswitches may drive a doublescan mode. The generic
+		// one sees a superhires, non-laced screen and asks for superhires without line
+		// doubling, which ends doublescan; the programmed mode one then goes back to
+		// hires, and the display was set up again on every few frames (DblPAL).
+		const bool programmed_autoresolution = currprefs.gfx_autoresolution_vga && programmedmode == 1
+			&& vidinfo->gfx_resolution_reserved >= RES_HIRES && vidinfo->gfx_vresolution_reserved >= VRES_DOUBLE;
+		if (programmed_autoresolution) {
 			if (largest_res == RES_SUPERHIRES && (vidinfo->gfx_resolution_reserved < RES_SUPERHIRES || vidinfo->gfx_vresolution_reserved < 1)) {
 				// enable full doubling/superhires support if programmed mode. It may be "half-width" only and may fit in normal display window.
 				vidinfo->gfx_resolution_reserved = RES_SUPERHIRES;
@@ -1841,10 +1847,16 @@ static void init_drawing_frame(void)
 			if (newres > RES_MAX) {
 				newres = RES_MAX;
 			}
-			if (changed_prefs.gfx_resolution != newres) {
+			// Doublescan shows every line only with line doubling on, which the generic
+			// autoswitch may have turned off for the screen before this one.
+			const bool newlines = currprefs.gfx_autoresolution && changed_prefs.gfx_vresolution < VRES_DOUBLE;
+			if (changed_prefs.gfx_resolution != newres || newlines) {
 				autoswitch_old_resolution = RES_HIRES;
 				write_log(_T("Programmed mode autores = %d -> %d (%d)\n"), changed_prefs.gfx_resolution, newres, largest_res);
 				changed_prefs.gfx_resolution = newres;
+				if (newlines) {
+					changed_prefs.gfx_vresolution = VRES_DOUBLE;
+				}
 				set_config_changed();
 				return;
 			}
@@ -1857,7 +1869,7 @@ static void init_drawing_frame(void)
 			}
 		}
 
-		if (currprefs.gfx_autoresolution) {
+		if (currprefs.gfx_autoresolution && !programmed_autoresolution) {
 			int frame_res_detected;
 			int frame_res_lace_detected = frame_res_lace;
 
