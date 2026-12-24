@@ -73,7 +73,8 @@ class SettingsSchema(
 	/** One ROM a preset needs: the first installed of [ids] ([role] "kick", "ext" or "other"). */
 	data class RomRequest(val role: String, val ids: List<Int>)
 
-	data class Rom(val id: Int, val crc32: Long, val role: String, val name: String)
+	/** [models]: the machines a Kickstart was made for, as the ROM manager names them ("A500+"). */
+	data class Rom(val id: Int, val crc32: Long, val role: String, val name: String, val models: List<String> = emptyList())
 
 	/**
 	 * The built-in AROS Kickstart replacement: the kickstart_rom_file value
@@ -625,7 +626,13 @@ class SettingsSchema(
 			val roms = LinkedHashMap<Int, Rom>()
 			for (i in 0 until romArray.length()) {
 				val r = romArray.getJSONObject(i)
-				val rom = Rom(r.getInt("id"), r.getString("crc32").toLong(16), r.getString("role"), r.getString("name"))
+				val rom = Rom(
+					r.getInt("id"),
+					r.getString("crc32").toLong(16),
+					r.getString("role"),
+					r.getString("name"),
+					r.optJSONArray("models")?.toStringList().orEmpty()
+				)
 				roms[rom.id] = rom
 			}
 			val resolutions = Resolutions.parse(json.getJSONObject("resolutions"))

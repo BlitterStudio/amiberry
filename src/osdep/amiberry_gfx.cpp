@@ -2863,9 +2863,16 @@ void auto_crop_image()
 		amiberry_gfx_native_content_dimensions(
 			cw, ch, hres, vres, content_hres, content_vres,
 			content_width, content_height);
+		// A 31 kHz screen drawn without the doublescan setup has every line of its
+		// own: superhires pixels on it are shaped like hires ones on a laced screen.
+		const bool double_scan_lines = vres == VRES_NONDOUBLE && programmedmode
+			&& doublescan <= 0 && interlace_seen <= 0
+			&& amiberry_gfx_double_scan_timing(hblank_hz);
+		const int shape_hres = double_scan_lines ? std::max(content_hres - 1, RES_LORES) : content_hres;
+		const int shape_vres = double_scan_lines ? VRES_DOUBLE : content_vres;
 		int source_width, source_height;
 		auto_crop_display_dimensions(content_width, content_height,
-			content_hres, content_vres, false, source_width, source_height);
+			shape_hres, shape_vres, false, source_width, source_height);
 		int width, height;
 		amiberry_gfx_auto_crop_presentation_dimensions(
 			source_width, source_height, is_ntsc, currprefs.gfx_correct_aspect != 0,

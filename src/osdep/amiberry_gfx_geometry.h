@@ -199,6 +199,14 @@ static inline int amiberry_gfx_content_grid_dimension(
 		+ (rendered_dimension % pixel_repeat != 0 ? 1 : 0);
 }
 
+// Whether the guest scans lines at about twice the 15 kHz TV rate (DblPAL, DblNTSC,
+// Multiscan: 27-31 kHz). Its lines are half as tall and its pixels half as wide on
+// screen as the same ones of a PAL or NTSC mode.
+static inline bool amiberry_gfx_double_scan_timing(const float hsync_hz)
+{
+	return hsync_hz > 23000.0f;
+}
+
 static inline void amiberry_gfx_native_content_dimensions(
 	const int rendered_width, const int rendered_height,
 	const int rendered_hres, const int rendered_vres,

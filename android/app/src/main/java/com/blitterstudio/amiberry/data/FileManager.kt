@@ -45,7 +45,19 @@ object FileManager {
 		) : ImportResult
 
 		data class Failed(override val safeName: String) : ImportResult
+
+		/** Nothing was kept: the device lacks the room. [requiredBytes] is null when the source does not say its size. */
+		data class NoSpace(
+			override val safeName: String,
+			val requiredBytes: Long?,
+			val freeBytes: Long,
+			val category: FileCategory? = null
+		) : ImportResult
 	}
+
+	/** A copy that would leave the device without [spaceReserve]. */
+	internal class NoSpaceException(val requiredBytes: Long?, val freeBytes: Long) :
+		IOException("Not enough free space: needs $requiredBytes, $freeBytes free")
 
 	internal data class DocumentTreeChild(
 		val documentId: String,
@@ -87,6 +99,7 @@ object FileManager {
 	fun importFile(context: Context, uri: Uri, category: FileCategory): String? {
 		return when (val result = importFileWithResult(context, uri, category)) {
 			is ImportResult.Imported -> result.path
+			is ImportResult.NoSpace,
 			is ImportResult.Failed,
 			is ImportResult.Unsupported -> null
 		}
@@ -247,7 +260,8 @@ object FileManager {
 				return ImportResult.Failed(fileName)
 			}
 			inputStream.use { input ->
-				if (!replaceImportedFile(input, uri.takeIf { it.scheme == "file" }?.path?.let(::File), finalFile)) {
+				val source = uri.takeIf { it.scheme == "file" }?.path?.let(::File)
+				if (!replaceImportedFile(input, source, finalFile, fileSize(context, uri))) {
 					Log.e(TAG, "Failed to replace imported file: ${finalFile.absolutePath}")
 					return ImportResult.Failed(fileName)
 				}
@@ -261,6 +275,9 @@ object FileManager {
 				notWhdloadGame = notWhdloadGame,
 				isRomKey = isRomKey
 			)
+		} catch (e: NoSpaceException) {
+			Log.w(TAG, "No room to import $uri", e)
+			ImportResult.NoSpace(fileName, e.requiredBytes, e.freeBytes, category)
 		} catch (e: Exception) {
 			Log.e(TAG, "Failed to import file from URI: $uri", e)
 			ImportResult.Failed(fileName)
@@ -270,17 +287,79 @@ object FileManager {
 	/**
 	 * Writes through a sibling temporary file before replacing [target]. A file URI may
 	 * already name [target], so the canonical comparison makes that import a successful no-op.
+	 *
+	 * Throws [NoSpaceException] before writing anything when [size] does not fit, and
+	 * during the copy when the room runs out (an unknown size, or something else filling
+	 * the device). A full data partition takes Android itself down, so the copy stops
+	 * short of it rather than waiting for the write to fail.
 	 */
-	internal fun replaceImportedFile(input: java.io.InputStream, source: File?, target: File): Boolean {
+	internal fun replaceImportedFile(
+		input: java.io.InputStream,
+		source: File?,
+		target: File,
+		size: Long? = null,
+		freeBytes: () -> Long = { target.absoluteFile.parentFile?.usableSpace ?: 0L }
+	): Boolean {
 		if (source != null && runCatching { source.canonicalFile == target.canonicalFile }.getOrDefault(false)) return true
-		val temporary = File.createTempFile(".${target.name}.", ".import", target.parentFile)
+		val known = size?.takeIf { it > 0 }
+		if (known != null) {
+			val free = freeBytes()
+			if (free - known < spaceReserve(known)) throw NoSpaceException(known, free)
+		}
+		val temporary = File.createTempFile(".${target.name}.", IMPORT_SUFFIX, target.parentFile)
+		activeImports += temporary.absolutePath
 		return try {
-			temporary.outputStream().use { output -> input.copyTo(output) }
+			temporary.outputStream().use { output -> copyWithinSpace(input, output, known, freeBytes) }
 			temporary.renameTo(target)
 		} finally {
 			temporary.delete()
+			activeImports -= temporary.absolutePath
 		}
 	}
+
+	private fun copyWithinSpace(
+		input: java.io.InputStream,
+		output: java.io.OutputStream,
+		size: Long?,
+		freeBytes: () -> Long
+	) {
+		val buffer = ByteArray(COPY_BUFFER_SIZE)
+		var copied = 0L
+		var nextCheck = SPACE_CHECK_INTERVAL
+		while (true) {
+			val read = input.read(buffer)
+			if (read < 0) return
+			output.write(buffer, 0, read)
+			copied += read
+			if (copied >= nextCheck) {
+				nextCheck = copied + SPACE_CHECK_INTERVAL
+				val free = freeBytes()
+				if (free < spaceReserve(copied)) throw NoSpaceException(size, free + copied)
+			}
+		}
+	}
+
+	/**
+	 * The room to leave free after a file of [size] is copied: up to [MAX_SPACE_RESERVE],
+	 * and no more than the file itself takes, so a ROM still fits on a nearly full device.
+	 */
+	internal fun spaceReserve(size: Long): Long = minOf(size, MAX_SPACE_RESERVE)
+
+	/** Removes what an import cut short (the process or the device died) left in the content folders. */
+	fun deleteAbandonedImports(context: Context) {
+		FileCategory.entries.mapTo(mutableSetOf()) { getCategoryDir(context, it) }.forEach(::deleteAbandonedImports)
+	}
+
+	internal fun deleteAbandonedImports(dir: File) {
+		dir.listFiles { file -> file.isFile && ABANDONED_IMPORT.matches(file.name) && file.absolutePath !in activeImports }
+			?.forEach { file ->
+				Log.i(TAG, "Removing abandoned import ${file.name} (${file.length()} bytes)")
+				file.delete()
+			}
+	}
+
+	/** The temporary files of the imports running now, which [deleteAbandonedImports] must not touch. */
+	private val activeImports: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
 	/** The destination keeps Amiga Forever's key at the exact name the native scanner uses. */
 	internal fun importTarget(targetDir: File, category: FileCategory, fileName: String): File =
@@ -582,6 +661,13 @@ object FileManager {
 
 	private val SAFE_FILENAME_CHARS = setOf(' ', '.', '_', '-', '(', ')', '+')
 	private const val FOLDER_IMPORT_FAILURE_NAME = "folder"
+	private const val IMPORT_SUFFIX = ".import"
+	/** [File.createTempFile]'s names for [replaceImportedFile]: ".<target>.<digits>.import". */
+	private val ABANDONED_IMPORT = Regex("""\..+\.-?\d+\.import""")
+	private const val COPY_BUFFER_SIZE = 256 * 1024
+	private const val SPACE_CHECK_INTERVAL = 32L * 1024 * 1024
+	/** Above Android's own low-storage limit (500 MB at most), below which the system misbehaves. */
+	private const val MAX_SPACE_RESERVE = 512L * 1024 * 1024
 	/** The largest .bin taken for a Kickstart: the biggest ROMs (CD32 with its extension) are 1 MiB. */
 	private const val MAX_ROM_BIN_SIZE = 2L * 1024 * 1024
 	private val MOUNT_ARCHIVE_EXTENSIONS = setOf("zip", "7z", "rar", "lha", "lzh", "lzx")

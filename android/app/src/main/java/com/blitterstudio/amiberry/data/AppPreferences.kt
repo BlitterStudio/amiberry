@@ -207,6 +207,15 @@ class AppPreferences private constructor(context: Context) {
 		prefs.edit { putBoolean(KEY_STORAGE_ACCESS_CARD_DISMISSED, true) }
 	}
 
+	/** The machine editor shows every option and page; off, only the ones most machines need. */
+	var showAdvancedOptions = mutableStateOf(prefs.getBoolean(KEY_SHOW_ADVANCED_OPTIONS, false))
+		private set
+
+	fun setShowAdvancedOptions(show: Boolean) {
+		showAdvancedOptions.value = show
+		prefs.edit { putBoolean(KEY_SHOW_ADVANCED_OPTIONS, show) }
+	}
+
 	/** The Library's "No Kickstart ROMs" advice was closed: machines run on AROS by choice. */
 	var romAdviceDismissed = mutableStateOf(prefs.getBoolean(KEY_ROM_ADVICE_DISMISSED, false))
 		private set
@@ -230,6 +239,7 @@ class AppPreferences private constructor(context: Context) {
 		private const val KEY_STORAGE_PERMISSION_REQUESTED = "storage_permission_requested"
 		private const val KEY_STORAGE_ACCESS_CARD_DISMISSED = "storage_access_card_dismissed"
 		private const val KEY_ROM_ADVICE_DISMISSED = "rom_advice_dismissed"
+		private const val KEY_SHOW_ADVANCED_OPTIONS = "show_advanced_options"
 		private const val KEY_LAST_WHDLOAD = "last_whdload_path"
 		private const val KEY_LAST_JOYPORT0 = "last_joyport0"
 		private const val KEY_LAST_JOYPORT1 = "last_joyport1"

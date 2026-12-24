@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.FileManager
 import com.blitterstudio.amiberry.data.FileRepository
+import com.blitterstudio.amiberry.data.ImportFeedback
 import com.blitterstudio.amiberry.data.MediaSelection
 import com.blitterstudio.amiberry.data.SharedMedia
 import com.blitterstudio.amiberry.data.StorageMediaKind
@@ -178,6 +179,7 @@ internal fun MediaChooser(
 				is SharedMedia.Pick.Copy -> Text(stringResource(R.string.media_copy_message))
 				SharedMedia.Pick.NeedsDeviceFolder -> Text(stringResource(R.string.media_needs_companion_folder))
 				is SharedMedia.Pick.MissingCompanion -> Text(stringResource(R.string.media_missing_companion, prompt.name))
+				is SharedMedia.Pick.NoSpace -> Text(stringResource(prompt.feedback.stringRes, *prompt.feedback.args))
 				SharedMedia.Pick.Unsupported -> Text(stringResource(R.string.media_wrong_type))
 				SharedMedia.Pick.Unavailable -> Text(stringResource(R.string.media_unavailable))
 				null -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -221,7 +223,8 @@ internal fun MediaChooser(
 							StorageMediaKind.Tape -> FileManager.importTapeImageWithResult(context, prompt.uri)
 							else -> kind.category(name)?.let { FileManager.importFileWithResult(context, prompt.uri, it) }
 						}
-						if (result !is FileManager.ImportResult.Imported || result.notWhdloadGame) SharedMedia.Pick.Unavailable
+						if (result is FileManager.ImportResult.NoSpace) SharedMedia.Pick.NoSpace(ImportFeedback.noSpace(result))
+						else if (result !is FileManager.ImportResult.Imported || result.notWhdloadGame) SharedMedia.Pick.Unavailable
 						else {
 							FileRepository.getInstance(context).rescanCategory(kind.category(name) ?: FileCategory.HARD_DRIVES)
 							SharedMedia.localPick(kind, File(result.path))
@@ -232,7 +235,8 @@ internal fun MediaChooser(
 					pending = null
 					picker.browseDevice()
 				}, initialFocus = true)
-				SharedMedia.Pick.Unavailable, SharedMedia.Pick.Unsupported, is SharedMedia.Pick.MissingCompanion ->
+				SharedMedia.Pick.Unavailable, SharedMedia.Pick.Unsupported, is SharedMedia.Pick.MissingCompanion,
+				is SharedMedia.Pick.NoSpace ->
 					MediaButton(R.string.media_choose_again, { pending = null }, initialFocus = true)
 				null -> Unit
 			}
