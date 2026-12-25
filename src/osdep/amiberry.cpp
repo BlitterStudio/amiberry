@@ -4176,6 +4176,10 @@ bool amiberry_send_mouse_abs_to_monitor(
 	event.motion.which = 0;
 	event.motion.x = static_cast<float>(x);
 	event.motion.y = static_cast<float>(y);
+	// A requested position is a jump, not host motion to smooth. Without a
+	// previous position no relative delta is fed to the mouse counters; the
+	// guest could apply that delta after the absolute event and overshoot.
+	input_mousehack_invalidate_last_abs_position();
 	return handle_mouse_motion_event(event, mon);
 }
 
