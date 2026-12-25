@@ -3,6 +3,8 @@
 
 #include <cfloat>
 #include <cctype>
+#include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -193,6 +195,22 @@ namespace
 			s_wayland_display_set = true;
 		}
 	}
+
+	// The GTK portal backend answers with response code 2 ("ended in some other
+	// way") when its window is closed from the title bar, and NFD reports that as
+	// an error. A backend that fails to show a dialog gives the same code, but
+	// does so faster than anyone could close a window; only that one should fall
+	// back to the built-in browser.
+	static bool is_native_dialog_dismissed(const nfdresult_t result, const std::chrono::steady_clock::time_point opened)
+	{
+		if (result == NFD_CANCEL)
+			return true;
+		if (result != NFD_ERROR || std::chrono::steady_clock::now() - opened < std::chrono::seconds(1))
+			return false;
+
+		const char* error = NFD_GetError();
+		return error && std::strstr(error, "ended abruptly with response code 2") != nullptr;
+	}
 #endif
 
 	static bool can_use_native_dialog()
@@ -271,6 +289,11 @@ namespace
 	static bool ConsumeIGFDResult(const char* dialogKey, std::string& outPath,
 		const std::function<std::string(ImGuiFileDialog*)>& getResult)
 	{
+		// Display() begins no window for a closed dialog, so the position and size
+		// set below would apply to the next popup the panel opens instead.
+		if (!ImGuiFileDialog::Instance()->IsOpened(dialogKey))
+			return false;
+
 		ImVec2 minSize(0, 0), maxSize(FLT_MAX, FLT_MAX);
 		ImGuiViewport* vp = ImGui::GetMainViewport();
 		if (vp)
@@ -357,6 +380,7 @@ void OpenFileDialogKey(const char* key, const char* title, const char* filters, 
 		if (mon->gui_window)
 			NFD_GetNativeWindowFromSDL3Window(mon->gui_window, &parentWindow);
 
+		const auto opened = std::chrono::steady_clock::now();
 		if (saveMode)
 		{
 			nfdsavedialogu8args_t args{};
@@ -393,7 +417,7 @@ void OpenFileDialogKey(const char* key, const char* title, const char* filters, 
 			return;
 		}
 
-		if (result == NFD_CANCEL)
+		if (is_native_dialog_dismissed(result, opened))
 		{
 			s_results[key] = "";
 			return;
@@ -460,6 +484,7 @@ void OpenDirDialogKey(const char* key, const std::string& initialPath)
 			NFD_GetNativeWindowFromSDL3Window(mon->gui_window, &args.parentWindow);
 
 		nfdu8char_t* outPath = nullptr;
+		const auto opened = std::chrono::steady_clock::now();
 		const nfdresult_t result = NFD_PickFolderU8_With(&outPath, &args);
 		if (result == NFD_OKAY)
 		{
@@ -472,7 +497,7 @@ void OpenDirDialogKey(const char* key, const std::string& initialPath)
 			return;
 		}
 
-		if (result == NFD_CANCEL)
+		if (is_native_dialog_dismissed(result, opened))
 		{
 			s_results[key] = "";
 			return;
