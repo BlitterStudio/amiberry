@@ -29,3 +29,6 @@ libretro/amiberry_libretro.info.in text eol=lf
 *.PDF	 diff=astextplain
 *.rtf	 diff=astextplain
 *.RTF	 diff=astextplain
+
+# Clang optimization profiles
+*.profdata binary
