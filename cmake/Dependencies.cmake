@@ -316,7 +316,7 @@ if(ANDROID)
     FetchContent_Declare(
         nlohmann_json
         GIT_REPOSITORY https://github.com/nlohmann/json.git
-        GIT_TAG        v3.11.3
+        GIT_TAG        v3.12.0
     )
 
     # Materialize mbedTLS first so curl can find it
@@ -649,7 +649,7 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
         include(FetchContent)
         FetchContent_Declare(json
             GIT_REPOSITORY https://github.com/nlohmann/json.git
-            GIT_TAG v3.11.3
+            GIT_TAG v3.12.0
             GIT_SHALLOW TRUE
         )
         set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
