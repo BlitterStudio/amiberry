@@ -1333,6 +1333,55 @@ static void setid(struct uae_input_device* uid, const int i, const int slot, con
 		uid[i].flags[slot][sub] |= ID_FLAG_INVERT;
 }
 
+// Applies the device's Custom Controls and RetroArch shortcuts on top of the
+// default mapping its port mode gave it.
+static void set_custom_controls(struct uae_input_device* uid, const int i, const int port, const int af, const bool gp, const controller_mapping& mapping)
+{
+	const std::array<int, SDL_GAMEPAD_BUTTON_COUNT>* const button_map[] = {
+		&mapping.amiberry_custom_none, &mapping.amiberry_custom_hotkey };
+	const std::array<int, SDL_GAMEPAD_AXIS_COUNT>* const axis_map[] = {
+		&mapping.amiberry_custom_axis_none, &mapping.amiberry_custom_axis_hotkey };
+
+	for (int n = 0; n < 2; ++n)
+	{
+		const int function_offset = n * REMAP_BUTTONS;
+		for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; button++)
+		{
+			// -1 is "none": the control does nothing (no event, 0),
+			// rather than the default it would otherwise get.
+			const int event = (*button_map[n])[button];
+			if (event)
+				setid(uid, i, ID_BUTTON_OFFSET + button + function_offset, 0, port, std::max(event, 0), af, gp);
+		}
+
+		// Skip the first 2 axes (Horizontal / Vertical on Left stick):
+		// the port mode maps those.
+		for (int axis = 2; axis < SDL_GAMEPAD_AXIS_COUNT; axis++)
+		{
+			const int event = (*axis_map[n])[axis];
+			if (event)
+				setid(uid, i, ID_AXIS_OFFSET + axis + function_offset, 0, port, std::max(event, 0), af, gp);
+		}
+	}
+
+	// We put any RetroArch special mappings above the controller's max value (Max Buttons + Max Axes)
+	// to avoid clashing with any custom mappings above, as well as the axis-as-button mappings.
+	// Note that newer versions of SDL3 might have a higher value in SDL_GAMEPAD_BUTTON_COUNT / SDL_GAMEPAD_AXIS_COUNT
+	// This is already the case between 2.0.10 and 2.0.18 for example
+	const int retroarch_offset = SDL_GAMEPAD_BUTTON_COUNT + SDL_GAMEPAD_AXIS_COUNT * 2;
+	if (currprefs.use_retroarch_menu)
+		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 1, 0, port, INPUTEVENT_SPC_ENTERGUI, gp);
+
+	if (currprefs.use_retroarch_quit)
+		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 2, 0, port, INPUTEVENT_SPC_QUIT, gp);
+
+	if (currprefs.use_retroarch_reset)
+		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 3, 0, port, INPUTEVENT_SPC_SOFTRESET, gp);
+
+	if (currprefs.use_retroarch_vkbd)
+		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 4, 0, port, INPUTEVENT_SPC_OSK, gp);
+}
+
 int input_get_default_mouse(struct uae_input_device* uid, const int i, const int port, const int af, const bool gp, bool wheel, bool joymouseswap)
 {
 	struct didata* did;
@@ -1393,6 +1442,8 @@ int input_get_default_lightpen(struct uae_input_device* uid, int i, int port, in
 		break;
 	}
 	setid(uid, i, ID_BUTTON_OFFSET + 0, 0, port, button, gp);
+	if (joymouseswap)
+		set_custom_controls(uid, i, port, af, gp, did->mapping);
 	if (i == 0)
 		return 1;
 	return 0;
@@ -2475,30 +2526,24 @@ int input_get_default_joystick(struct uae_input_device* uid, int i, int port, in
 	}
 
 	// Configure a few extra default mappings, for convenience
-	std::array<int, SDL_GAMEPAD_BUTTON_COUNT> button_map[2]{};
-	button_map[0] = did->mapping.amiberry_custom_none;
-	button_map[1] = did->mapping.amiberry_custom_hotkey;
-
-	std::array<int, SDL_GAMEPAD_AXIS_COUNT> axis_map[2]{};
-	axis_map[0] = did->mapping.amiberry_custom_axis_none;
-	axis_map[1] = did->mapping.amiberry_custom_axis_hotkey;
+	const auto& custom_buttons = did->mapping.amiberry_custom_none;
 
 	// Only applies for normal joysticks, as CD32 pads will use these buttons already
 	if (mode < JSEM_MODE_JOYSTICK_CD32)
 	{
 		// Key P: commonly used for Pause in many games => START
-		if (!button_map[0][SDL_GAMEPAD_BUTTON_START])
+		if (!custom_buttons[SDL_GAMEPAD_BUTTON_START])
 			setid(uid, i, ID_BUTTON_OFFSET + SDL_GAMEPAD_BUTTON_START, 0, port, INPUTEVENT_KEY_P, gp);
 
 		// Mouse map uses these already, so we skip them if that's enabled
 		if (currprefs.jports[port].mousemap == 0)
 		{
 			// Space bar used on many games as a 2nd fire button => LShoulder
-			if (!button_map[0][SDL_GAMEPAD_BUTTON_LEFT_SHOULDER])
+			if (!custom_buttons[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER])
 				setid(uid, i, ID_BUTTON_OFFSET + SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 0, port, INPUTEVENT_KEY_SPACE, gp);
 
 			// Return => RShoulder
-			if (!button_map[0][SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER])
+			if (!custom_buttons[SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER])
 				setid(uid, i, ID_BUTTON_OFFSET + SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 0, port, INPUTEVENT_KEY_RETURN, gp);
 		}
 
@@ -2509,50 +2554,14 @@ int input_get_default_joystick(struct uae_input_device* uid, int i, int port, in
 		if (currprefs.input_joystick_up_button
 			&& port < 2
 			&& (mode == JSEM_MODE_DEFAULT || mode == JSEM_MODE_JOYSTICK)
-			&& !button_map[0][SDL_GAMEPAD_BUTTON_WEST])
+			&& !custom_buttons[SDL_GAMEPAD_BUTTON_WEST])
 		{
 			setid(uid, i, ID_BUTTON_OFFSET + SDL_GAMEPAD_BUTTON_WEST, 0, port,
 				port ? INPUTEVENT_JOY2_UP : INPUTEVENT_JOY1_UP, gp);
 		}
 	}
 
-	// Set the events for any Custom Controls mapping
-	for (auto n = 0; n < 2; ++n)
-	{
-		const auto function_offset = n * REMAP_BUTTONS;
-		for (int button = 0; button < SDL_GAMEPAD_BUTTON_COUNT; button++)
-		{
-			// -1 is "none": the control does nothing (no event, 0),
-			// rather than the default it would otherwise get.
-			if (button_map[n][button])
-				setid(uid, i, ID_BUTTON_OFFSET + button + function_offset, 0, port, std::max(button_map[n][button], 0), af, gp);
-		}
-
-		// Axis mapping, skip the first 2 (Horizontal / Vertical on Left stick)
-		// as they are already handled above
-		for (int axis = 2; axis < SDL_GAMEPAD_AXIS_COUNT; axis++)
-		{
-			if (axis_map[n][axis])
-				setid(uid, i, ID_AXIS_OFFSET + axis + function_offset, 0, port, std::max(axis_map[n][axis], 0), af, gp);
-		}
-	}
-
-	// We put any RetroArch special mappings above the controller's max value (Max Buttons + Max Axes)
-	// to avoid clashing with any custom mappings above, as well as the axis-as-button mappings.
-	// Note that newer versions of SDL3 might have a higher value in SDL_GAMEPAD_BUTTON_COUNT / SDL_GAMEPAD_AXIS_COUNT
-	// This is already the case between 2.0.10 and 2.0.18 for example
-	int retroarch_offset = SDL_GAMEPAD_BUTTON_COUNT + SDL_GAMEPAD_AXIS_COUNT * 2;
-	if (currprefs.use_retroarch_menu)
-		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 1, 0, port, INPUTEVENT_SPC_ENTERGUI, gp);
-	
-	if (currprefs.use_retroarch_quit)
-		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 2, 0, port, INPUTEVENT_SPC_QUIT, gp);
-	
-	if (currprefs.use_retroarch_reset)
-		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 3, 0, port, INPUTEVENT_SPC_SOFTRESET, gp);
-
-	if (currprefs.use_retroarch_vkbd)
-		setid(uid, i, ID_BUTTON_OFFSET + retroarch_offset + 4, 0, port, INPUTEVENT_SPC_OSK, gp);
+	set_custom_controls(uid, i, port, af, gp, did->mapping);
 
 	if (i >= 0 && i < num_joystick)
 		return 1;
@@ -2592,7 +2601,10 @@ int input_get_default_joystick_analog(struct uae_input_device* uid, int i, int p
 			j++;
 		}
 	}
-	
+
+	if (!joymouseswap)
+		set_custom_controls(uid, i, port, af, gp, did->mapping);
+
 	if (i == 0)
 		return 1;
 	return 0;
