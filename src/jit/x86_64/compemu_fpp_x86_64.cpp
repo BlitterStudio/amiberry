@@ -710,6 +710,22 @@ static void fp_signal_bsun(void)
 	mov_l_mr(JITPTR &regs.fpsr, S1);
 }
 
+/* regs.fpu_state = 1, as the interpreter does, or FSAVE stores a null frame.
+   For the instructions that neither call the helper nor go through
+   comp_fpp_fast(), which both take care of it. */
+static void fp_mark_used(void)
+{
+	if (!jit_fpu_fast_state)
+		mov_l_mi(JITPTR &regs.fpu_state, 1);
+}
+
+/* FBcc and FScc only do it on the 68881/68882 (maybe_idle_state()) */
+static void fp_mark_used_cc(void)
+{
+	if (currprefs.fpu_model == 68881 || currprefs.fpu_model == 68882)
+		fp_mark_used();
+}
+
 void comp_fscc_opp(uae_u32 opcode, uae_u16 extra)
 {
 	const bool signalling = (extra & 0x10) != 0;
@@ -720,6 +736,7 @@ void comp_fscc_opp(uae_u32 opcode, uae_u16 extra)
 		FAIL(1);
 		return;
 	}
+	fp_mark_used_cc();
 	get_fp_condition(extra, signalling);
 	mov_b_rr(opcode & 7, S4);
 }
@@ -754,6 +771,7 @@ void comp_fbcc_opp(uae_u32 opcode)
 		FAIL(1);
 		return;
 	}
+	fp_mark_used_cc();
 	get_fp_condition(opcode, (opcode & 0x10) != 0);
 	if ((opcode & 0x40) == 0)
 	{
@@ -1587,6 +1605,7 @@ void comp_fpp_opp(uae_u32 opcode, uae_u16 extra)
 				{
 					/* FPIAR: fixme; we cannot correctly return the address from compiled code */
 #ifdef UAE
+					fp_mark_used();
 					mov_l_rm(opcode & 15, JITPTR &regs.fpiar);
 #else
 					mov_l_rm(opcode & 15, JITPTR &fpu.instruction_address);
@@ -1624,6 +1643,7 @@ void comp_fpp_opp(uae_u32 opcode, uae_u16 extra)
 				{
 					/* FPIAR: does that make sense at all? */
 #ifdef UAE
+					fp_mark_used();
 					mov_l_mr(JITPTR &regs.fpiar, opcode & 15);
 #else
 					mov_l_mr(JITPTR &fpu.instruction_address, opcode & 15);
@@ -1666,6 +1686,7 @@ void comp_fpp_opp(uae_u32 opcode, uae_u16 extra)
 				{
 					uae_u32 val = comp_get_ilong((m68k_pc_offset += 4) - 4);
 #ifdef UAE
+					fp_mark_used();
 					mov_l_mi(JITPTR &regs.fpiar, val);
 #else
 					mov_l_mi(JITPTR &fpu.instruction_address, val);

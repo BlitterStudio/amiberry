@@ -20,6 +20,7 @@ class FpuJitCompilerRegressions(unittest.TestCase):
 
         predicates = "\n".join(function(source, signature) for signature in (
             "static void get_fp_condition(", "static void fp_signal_bsun(void)\n{",
+            "static void fp_mark_used(void)", "static void fp_mark_used_cc(void)",
             "void comp_fscc_opp(", "void comp_fbcc_opp("))
         source = (ROOT / "src/fpp.cpp").read_text()
         tables = source[source.index("static const bool condition_table_040_060"):
@@ -43,11 +44,11 @@ using IMM = uintptr;
 using W4 = int;
 enum {S1 = 20, S2, S3, S4, PC_P, TRASH = 0, VALID = 1};
 struct { int flags_in_flags, flags_on_stack; } live;
-struct { uae_u32 fpsr, pcr = 0; struct { uae_u8 fp[8]; } fp_result; } regs;  // double
-struct { bool compfpu = true; int cpu_model = 68040; bool fpu_no_unimplemented = false; } currprefs;
+struct { uae_u32 fpsr, pcr = 0, fpu_state; struct { uae_u8 fp[8]; } fp_result; } regs;  // double
+struct { bool compfpu = true; int cpu_model = 68040, fpu_model = 68040; bool fpu_no_unimplemented = false; } currprefs;
 static bool jit_fpu_enabled() { return currprefs.compfpu; }  // the host core: no exact core here
 struct { bool fscc, fbcc; } jit_disable;
-static bool failure, jit_fpu_fast_block, result_live, jit_fpu_cc_fpsr;
+static bool failure, jit_fpu_fast_block, jit_fpu_fast_state, result_live, jit_fpu_cc_fpsr;
 static bool jit_fp_result_live() { return result_live; }
 static bool fpu_fpsr_cc_written;
 #define FPSR_CC_N       0x08000000
@@ -68,7 +69,7 @@ static uae_u8 *comp_pc_p = reinterpret_cast<uae_u8 *>(uintptr(0x123450000000));
 static int displacement, branch_cc, represented_control, flags;
 struct Op { int kind, d, s; uintptr value; };
 enum {MOVI, MOVR, ADDI, CMOV, FPFLAGS, MOVB, CMP, JCC, JCC_L, JMP, LOAD, SHR, AND, BT, SBB, TEST, OR,
-    ORI, ORM, CMPI, TESTB, STORE, STOREB, ORMI, TESTI};
+    ORI, ORM, CMPI, TESTB, STORE, STOREB, ORMI, TESTI, STOREI};
 static Op ops[160];
 static uae_u8 code[160];
 static int length;
@@ -122,6 +123,7 @@ static void execute() {
         case TESTB: flags = (*reinterpret_cast<uae_u8 *>(o.value) & o.s) ? 0 : 64; break;
         case STORE: { const uae_u32 v = uae_u32(vreg[o.s]); memcpy(reinterpret_cast<void *>(o.d == 1 ? o.value : uintptr(&regs.fpsr)), &v, 4); break; }
         case STOREB: fpu_fpsr_cc_written = o.value; break;
+        case STOREI: { const uae_u32 v = uae_u32(o.s); memcpy(reinterpret_cast<void *>(o.value), &v, 4); break; }
         case TESTI: flags = (vreg[o.d] & o.value) ? 0 : 64; break;
         case ORMI: { const uae_u32 v = load(o.value) | uae_u32(o.s); memcpy(reinterpret_cast<void *>(o.value), &v, 4); break; }
         default: assert(false);
@@ -183,6 +185,7 @@ static void and_l_ri(int d, uintptr i) { emit(AND, d, 0, i); }
 static void or_l(int d, int s) { emit(OR, d, s); }
 static void mov_l_rm(int d, uintptr ad) { emit(LOAD, d, 0, ad); }
 static void mov_l_mr(uintptr ad, int s) { emit(STORE, 1, s, ad); }
+static void mov_l_mi(uintptr ad, int i) { emit(STOREI, 0, i, ad); }
 #define MIDFUNC(n, name, args) static void name args
 #define FAIL(x) (failure = true)
 #define JITPTR (uintptr)
@@ -238,8 +241,12 @@ static void run(int mode, uae_u32 extra_fpsr, F check) {
             set_result(raw, control & 8);
             represented_control = (control & 1) ? 1 : (control & 4) ? (control & 12) : control;
             vreg[3] = 0x12345678;
+            regs.fpu_state = 0;
             execute();
             check(control);
+            // FSAVE's null/idle state: only the 68881/68882 leave the null
+            // state, and the inline FPU code before it may have done so already
+            assert(regs.fpu_state == (currprefs.fpu_model == 68882 && !jit_fpu_fast_state));
             assert(regs.fpsr == (0x00ab1270 | cc | extra_fpsr * (control & 1)));
             assert(mode == LIVE || fpu_fpsr_cc_written);
         }
@@ -248,10 +255,13 @@ static void run(int mode, uae_u32 extra_fpsr, F check) {
 int main() {
     for (const bool *table : {condition_table_6888x, condition_table_040_060}) {
         condition_table = table;
+        currprefs.fpu_model = table == condition_table_6888x ? 68882 : 68040;
+        for (bool fast_state : {false, true})
         for (int mode : {LIVE, CHECK, FPSR})
         for (bool branch : {false, true}) for (bool long_branch : {false, true})
         for (int condition = 0; condition < 16; ++condition)
         for (int offset : {-100, 100}) {
+            jit_fpu_fast_state = fast_state;
             compile(mode, branch, long_branch, condition, offset);
             if (branch) {
                 assert(not_taken == uintptr(comp_pc_p) + (long_branch ? 6 : 4));
