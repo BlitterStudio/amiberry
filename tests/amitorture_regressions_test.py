@@ -5008,7 +5008,7 @@ void uae_sem_post(uae_sem_t *s) {
     s->changed.notify_one();
 }
 volatile uae_atomic cpu_thread_indirect_mode = 0xff;
-std::atomic<unsigned> lost_wakeups, worker_sleeps;
+std::atomic<unsigned> worker_sleeps;
 bool missed(uae_sem_t *s) {
     uae_u32 mode = __atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_SEQ_CST);
     return s == &cpu_request_sema ? cpu_thread_request_pending(mode) : mode >= 0xfd;
@@ -5020,7 +5020,11 @@ void uae_sem_trywait_delay(uae_sem_t *s, int ms) {
                            [s] { return s->count != 0; }))
         --s->count;
     else if (missed(s))
-        ++lost_wakeups;   // slept a whole timeout with the peer's work pending
+        // The peer stores its work and then posts, so the timeout can end in
+        // between. The post must still come: this thread's sleeping flag is set.
+        assert(s->changed.wait_for(lock, std::chrono::seconds(5),
+                                   [s] { return s->count != 0; }) && "lost wakeup");
+        // The count stays, as for a post after the timeout.
 }
 volatile uae_u32 cpu_thread_indirect_addr, cpu_thread_indirect_val, cpu_thread_indirect_size;
 struct { uaecptr addr; uae_u32 value; bool read, instruction; int size, exception;
@@ -5037,7 +5041,10 @@ uae_u64 SDL_GetTicksNS() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 void cpu_thread_diag_log_wait(uae_u64) {}
-void cpu_thread_spin_pause() { std::this_thread::yield(); }
+// A yield lets the peer run, but on a busy host it can cost a time slice, and
+// the CPU thread spins hundreds of times before it sleeps.
+std::atomic<bool> reply_held;
+void cpu_thread_spin_pause() { if (!reply_held) std::this_thread::yield(); }
 int bankindex(uaecptr) { return 0; }
 void hardware_exception2(uaecptr, uae_u32, bool, bool, int) { throw 2; }
 int device_check_intrevector(int vector) {
@@ -5152,26 +5159,27 @@ int main() {
     assert(cpu_thread_requests_served == 203);
     assert(!cpu_thread_servicing);
 
-    // Idle main thread: it sleeps between requests, and replies late enough
-    // that the CPU thread sleeps too. Both wakeups must be delivered. Late
-    // means well past the reply spin (CPU_THREAD_REPLY_SPIN_NS, its clock
-    // read every 256 spins): 300 us was not always past it on a CI runner,
-    // where a yield can take a microsecond.
+    // Idle main thread: it sleeps between requests (the CPU thread pauses
+    // before some), and holds some replies back until the CPU thread sleeps
+    // too. Both wakeups must be delivered (uae_sem_trywait_delay() checks it).
     regs.spcflags = 0;
     done = false;
-    std::thread idle([&] { transactions(200); done = true; });
-    for (unsigned served = 0; !done;) {
-        if (service_cpu_indirect_request())
-            continue;
-        cpu_thread_main_sleep(1);
+    std::thread idle([&] { transactions(200, 8); done = true; });
+    for (unsigned held = 0; !done;) {
         if (cpu_thread_request_pending(__atomic_load_n(&cpu_thread_indirect_mode, __ATOMIC_ACQUIRE))
-            && ++served % 8 == 0)
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            && ++held % 8 == 0) {
+            const unsigned sleeps = worker_sleeps;
+            reply_held = true;
+            while (worker_sleeps == sleeps)
+                std::this_thread::yield();
+            reply_held = false;
+        }
+        if (!service_cpu_indirect_request())
+            cpu_thread_main_sleep(1);
     }
     idle.join();
     assert(reads == 303 && writes == 300);
     assert(worker_sleeps > 0);
-    assert(lost_wakeups == 0);   // SEQ_CST handshake: no wakeup is lost
     assert(!cpu_thread_main_sleeping && !cpu_thread_worker_sleeping);
 
     // The frame limiter's naps: a request ends one, and leaves no count in
