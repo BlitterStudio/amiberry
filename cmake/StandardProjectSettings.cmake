@@ -54,6 +54,12 @@ if(WITH_PGO_GENERATE OR WITH_PGO_USE)
         message(FATAL_ERROR "PGO requires GNU or Clang C and C++ compilers")
     endif()
 
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        # Clang names static functions by the full path of their source file.
+        # Without the directory, a profile also fits a checkout elsewhere.
+        list(APPEND AMIBERRY_COMPILE_OPTIONS
+            "SHELL:-mllvm -static-func-full-module-prefix=false")
+    endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND WITH_PGO_GENERATE)
         # PGO_PROFILE_DIR is a path on the machine that runs the program. An
         # Android app is killed rather than exited, so perf_monitor.cpp writes
