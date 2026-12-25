@@ -105,7 +105,7 @@ typedef union {
 #define FLAG_ALL  (FLAG_C | FLAG_Z | FLAG_N | FLAG_V | FLAG_X)
 #define FLAG_ZNV  (FLAG_Z | FLAG_N | FLAG_V)
 
-#define N_REGS 18   /* really 32, but 29 to 31 are FP, LR, SP; 18 has special meaning; 27 holds memstart and 28 holds regs-struct */
+#define N_REGS 24   /* 0..23 (19..23 callee-saved); 2..5 work regs, 18 reserved; 24 cache_tags, 25 regflags, 26 countdown, 27 memstart, 28 regs, 29..31 FP/LR/SP */
 
 #define N_FREGS 16  // We use 10 regs: 6 - FP_RESULT, 7 - SCRATCH, 8-15 - Amiga regs FP0-FP7
 
@@ -189,9 +189,17 @@ typedef struct {
 
 extern op_properties prop[65536];
 
+/* Bit 4 of prop[].cflow: compiled instruction with mid-block exception sync
+ * (compemu_handle_except_sync) that does not need to terminate a block.
+ * Keep fl_trap set so compile_block() still sees it for cputester/demotion;
+ * runtime exceptions during tracing set SPCFLAG_END_COMPILE and still end
+ * the block immediately. */
+#define fl_inline_trap 16
+
 STATIC_INLINE int end_block(uae_u16 opcode)
 {
-	return (prop[opcode].cflow & fl_end_block);
+	const uae_u8 cf = prop[opcode].cflow;
+	return (cf & fl_end_block) && !(cf & fl_inline_trap);
 }
 
 #define SP_REG 15
@@ -316,6 +324,13 @@ extern uintptr get_const(int r);
 extern uae_u8* compemu_host_pc_from_const(uintptr pc_const);
 extern void register_branch(uintptr not_taken, uintptr taken, uae_u8 cond);
 extern void register_possible_exception(void);
+extern void register_bsr_ret_hint(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len);
+extern bool try_register_rts_fast(void);
+extern bool try_register_jsr_fast(uae_u32 ret_m68k, uintptr ret_pcp, uae_u32 insn_len);
+extern bool try_register_rts_ras(void);
+extern bool try_register_jmp_fast(int srca);
+extern bool jit_distrust_size(int sz);
+extern bool may_raise_exception;
 
 #define comp_get_ibyte(o) do_get_mem_byte((uae_u8 *)(comp_pc_p + (o) + 1))
 #define comp_get_iword(o) do_get_mem_word((uae_u16 *)(comp_pc_p + (o)))

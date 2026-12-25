@@ -164,8 +164,10 @@ MENDFUNC(0,make_flags_live,(void))
 
 MIDFUNC(0,save_flags,(void))
 {
-	make_flags_live_internal();
-	flush_flags();
+	if (live.flags_on_stack != VALID) {
+		live.flags_are_important = 1;
+		flush_flags();
+	}
 }
 MENDFUNC(0,save_flags,(void))
 
@@ -173,19 +175,27 @@ MIDFUNC(2,mov_l_mi,(IMPTR d, IMPTR s))
 {
 	/* d usually points to memory in regs struct, but can also be a global
 	   (e.g. regflags.nzcv). Use absolute address if out of LDR/STR range. */
-	if(d >= (uintptr)&regs && d < (uintptr)&regs + 32760) {
-		uintptr idx = d - (uintptr) &regs;
-		if(d == (uintptr) &(regs.pc_p) || d == (uintptr) &(regs.pc_oldp)) {
-			LOAD_U64(REG_WORK2, s);  // pc_p/pc_oldp are 64-bit host pointers
+	const bool is_64 = (d == (uintptr)&regs.pc_p || d == (uintptr)&regs.pc_oldp);
+	const bool in_regs = (d >= (uintptr)&regs);
+	const uintptr idx = d - (uintptr)&regs;
+	if (is_64) {
+		LOAD_U64(REG_WORK2, s);  // pc_p/pc_oldp are 64-bit host pointers
+		if (in_regs && idx <= 32760 && (idx & 7) == 0) {
 			STR_xXi(REG_WORK2, R_REGSTRUCT, idx);
 		} else {
-			LOAD_U32(REG_WORK2, (uae_u32)s);
-			STR_wXi(REG_WORK2, R_REGSTRUCT, idx);
+			LOAD_U64(REG_WORK1, d);
+			STR_xXi(REG_WORK2, REG_WORK1, 0);
 		}
 	} else {
 		LOAD_U32(REG_WORK2, (uae_u32)s);
-		LOAD_U64(REG_WORK1, d);
-		STR_wXi(REG_WORK2, REG_WORK1, 0);
+		if (in_regs && idx <= 16380 && (idx & 3) == 0) {
+			STR_wXi(REG_WORK2, R_REGSTRUCT, idx);
+		} else if (d == (uintptr)&regflags.nzcv || d == (uintptr)&regflags.x) {
+			STR_wXi(REG_WORK2, R_REGFLAGS, (d == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
+		} else {
+			LOAD_U64(REG_WORK1, d);
+			STR_wXi(REG_WORK2, REG_WORK1, 0);
+		}
 	}
 }
 MENDFUNC(2,mov_l_mi,(IMPTR d, IMPTR s))
@@ -277,10 +287,16 @@ MIDFUNC(3,lea_l_brr,(W4 d, RR4 s, IM32 offset))
 		d = writereg(d);
 	}
 
-	if(offset >= 0 && offset <= 0xfff) {
-		ADD_wwi(d, s, offset);
-	} else if(offset >= -0xfff && offset < 0) {
-		SUB_wwi(d, s, -offset);
+	const uae_u32 uoff = (uae_u32)offset;
+	const uae_u32 neg = 0u - uoff;
+	if (uoff <= 0xfffu) {
+		ADD_wwi(d, s, uoff);
+	} else if ((uoff & 0xfffu) == 0 && (uoff >> 12) <= 0xfffu) {
+		ADD_wwish(d, s, uoff >> 12, 1);
+	} else if (neg <= 0xfffu) {
+		SUB_wwi(d, s, neg);
+	} else if ((neg & 0xfffu) == 0 && (neg >> 12) <= 0xfffu) {
+		SUB_wwish(d, s, neg >> 12, 1);
 	} else {
 		LOAD_U32(REG_WORK1, offset);
 		ADD_www(d, s, REG_WORK1);
@@ -401,12 +417,20 @@ MIDFUNC(2,mov_l_mr,(IMPTR d, RR4 s))
 
 	s = readreg(s);
 
-	if(d >= (uintptr)&regs && d < (uintptr)&regs + 32760) {
-		uintptr idx = d - (uintptr) &regs;
-		if(d == (uintptr)&regs.pc_oldp || d == (uintptr)&regs.pc_p)
+	const bool is_64 = (d == (uintptr)&regs.pc_oldp || d == (uintptr)&regs.pc_p);
+	const bool in_regs = (d >= (uintptr)&regs);
+	const uintptr idx = d - (uintptr)&regs;
+	if (is_64) {
+		if (in_regs && idx <= 32760 && (idx & 7) == 0) {
 			STR_xXi(s, R_REGSTRUCT, idx);
-		else
-			STR_wXi(s, R_REGSTRUCT, idx);
+		} else {
+			LOAD_U64(REG_WORK1, d);
+			STR_xXi(s, REG_WORK1, 0);
+		}
+	} else if (in_regs && idx <= 16380 && (idx & 3) == 0) {
+		STR_wXi(s, R_REGSTRUCT, idx);
+	} else if (d == (uintptr)&regflags.nzcv || d == (uintptr)&regflags.x) {
+		STR_wXi(s, R_REGFLAGS, (d == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
 	} else {
 		LOAD_U64(REG_WORK1, d);
 		STR_wXi(s, REG_WORK1, 0);
@@ -422,12 +446,20 @@ MIDFUNC(2,mov_l_rm,(W4 d, IMPTR s))
 	   (e.g. regflags.nzcv). Use absolute address if out of LDR/STR range. */
 	d = writereg(d);
 
-	if(s >= (uintptr)&regs && s < (uintptr)&regs + 32760) {
-		uintptr idx = s - (uintptr) &regs;
-		if (s == (uintptr)&regs.pc_p || s == (uintptr)&regs.pc_oldp)
+	const bool is_64 = (s == (uintptr)&regs.pc_p || s == (uintptr)&regs.pc_oldp);
+	const bool in_regs = (s >= (uintptr)&regs);
+	const uintptr idx = s - (uintptr)&regs;
+	if (is_64) {
+		if (in_regs && idx <= 32760 && (idx & 7) == 0) {
 			LDR_xXi(d, R_REGSTRUCT, idx);
-		else
-			LDR_wXi(d, R_REGSTRUCT, idx);
+		} else {
+			LOAD_U64(REG_WORK1, s);
+			LDR_xXi(d, REG_WORK1, 0);
+		}
+	} else if (in_regs && idx <= 16380 && (idx & 3) == 0) {
+		LDR_wXi(d, R_REGSTRUCT, idx);
+	} else if (s == (uintptr)&regflags.nzcv || s == (uintptr)&regflags.x) {
+		LDR_wXi(d, R_REGFLAGS, (s == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
 	} else {
 		LOAD_U64(REG_WORK1, s);
 		LDR_wXi(d, REG_WORK1, 0);
@@ -495,7 +527,8 @@ MIDFUNC(2,sub_w_ri,(RW2 d, IM8 i))
 	LSL_wwi(REG_WORK2, d, 16);
 
 	SUBS_wwish(REG_WORK2, REG_WORK2, (i & 0xff) << 4, 1);
-	BFXIL_xxii(d, REG_WORK2, 16, 16);
+	BFXIL_wwii(d, REG_WORK2, 16, 16);
+	flags_carry_inverted = false;
 
 	unlock2(d);
 }
@@ -563,6 +596,23 @@ MIDFUNC(2,arm_ADD_ldiv8,(RW4 d, RR4 s))
 	unlock2(s);
 }
 MENDFUNC(2,arm_ADD_ldiv8,(RW4 d, RR4 s))
+
+#ifdef CPU_AARCH64
+MIDFUNC(2,arm_ADD_ldiv8_byte,(RW4 d, RR4 s))
+{
+	if (isconst(s)) {
+		COMPCALL(arm_ADD_l_ri)(d, (uae_u32)((uae_s32)live.state[s].val >> 3));
+		return;
+	}
+	s = readreg(s);
+	d = rmw(d);
+	ASR_wwi(REG_WORK1, s, 3);
+	ADD_www(d, d, REG_WORK1);
+	unlock2(d);
+	unlock2(s);
+}
+MENDFUNC(2,arm_ADD_ldiv8_byte,(RW4 d, RR4 s))
+#endif
 
 MIDFUNC(2,arm_ADD_l_ri,(RW4 d, IMPTR i))
 {
@@ -724,26 +774,33 @@ STATIC_INLINE void flush_cpu_icache(void *start, void *stop)
 STATIC_INLINE void write_jmp_target(uae_u32* jmpaddr, uintptr a)
 {
 	jit_begin_write_window();
-	uintptr off = (a - (uintptr)jmpaddr) >> 2;
-	if((*(jmpaddr) & 0xfc000000) == 0x14000000) {
-		/* branch always */
+	intptr_t soff = (intptr_t)(a - (uintptr)jmpaddr) >> 2;
+	uintptr off = (uintptr)soff;
+	if((*(jmpaddr) & 0x7c000000) == 0x14000000) {
+		/* branch always: 26-bit signed offset */
+		if (soff < -(1LL << 25) || soff >= (1LL << 25))
+			write_log("JIT: Unconditional branch to target too long.\n");
 		off = off & 0x3ffffff;
 		*(jmpaddr) = (*(jmpaddr) & 0xfc000000) | off;
 	} else if((*(jmpaddr) & 0x7e000000) == 0x36000000) {
-		/* TBZ/TBNZ: 14-bit offset */
-		if((a > (uintptr)jmpaddr && off > 0x1fff) || (a < (uintptr)jmpaddr && (~off) > 0x1fff))
+		/* TBZ/TBNZ: 14-bit signed offset */
+		if (soff < -(1LL << 13) || soff >= (1LL << 13))
 			write_log("JIT: TBZ/TBNZ branch to target too long.\n");
 		off = off & 0x3fff;
 		*(jmpaddr) = (*(jmpaddr) & 0xfffc001f) | (off << 5);
 	} else {
-		/* B.cond and CBZ/CBNZ: 19-bit offset at bits 5-23 */
-		if((a > (uintptr)jmpaddr && off > 0x3ffff) || (a < (uintptr)jmpaddr && (~off) > 0x3ffff))
+		/* B.cond and CBZ/CBNZ: 19-bit signed offset at bits 5-23 */
+		if (soff < -(1LL << 18) || soff >= (1LL << 18))
 			write_log("JIT: Branch to target too long.\n");
 		off = off & 0x7ffff;
 		*(jmpaddr) = (*(jmpaddr) & 0xff00001f) | (off << 5);
 	}
 
-	flush_cpu_icache((void *)jmpaddr, (void *)&jmpaddr[1]);
+	const bool defer_icache = jit_active_emit_start != nullptr
+		&& (uae_u8*)jmpaddr >= jit_active_emit_start
+		&& (uae_u8*)jmpaddr < target;
+	if (!defer_icache)
+		flush_cpu_icache((void *)jmpaddr, (void *)&jmpaddr[1]);
 	jit_end_write_window();
 }
 
@@ -907,12 +964,12 @@ static void emit_fpsr_int_conv(int s, int size)
 	MOV_wi(REG_WORK3, 0x2080);                  // OPERR, accrued IOP
 	write_jmp_target(branch_exact, (uintptr)get_target());
 	write_jmp_target(branch_store, (uintptr)get_target());
-	LOAD_U64(REG_WORK4, (uintptr)&regs.fpsr);
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	const uintptr fpsr_off = offsetof(struct regstruct, fpsr);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	MOV_wi(REG_WORK1, 0xff00);
 	BIC_www(REG_WORK2, REG_WORK2, REG_WORK1);   // exception byte
 	ORR_www(REG_WORK2, REG_WORK2, REG_WORK3);
-	STR_wXi(REG_WORK2, REG_WORK4, 0);
+	STR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 }
 
 /* FScc/FBcc with an IEEE-nonaware predicate ($10-$1F): with NAN set, BSUN
@@ -923,12 +980,12 @@ MIDFUNC(0,fp_bsun_iop,(void))
 {
 	clobber_flags();
 	int r = f_readreg(FP_RESULT);               // before any branch: may load it
-	LOAD_U64(REG_WORK4, (uintptr)&regs.fpsr);
+	const uintptr fpsr_off = offsetof(struct regstruct, fpsr);
 	LOAD_U64(REG_WORK1, (uintptr)&fpu_fpsr_cc_written);
 	LDRB_wXi(REG_WORK1, REG_WORK1, 0);
 	uae_u32 *branch_result = (uae_u32 *)get_target();
 	CBZ_wi(REG_WORK1, 0);
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	uae_u32 *branch_nonan1 = (uae_u32 *)get_target();
 	TBZ_wii(REG_WORK2, 24, 0);                  // CC NAN clear
 	uae_u32 *branch_set = (uae_u32 *)get_target();
@@ -938,10 +995,10 @@ MIDFUNC(0,fp_bsun_iop,(void))
 	uae_u32 *branch_nonan2 = (uae_u32 *)get_target();
 	CC_B_i(NATIVE_CC_VC, 0);                    // ordered: not a NaN
 	write_jmp_target(branch_set, (uintptr)get_target());
-	LDR_wXi(REG_WORK2, REG_WORK4, 0);
+	LDR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	MOV_wi(REG_WORK3, 0x8080);                  // BSUN, accrued IOP
 	ORR_www(REG_WORK2, REG_WORK2, REG_WORK3);
-	STR_wXi(REG_WORK2, REG_WORK4, 0);
+	STR_wXi(REG_WORK2, R_REGSTRUCT, fpsr_off);
 	write_jmp_target(branch_nonan1, (uintptr)get_target());
 	write_jmp_target(branch_nonan2, (uintptr)get_target());
 	f_unlock(r);
@@ -1744,8 +1801,7 @@ MIDFUNC(3,jitx_fpp_arith_gate,(IM32 opcode, IMPTR pcp, IM32 pc))
 	const bool saved_carry_inverted = flags_carry_inverted;
 	clobber_flags();
 	writeback_consts();                        // the interpreter handler uses the 68k registers in memory
-	prepare_for_call_1();
-	prepare_for_call_2();
+	flush_all_regs_for_guest_helper();
 	LOAD_U32(REG_PAR1, opcode);
 	LOAD_U64(REG_PAR2, pcp);
 	LOAD_U32(R2_INDEX, pc);
@@ -1787,8 +1843,7 @@ MIDFUNC(10,jitx_fpp_arith,(IMPTR fn, RR4 v1, RR4 v2, IM8 nvals, IM32 opext, IMPT
 	if (nvals >= 2)
 		forget_about(v2);
 	writeback_consts();                        // the helper and (An)+/-(An) use the 68k registers in memory
-	prepare_for_call_1();
-	prepare_for_call_2();
+	flush_all_regs_for_guest_helper();
 	uae_u32 *inline_done = nullptr;
 #if defined(JIT) && defined(__SIZEOF_INT128__)
 	// inl: the instruction inline, the call only when that does not apply
@@ -1875,8 +1930,7 @@ MIDFUNC(7,jitx_fpp_generic,(IMPTR fn, RR4 a, IM8 hasea, IM32 opext, IMPTR nextp,
 		forget_about(a);                           // the address temporary (x1 has it): not written back
 	}
 	writeback_consts();                        // the helper uses the 68k registers in memory
-	prepare_for_call_1();
-	prepare_for_call_2();
+	flush_all_regs_for_guest_helper();
 	uae_u32 *inline_done = nullptr;
 #if defined(JIT) && defined(__SIZEOF_INT128__)
 	// inl: an FMOVE to <ea> inline, the call only when that does not apply
@@ -1939,8 +1993,7 @@ MIDFUNC(5,fpx_cc_gate,(IM32 opcode, IMPTR pcp, IM32 pc, IM8 bsun, IM8 fpiar))
 {
 	clobber_flags();
 	writeback_consts();                        // the interpreter handler may run instead
-	prepare_for_call_1();
-	prepare_for_call_2();
+	flush_all_regs_for_guest_helper();
 	const uae_u32 pend = (uae_u32)((uintptr)&regs.fp_exp_pend - (uintptr)&regs);
 	static_assert(offsetof(struct regstruct, fp_unimp_pend) == offsetof(struct regstruct, fp_exp_pend) + 4,
 		"fp_exp_pend and fp_unimp_pend are adjacent");
@@ -2410,6 +2463,7 @@ MIDFUNC(1,fp_fbcc_test,(RR4 d))
 	TST_ww(d, d);
 	unlock2(d);
 	live.flags_in_flags = TRASH;
+	flags_carry_inverted = false;
 }
 MENDFUNC(1,fp_fbcc_test,(RR4 d))
 

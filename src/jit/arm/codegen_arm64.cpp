@@ -76,22 +76,14 @@
 
 #define REG_PC_TMP R1_INDEX /* Another register that is not the above */
 
-#define R_MEMSTART 27
-#define R_REGSTRUCT 28
-uae_s8 always_used[] = {2,3,4,5,18,R_MEMSTART,R_REGSTRUCT,-1}; // r2-r5 are work register in emitted code, r18 special use reg
+#define R_CACHE_TAGS 24
+#define R_REGFLAGS   25
+#define R_COUNTDOWN  26
+#define R_MEMSTART   27
+#define R_REGSTRUCT  28
+uae_s8 always_used[] = {2,3,4,5,18,R_CACHE_TAGS,R_REGFLAGS,R_COUNTDOWN,R_MEMSTART,R_REGSTRUCT,-1}; // r2-r5 are work register in emitted code, r18 special use reg
 
 uae_u8 call_saved[] = {0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1, 1,1,1,1, 1,1,1,1, 1,0,0,0};
-
-/* This *should* be the same as call_saved. But:
-   - We might not really know which registers are saved, and which aren't,
-	 so we need to preserve some, but don't want to rely on everyone else
-	 also saving those registers
-   - Special registers (such like the stack pointer) should not be "preserved"
-	 by pushing, even though they are "saved" across function calls
-   - r19 - r26 not in use, so no need to preserve
-   - if you change need_to_preserve, modify raw_push_regs_to_preserve() and raw_pop_preserved_regs()
-*/
-static const uae_u8 need_to_preserve[] = {0,0,0,0, 0,0,1,1, 1,1,1,1, 1,1,1,1, 1,1,1,0, 0,0,0,0, 0,0,0,1, 1,0,0,0};
 
 #include "codegen_arm64.h"
 
@@ -178,34 +170,72 @@ STATIC_INLINE void LOAD_U64(int r, uae_u64 val)
 		MOVK_xish(r, val >> 48, 48);
 }
 
+STATIC_INLINE bool try_encode_arm64_bitmask32(uae_u32 imm, uae_u32& immr, uae_u32& imms)
+{
+	if (imm == 0 || imm == 0xffffffffu)
+		return false;
+	uae_u32 size = 32;
+	while (size > 2) {
+		const uae_u32 half = size >> 1;
+		const uae_u32 mask = (1u << half) - 1u;
+		if ((imm & mask) == ((imm >> half) & mask))
+			size = half;
+		else
+			break;
+	}
+	const uae_u32 size_mask = (size == 32) ? 0xffffffffu : ((1u << size) - 1u);
+	const uae_u32 elem = imm & size_mask;
+	uae_u32 c = elem;
+	c = c - ((c >> 1) & 0x55555555u);
+	c = (c & 0x33333333u) + ((c >> 2) & 0x33333333u);
+	const uae_u32 ones = (((c + (c >> 4)) & 0x0f0f0f0fu) * 0x01010101u) >> 24;
+	if (ones == 0 || ones == size)
+		return false;
+	const uae_u32 ones_mask = (1u << ones) - 1u;
+	for (uae_u32 r = 0; r < size; r++) {
+		const uae_u32 rot = (r == 0) ? ones_mask : (((ones_mask >> r) | (ones_mask << (size - r))) & size_mask);
+		if (rot == elem) {
+			immr = r;
+			imms = ((~(size * 2u - 1u)) & 0x3fu) | (ones - 1u);
+			return true;
+		}
+	}
+	return false;
+}
 
-#define NUM_PUSH_CMDS 1
-#define NUM_POP_CMDS 1
+
 STATIC_INLINE void raw_push_regs_to_preserve(void) {
-	STP_xxXpre(27, 28, RSP_INDEX, -16);
+	STP_xxXpre(27, 28, RSP_INDEX, -160);
+	STP_xxXi(19, 20, RSP_INDEX, 16);
+	STP_xxXi(21, 22, RSP_INDEX, 32);
+	STP_xxXi(23, 24, RSP_INDEX, 48);
+	STP_xxXi(25, 26, RSP_INDEX, 64);
+	STP_ddXi(8, 9, RSP_INDEX, 80);
+	STP_ddXi(10, 11, RSP_INDEX, 96);
+	STP_ddXi(12, 13, RSP_INDEX, 112);
+	STP_ddXi(14, 15, RSP_INDEX, 128);
+	STP_xxXi(29, 30, RSP_INDEX, 144);
 }
 
 STATIC_INLINE void raw_pop_preserved_regs(void) {
-	LDP_xxXpost(27, 28, RSP_INDEX, 16);
+	LDP_xxXi(29, 30, RSP_INDEX, 144);
+	LDP_ddXi(14, 15, RSP_INDEX, 128);
+	LDP_ddXi(12, 13, RSP_INDEX, 112);
+	LDP_ddXi(10, 11, RSP_INDEX, 96);
+	LDP_ddXi(8, 9, RSP_INDEX, 80);
+	LDP_xxXi(25, 26, RSP_INDEX, 64);
+	LDP_xxXi(23, 24, RSP_INDEX, 48);
+	LDP_xxXi(21, 22, RSP_INDEX, 32);
+	LDP_xxXi(19, 20, RSP_INDEX, 16);
+	LDP_xxXpost(27, 28, RSP_INDEX, 160);
 }
 
-STATIC_INLINE void raw_flags_to_reg(int r)
+STATIC_INLINE void raw_flags_to_stack(void)
 {
-	MRS_NZCV_x(r);
-	if(flags_carry_inverted) {
-		EOR_xxCflag(r, r);
-		MSR_NZCV_x(r);
-		flags_carry_inverted = false;
-	}
-	// Use absolute address for regflags.nzcv instead of offset from regs,
-	// because LDR/STR unsigned immediate truncates offsets >32760 bytes.
-	LOAD_U64(REG_WORK3, (uintptr)&(regflags.nzcv));
-	STR_wXi(r, REG_WORK3, 0);
-
-	live.state[FLAGTMP].status = INMEM;
-	live.state[FLAGTMP].realreg = -1;
-	/* We just "evicted" FLAGTMP. */
-	live.nat[r].nholds = 0;
+	MRS_NZCV_x(REG_WORK1);
+	if (flags_carry_inverted)
+		EOR_xxCflag(REG_WORK1, REG_WORK1);
+	STR_wXi(REG_WORK1, R_REGFLAGS, 0);
 }
 
 STATIC_INLINE void raw_reg_to_flags(int r)
@@ -295,6 +325,9 @@ LOWFUNC(NONE,WRITE,2,compemu_raw_mov_l_mi,(MEMW d, IMPTR s))
 		// globals like regflags that the linker places close by).
 		LOAD_U32(REG_WORK2, (uae_u32)s);
 		STR_wXi(REG_WORK2, R_REGSTRUCT, idx);
+	} else if(d == (uintptr)&regflags.nzcv || d == (uintptr)&regflags.x) {
+		LOAD_U32(REG_WORK2, (uae_u32)s);
+		STR_wXi(REG_WORK2, R_REGFLAGS, (d == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
 	} else {
 		// Address too far from R_REGSTRUCT - use absolute address.
 		LOAD_U64(REG_WORK1, d);
@@ -313,6 +346,8 @@ LOWFUNC(NONE,WRITE,2,compemu_raw_mov_l_mr,(MEMW d, RR4 s))
 		// Within R_REGSTRUCT unsigned-offset range (covers regs + nearby
 		// globals like regflags that the linker places close by).
 		STR_wXi(s, R_REGSTRUCT, idx);
+	} else if(d == (uintptr)&regflags.nzcv || d == (uintptr)&regflags.x) {
+		STR_wXi(s, R_REGFLAGS, (d == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
 	} else {
 		// Address too far from R_REGSTRUCT - use absolute address.
 		LOAD_U64(REG_WORK1, d);
@@ -335,6 +370,8 @@ LOWFUNC(NONE,READ,2,compemu_raw_mov_l_rm,(W4 d, MEMR s))
 	} else if(idx <= 16380 && (idx & 3) == 0) {
 		// Within R_REGSTRUCT unsigned-offset range.
 		LDR_wXi(d, R_REGSTRUCT, idx);
+	} else if(s == (uintptr)&regflags.nzcv || s == (uintptr)&regflags.x) {
+		LDR_wXi(d, R_REGFLAGS, (s == (uintptr)&regflags.nzcv) ? 0 : offsetof(struct flag_struct, x));
 	} else {
 		// Address too far from R_REGSTRUCT - use absolute address.
 		LOAD_U64(REG_WORK1, s);
@@ -368,6 +405,10 @@ LENDFUNC(WRITE,RMW,1,compemu_raw_dec_m,(MEMRW ds))
 #define FPU_JIT_HOST_STATE_OFFS ((int)offsetof(struct regstruct, fpu_jit_host_state))
 static_assert(offsetof(struct regstruct, fpu_jit_host_state) < 16384,
 	"fpu_jit_host_state is in reach of LDR w, [x28, #imm]");
+static_assert(offsetof(struct regstruct, jit_ras_ret_pc) < 16384,
+	"jit_ras_ret_pc is in reach of LDR/STR w, [x28, #imm]");
+static_assert(offsetof(struct flag_struct, nzcv) == 0,
+	"regflags.nzcv is at offset 0 of flag_struct");
 
 /* regs.fpu_jit_host_fpsr |= host FPSR: the exceptions compiled host FPU code
    raised since an FPU block was entered or last called C code. x9-x10
@@ -467,6 +508,8 @@ STATIC_INLINE void compemu_raw_call(uintptr t)
 	STR_xXpre(RLR_INDEX, RSP_INDEX, -16);
 	BLR_x(REG_WORK1);
 	LDR_xXpost(RLR_INDEX, RSP_INDEX, 16);
+	MOV_wi(REG_WORK1, 1);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 	compemu_raw_call_fpsr_after();
 }
 
@@ -476,95 +519,60 @@ STATIC_INLINE void compemu_raw_call_r(RR4 r)
 	STR_xXpre(RLR_INDEX, RSP_INDEX, -16);
 	BLR_x(r);
 	LDR_xXpost(RLR_INDEX, RSP_INDEX, 16);
+	MOV_wi(REG_WORK1, 1);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 	compemu_raw_call_fpsr_after();
 }
 
 STATIC_INLINE void compemu_raw_jcc_l_oponly(int cc)
 {
-	FIX_INVERTED_CARRY
+	if (cc < 16) {
+		if (flags_carry_inverted) {
+			switch (cc) {
+				case NATIVE_CC_CS: cc = NATIVE_CC_CC; break;
+				case NATIVE_CC_CC: cc = NATIVE_CC_CS; break;
+				default: break; /* HI, LS, EQ, NE, MI, PL, VS, VC, GE, LT, GT, LE, AL already match */
+			}
+			CC_B_i(cc, 0);
+		} else {
+			switch (cc) {
+				case NATIVE_CC_HI: // 68k HI (!C & !Z) with non-inverted C
+					BEQ_i(2);
+					BCC_i(0);
+					break;
+				case NATIVE_CC_LS: // 68k LS (C | Z) with non-inverted C
+					BEQ_i(2);
+					BCC_i(2);
+					B_i(0);
+					break;
+				default:
+					CC_B_i(cc, 0);
+					break;
+			}
+		}
+		return;
+	}
 
 	switch (cc) {
-		case NATIVE_CC_HI: // HI
-			BEQ_i(2);										// beq no jump
-			BCC_i(0);										// bcc jump
+		case NATIVE_CC_F_OGT: BGT_i(0); break;
+		case NATIVE_CC_F_OGE: BGE_i(0); break;
+		case NATIVE_CC_F_OLT: BMI_i(0); break;
+		case NATIVE_CC_F_OLE: BLS_i(0); break;
+		case NATIVE_CC_F_OR:  BVC_i(0); break;
+		case NATIVE_CC_F_UN:  BVS_i(0); break;
+		case NATIVE_CC_F_UGT: BHI_i(0); break;
+		case NATIVE_CC_F_UGE: BPL_i(0); break;
+		case NATIVE_CC_F_ULT: BLT_i(0); break;
+		case NATIVE_CC_F_ULE: BLE_i(0); break;
+		case NATIVE_CC_F_OGL:
+			BVS_i(2);
+			BNE_i(0);
 			break;
-
-		case NATIVE_CC_LS: // LS
-			BEQ_i(2);										// beq jump
-			BCC_i(2);										// bcc no jump
-			// jump
-			B_i(0);
-			// no jump
-			break;
-
-		case NATIVE_CC_F_OGT: // Jump if valid and greater than
-			BVS_i(2);		// do not jump if NaN
-			BGT_i(0);		// jump if greater than
-			break;
-
-		case NATIVE_CC_F_OGE: // Jump if valid and greater or equal
-			BVS_i(2);		// do not jump if NaN
-			BCS_i(0);		// jump if carry set
-			break;
-
-		case NATIVE_CC_F_OLT: // Jump if vaild and less than
-			BVS_i(2);		// do not jump if NaN
-			BCC_i(0);		// jump if carry cleared
-			break;
-
-		case NATIVE_CC_F_OLE: // Jump if valid and less or equal
-			BVS_i(2);		// do not jump if NaN
-			BLE_i(0);		// jump if less or equal
-			break;
-
-		case NATIVE_CC_F_OGL: // Jump if valid and greator or less
-			BVS_i(2);		// do not jump if NaN
-			BNE_i(0);		// jump if not equal
-			break;
-
-		case NATIVE_CC_F_OR: // Jump if valid
-			BVC_i(0);
-			break;
-
-		case NATIVE_CC_F_UN: // Jump if NAN
-			BVS_i(0);
-			break;
-
-		case NATIVE_CC_F_UEQ: // Jump if NAN or equal
-			BVS_i(2); 	// jump if NaN
-			BNE_i(2);		// do not jump if greater or less
-			// jump
+		case NATIVE_CC_F_UEQ:
+			BVS_i(2);
+			BNE_i(2);
 			B_i(0);
 			break;
-
-		case NATIVE_CC_F_UGT: // Jump if NAN or greater than
-			BVS_i(2); 	// jump if NaN
-			BLS_i(2);		// do not jump if lower or same
-			// jump
-			B_i(0);
-			break;
-
-		case NATIVE_CC_F_UGE: // Jump if NAN or greater or equal
-			BVS_i(2); 	// jump if NaN
-			BMI_i(2);		// do not jump if lower
-			// jump
-			B_i(0);
-			break;
-
-		case NATIVE_CC_F_ULT: // Jump if NAN or less than
-			BVS_i(2); 	// jump if NaN
-			BGE_i(2);		// do not jump if greater or equal
-			// jump
-			B_i(0);
-			break;
-
-		case NATIVE_CC_F_ULE: // Jump if NAN or less or equal
-			BVS_i(2); 	// jump if NaN
-			BGT_i(2);		// do not jump if greater
-			// jump
-			B_i(0);
-			break;
-
 		default:
 			CC_B_i(cc, 0);
 			break;
@@ -646,9 +654,7 @@ STATIC_INLINE void compemu_raw_jmp_pc_tag(void)
 {
 	uintptr idx = (uintptr)&regs.pc_p - (uintptr)&regs;
 	LDRH_wXi(REG_WORK1, R_REGSTRUCT, idx);
-	idx = (uintptr)&regs.cache_tags - (uintptr)&regs;
-	LDR_xXi(REG_WORK2, R_REGSTRUCT, idx);
-	LDR_xXxLSLi(REG_WORK1, REG_WORK2, REG_WORK1, 1);
+	LDR_xXxLSLi(REG_WORK1, R_CACHE_TAGS, REG_WORK1, 1);
 	BR_x(REG_WORK1);
 }
 
@@ -667,16 +673,14 @@ STATIC_INLINE void compemu_raw_maybe_do_nothing(IM32 cycles)
 	uae_s8 *branchadd = (uae_s8 *)get_target();
 	CBZ_wi(REG_WORK1, 0);  // <end>
 
-	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK2, REG_WORK3, 0);
+	LDR_wXi(REG_WORK2, R_COUNTDOWN, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK2, REG_WORK2, cycles);
 	} else {
 		LOAD_U32(REG_WORK1, cycles);
 		SUB_www(REG_WORK2, REG_WORK2, REG_WORK1);
 	}
-	STR_wXi(REG_WORK2, REG_WORK3, 0);
+	STR_wXi(REG_WORK2, R_COUNTDOWN, 0);
 
 	uae_u32* branchadd2 = (uae_u32*)get_target();
 	B_i(0);
@@ -697,6 +701,11 @@ LOWFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 	// corrupts R27 when the global natmem_offset is far from regs in memory.
 	LOAD_U64(R_MEMSTART, (uintptr)&NATMEM_OFFSET);
 	LDR_xXi(R_MEMSTART, R_MEMSTART, 0);
+	LOAD_U64(R_CACHE_TAGS, (uintptr)cache_tags);
+	LOAD_U64(R_REGFLAGS, (uintptr)&regflags);
+	LOAD_U64(R_COUNTDOWN, (uintptr)&countdown);
+	MOV_wi(REG_WORK1, 1);
+	STR_wXi(REG_WORK1, R_REGSTRUCT, offsetof(struct regstruct, jit_ras_ret_pc));
 }
 LENDFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 
@@ -704,22 +713,18 @@ LENDFUNC(NONE,NONE,1,compemu_raw_init_r_regstruct,(IMPTR s))
 LOWFUNC(NONE,NONE,2,compemu_raw_endblock_pc_inreg,(RR4 rr_pc, IM32 cycles))
 {
 	// countdown -= scaled_cycles(totcycles);
-	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0);
+	LDR_wXi(REG_WORK1, R_COUNTDOWN, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK1, REG_WORK1, cycles);
 	} else {
 		LOAD_U32(REG_WORK2, cycles);
 		SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
 	}
-	STR_wXi(REG_WORK1, REG_WORK3, 0);
+	STR_wXi(REG_WORK1, R_COUNTDOWN, 0);
 
-	TBNZ_xii(REG_WORK1, 31, 5); // test sign and branch if set (negative)
+	TBNZ_xii(REG_WORK1, 31, 4); // test sign and branch if set (negative)
 	UBFIZ_xxii(rr_pc, rr_pc, 0, 16);  // apply TAGMASK
-	uintptr offs = (uintptr)(&regs.cache_tags) - (uintptr)&regs;
-	LDR_xXi(REG_WORK1, R_REGSTRUCT, offs);
-	LDR_xXxLSLi(REG_WORK1, REG_WORK1, rr_pc, 3); // cacheline holds pointer -> multiply with 8
+	LDR_xXxLSLi(REG_WORK1, R_CACHE_TAGS, rr_pc, 1); // cacheline holds pointer -> multiply with 8
 	BR_x(REG_WORK1);
 
 	uae_u32* branchadd = (uae_u32*)get_target();
@@ -734,16 +739,14 @@ STATIC_INLINE uae_u32* compemu_raw_endblock_pc_isconst(IM32 cycles, IMPTR v)
 	uae_u32* tba;
 
 	// countdown -= scaled_cycles(totcycles);
-	// Use absolute address for countdown (global variable, may be >32KB from regs)
-	LOAD_U64(REG_WORK3, (uintptr)&countdown);
-	LDR_wXi(REG_WORK1, REG_WORK3, 0);
+	LDR_wXi(REG_WORK1, R_COUNTDOWN, 0);
 	if(cycles >= 0 && cycles <= 0xfff) {
 		SUB_wwi(REG_WORK1, REG_WORK1, cycles);
 	} else {
 		LOAD_U32(REG_WORK2, cycles);
 		SUB_www(REG_WORK1, REG_WORK1, REG_WORK2);
 	}
-	STR_wXi(REG_WORK1, REG_WORK3, 0);
+	STR_wXi(REG_WORK1, R_COUNTDOWN, 0);
 
 	TBNZ_xii(REG_WORK1, 31, 2); // test sign and branch if set (negative)
 	tba = (uae_u32*)get_target();
@@ -822,8 +825,9 @@ LENDFUNC(NONE,NONE,2,raw_fmov_b_rr,(FW d, RR1 s))
 
 LOWFUNC(NONE,NONE,2,raw_fmov_d_rrr,(FW d, RR4 s1, RR4 s2))
 {
-	BFI_xxii(s1, s2, 32, 32);
-	FMOV_dx(d, s1);
+	MOV_ww(REG_WORK1, s1);
+	BFI_xxii(REG_WORK1, s2, 32, 32);
+	FMOV_dx(d, REG_WORK1);
 }
 LENDFUNC(NONE,NONE,2,raw_fmov_d_rrr,(FW d, RR4 s1, RR4 s2))
 
@@ -931,8 +935,9 @@ LENDFUNC(NONE,READ,2,raw_fmovs_rm,(FW r, MEMR m))
 
 LOWFUNC(NONE,NONE,3,raw_fmov_to_d_rrr,(W4 d1, W4 d2, FR s))
 {
-	FMOV_xd(d1, s);
-	LSR_xxi(d2, d1, 32);
+	FMOV_xd(REG_WORK1, s);
+	MOV_ww(d1, REG_WORK1);
+	LSR_xxi(d2, REG_WORK1, 32);
 }
 LENDFUNC(NONE,NONE,3,raw_fmov_to_d_rrr,(W4 d1, W4 d2, FR s))
 
@@ -1077,13 +1082,16 @@ LENDFUNC(NONE,NONE,3,raw_fpowx_rr,(uae_u32 x, FW d, FR s))
 LOWFUNC(NONE,WRITE,2,raw_fp_from_exten_mr,(RR4 adr, FR s))
 {
 	FMOV_xd(REG_WORK1, s);
-	FCMP_d0(s);
-	ADD_xxx(REG_WORK4, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK4, adr, 0, 24);
+		ADD_xxx(REG_WORK4, REG_WORK4, R_MEMSTART);
+	} else {
+		ADD_xxwEX(REG_WORK4, R_MEMSTART, adr, EX_UXTW);
+	}
 
-	uae_u32* branchadd_iszero = (uae_u32*)get_target();
-	BEQ_i(0); // iszero
-
-	UBFX_xxii(REG_WORK2, REG_WORK1, 52, 11); // get exponent
+	UBFX_xxii(REG_WORK2, REG_WORK1, 52, 11); // biased exponent
+	uae_u32* branchadd_expzero = (uae_u32*)get_target();
+	CBZ_xi(REG_WORK2, 0); // zero or subnormal
 	CMP_xi(REG_WORK2, 2047);
 
 	uae_u32* branchadd_isnan = (uae_u32*)get_target();
@@ -1097,13 +1105,32 @@ LOWFUNC(NONE,WRITE,2,raw_fp_from_exten_mr,(RR4 adr, FR s))
 
 	REV32_xx(REG_WORK2, REG_WORK2);
 	STR_wXi(REG_WORK2, REG_WORK4, 0);         	// write exponent and the zero padding word
-	ADD_xxi(REG_WORK4, REG_WORK4, 4);
 
 	LSL_xxi(REG_WORK1, REG_WORK1, 11);          // shift mantissa to correct position
 	REV_xx(REG_WORK1, REG_WORK1);
 	SET_xxbit(REG_WORK1, REG_WORK1, 7);        // insert explicit 1
-	STR_xXi(REG_WORK1, REG_WORK4, 0);
+	STUR_xXi(REG_WORK1, REG_WORK4, 4);
 	uae_u32* branchadd_end = (uae_u32*)get_target();
+	B_i(0);            // end_of_op
+
+	// zero or subnormal
+	write_jmp_target(branchadd_expzero, (uintptr)get_target());
+	LSL_xxi(REG_WORK3, REG_WORK1, 12);          // fraction aligned to bit 63
+	uae_u32* branchadd_iszero = (uae_u32*)get_target();
+	CBZ_xi(REG_WORK3, 0);                       // +-0.0 -> iszero
+	// subnormal: normalize fraction so explicit bit 63 = 1, ext_exp = 15360 - lz
+	CLZ_xx(REG_WORK2, REG_WORK3);               // lz in 0..51
+	LSL_xxx(REG_WORK3, REG_WORK3, REG_WORK2);   // normalized mantissa (bit 63 = 1)
+	REV_xx(REG_WORK3, REG_WORK3);
+	STUR_xXi(REG_WORK3, REG_WORK4, 4);          // write mantissa
+	MOV_xi(REG_WORK3, 15360);
+	SUB_xxx(REG_WORK2, REG_WORK3, REG_WORK2);   // ext_exp = 15360 - lz
+	UBFX_xxii(REG_WORK3, REG_WORK1, 63, 1);     // extract sign
+	LSL_xxi(REG_WORK3, REG_WORK3, 31);
+	ORR_xxxLSLi(REG_WORK2, REG_WORK3, REG_WORK2, 16);
+	REV32_xx(REG_WORK2, REG_WORK2);
+	STR_wXi(REG_WORK2, REG_WORK4, 0);           // write exponent and zero padding word
+	uae_u32* branchadd_end2 = (uae_u32*)get_target();
 	B_i(0);            // end_of_op
 
 	// isnan or infinity: keep the sign, mantissa all ones for NaN, zero for infinity
@@ -1129,6 +1156,7 @@ LOWFUNC(NONE,WRITE,2,raw_fp_from_exten_mr,(RR4 adr, FR s))
 
 	// end_of_op
 	write_jmp_target(branchadd_end, (uintptr)get_target());
+	write_jmp_target(branchadd_end2, (uintptr)get_target());
 }
 LENDFUNC(NONE,WRITE,2,raw_fp_from_exten_mr,(RR4 adr, FR s))
 
@@ -1144,10 +1172,14 @@ LOWFUNC(NONE,READ,2,raw_fp_to_exten_rm,(FW d, RR4 adr))
 	 * and two rounding bits (the second one sticky) are formed in integers,
 	 * and N_even * 2^-1074 + (N & 1, rounding bits) * 2^-1076 is rounded by
 	 * one fused multiply-add. */
-	ADD_xxx(REG_WORK3, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK3, adr, 0, 24);
+		ADD_xxx(REG_WORK3, REG_WORK3, R_MEMSTART);
+	} else {
+		ADD_xxwEX(REG_WORK3, R_MEMSTART, adr, EX_UXTW);
+	}
 
-	ADD_xxi(REG_WORK1, REG_WORK3, 4);
-	LDR_xXi(REG_WORK1, REG_WORK1, 0);
+	LDUR_xXi(REG_WORK1, REG_WORK3, 4);
 	REV_xx(REG_WORK1, REG_WORK1);				// mantissa with the explicit bit
 
 	LDRH_wXi(REG_WORK4, REG_WORK3, 0);
@@ -1304,13 +1336,23 @@ LENDFUNC(NONE,READ,2,raw_fp_to_exten_rm,(FW d, RR4 adr))
 LOWFUNC(NONE,WRITE,2,raw_fp_from_double_mr,(RR4 adr, FR s))
 {
 	REV64_dd(SCRATCH_F64_1, s);
-	STR_dXx(SCRATCH_F64_1, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK1, adr, 0, 24);
+		STR_dXx(SCRATCH_F64_1, REG_WORK1, R_MEMSTART);
+	} else {
+		STR_dXx(SCRATCH_F64_1, adr, R_MEMSTART);
+	}
 }
 LENDFUNC(NONE,WRITE,2,raw_fp_from_double_mr,(RR4 adr, FR s))
 
 LOWFUNC(NONE,READ,2,raw_fp_to_double_rm,(FW d, RR4 adr))
 {
-	LDR_dXx(d, adr, R_MEMSTART);
+	if (currprefs.address_space_24) {
+		UBFIZ_xxii(REG_WORK1, adr, 0, 24);
+		LDR_dXx(d, REG_WORK1, R_MEMSTART);
+	} else {
+		LDR_dXx(d, adr, R_MEMSTART);
+	}
 	REV64_dd(d, d);
 }
 LENDFUNC(NONE,READ,2,raw_fp_to_double_rm,(FW d, RR4 adr))
@@ -1325,112 +1367,37 @@ LOWFUNC(NONE,NONE,2,raw_fp_fscc_ri,(RW4 d, int cc))
 {
 	switch (cc) {
 		case NATIVE_CC_F_NEVER:
-			CLEAR_LOW8_xx(d, d);
+			BFI_wwii(d, 31, 0, 8);
+			return;
+		case NATIVE_CC_AL:
+			MOV_wi(REG_WORK1, 0xff);
 			break;
-
-		case NATIVE_CC_AL: // FST/ST: always set (emitted nothing before)
-			SET_LOW8_xx(d, d);
+		case NATIVE_CC_NE:    CSETM_wc(REG_WORK1, NATIVE_CC_NE); break;
+		case NATIVE_CC_EQ:    CSETM_wc(REG_WORK1, NATIVE_CC_EQ); break;
+		case NATIVE_CC_F_OGT: CSETM_wc(REG_WORK1, NATIVE_CC_GT); break;
+		case NATIVE_CC_F_OGE: CSETM_wc(REG_WORK1, NATIVE_CC_GE); break;
+		case NATIVE_CC_F_OLT: CSETM_wc(REG_WORK1, NATIVE_CC_MI); break;
+		case NATIVE_CC_F_OLE: CSETM_wc(REG_WORK1, NATIVE_CC_LS); break;
+		case NATIVE_CC_F_OR:  CSETM_wc(REG_WORK1, NATIVE_CC_VC); break;
+		case NATIVE_CC_F_UN:  CSETM_wc(REG_WORK1, NATIVE_CC_VS); break;
+		case NATIVE_CC_F_UGT: CSETM_wc(REG_WORK1, NATIVE_CC_HI); break;
+		case NATIVE_CC_F_UGE: CSETM_wc(REG_WORK1, NATIVE_CC_PL); break;
+		case NATIVE_CC_F_ULT: CSETM_wc(REG_WORK1, NATIVE_CC_LT); break;
+		case NATIVE_CC_F_ULE: CSETM_wc(REG_WORK1, NATIVE_CC_LE); break;
+		case NATIVE_CC_F_OGL:
+			CSETM_wc(REG_WORK1, NATIVE_CC_VC);
+			CSETM_wc(REG_WORK2, NATIVE_CC_NE);
+			AND_www(REG_WORK1, REG_WORK1, REG_WORK2);
 			break;
-
-		case NATIVE_CC_NE: // Set if not equal
-			CSETM_wc(REG_WORK1, NATIVE_CC_NE);
-			BFXIL_xxii(d, REG_WORK1, 0, 8);
+		case NATIVE_CC_F_UEQ:
+			CSETM_wc(REG_WORK1, NATIVE_CC_VS);
+			CSETM_wc(REG_WORK2, NATIVE_CC_EQ);
+			ORR_www(REG_WORK1, REG_WORK1, REG_WORK2);
 			break;
-
-		case NATIVE_CC_EQ: // Set if equal
-			CSETM_wc(REG_WORK1, NATIVE_CC_EQ);
-			BFXIL_xxii(d, REG_WORK1, 0, 8);
-			break;
-
-		case NATIVE_CC_F_OGT: // Set if valid and greater than
-			BVS_i(4);		// do not set if NaN
-			BLE_i(3);		// do not set if less or equal
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_OGE: // Set if valid and greater or equal
-			BVS_i(4);		// do not set if NaN
-			BCC_i(3);		// do not set if carry cleared
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_OLT: // Set if vaild and less than
-			BVS_i(4);		// do not set if NaN
-			BCS_i(3);		// do not set if carry set
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_OLE: // Set if valid and less or equal
-			BVS_i(4);		// do not set if NaN
-			BGT_i(3);		// do not set if greater than
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_OGL: // Set if valid and greator or less
-			BVS_i(4);		// do not set if NaN
-			BEQ_i(3);		// do not set if equal
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_OR: // Set if valid
-			CSETM_wc(REG_WORK1, NATIVE_CC_VC);    // do not set if NaN
-			BFXIL_xxii(d, REG_WORK1, 0, 8);
-			break;
-
-		case NATIVE_CC_F_UN: // Set if NAN
-			CSETM_wc(REG_WORK1, NATIVE_CC_VS);    // do not set if valid
-			BFXIL_xxii(d, REG_WORK1, 0, 8);
-			break;
-
-		case NATIVE_CC_F_UEQ: // Set if NAN or equal
-			BVS_i(2); 	// set if NaN
-			BNE_i(3);		// do not set if greater or less
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_UGT: // Set if NAN or greater than
-			BVS_i(2); 	// set if NaN
-			BLS_i(3);		// do not set if lower or same
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_UGE: // Set if NAN or greater or equal
-			BVS_i(2); 	// set if NaN
-			BMI_i(3);		// do not set if lower
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_ULT: // Set if NAN or less than
-			BVS_i(2); 	// set if NaN
-			BGE_i(3);		// do not set if greater or equal
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
-			break;
-
-		case NATIVE_CC_F_ULE: // Set if NAN or less or equal
-			BVS_i(2); 	// set if NaN
-			BGT_i(3);		// do not set if greater
-			SET_LOW8_xx(d, d);
-			B_i(2);
-			CLEAR_LOW8_xx(d, d);
+		default:
+			CSETM_wc(REG_WORK1, cc);
 			break;
 	}
+	BFXIL_wwii(d, REG_WORK1, 0, 8);
 }
 LENDFUNC(NONE,NONE,2,raw_fp_fscc_ri,(RW4 d, int cc))
