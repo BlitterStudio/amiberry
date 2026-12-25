@@ -257,7 +257,7 @@ if(ANDROID)
     FetchContent_Declare(
         zstd
         GIT_REPOSITORY https://github.com/facebook/zstd.git
-        GIT_TAG        v1.5.6
+        GIT_TAG        v1.6.0
         SOURCE_SUBDIR  build/cmake
     )
 
@@ -687,7 +687,7 @@ elseif(IOS OR MACOS_DEPS_FROM_SOURCE)
         FetchContent_Declare(
             zstd
             GIT_REPOSITORY https://github.com/facebook/zstd.git
-            GIT_TAG        v1.5.6
+            GIT_TAG        v1.6.0
             SOURCE_SUBDIR  build/cmake
         )
         FetchContent_MakeAvailable(zstd)
