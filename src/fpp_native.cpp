@@ -238,6 +238,13 @@ static void fp_set_mode(uae_u32 mode_control)
 }
 
 
+// The next fp_set_mode() sets the host's rounding mode even if it is the one
+// set last, which may have been on another thread.
+void fp_native_forget_mode(void)
+{
+	fpu_mode_applied = false;
+}
+
 static void fp_get_status(uae_u32 *status)
 {
     int exp_flags = fetestexcept(FE_ALL_EXCEPT);
