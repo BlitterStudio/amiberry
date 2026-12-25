@@ -1152,17 +1152,6 @@ void refresh_sound_devices()
 		set_reset(sdp);
 }
 
-static int set_master_volume(int volume, int mute)
-{
-	set_volume(volume, mute);
-	return 1;
-}
-
-static int get_master_volume(int* volume, int* mute)
-{
-	return currprefs.sound_volume_master;
-}
-
 void sound_mute(int newmute)
 {
 	if (newmute < 0)
@@ -1173,34 +1162,28 @@ void sound_mute(int newmute)
 	config_changed = 1;
 }
 
-void sound_volume(int dir)
+// The volume preferences are attenuation: 0 is full volume, 100 silent.
+static void step_master_volume(int dir)
 {
-	currprefs.sound_volume_master -= dir * 10;
-	currprefs.sound_volume_cd -= dir * 10;
-	currprefs.sound_volume_master = std::max(currprefs.sound_volume_master, 0);
-	currprefs.sound_volume_master = std::min(currprefs.sound_volume_master, 100);
+	currprefs.sound_volume_master = std::clamp(currprefs.sound_volume_master - dir * 10, 0, 100);
 	changed_prefs.sound_volume_master = currprefs.sound_volume_master;
-	currprefs.sound_volume_cd = std::max(currprefs.sound_volume_cd, 0);
-	currprefs.sound_volume_cd = std::min(currprefs.sound_volume_cd, 100);
-	changed_prefs.sound_volume_cd = currprefs.sound_volume_cd;
 	set_volume(currprefs.sound_volume_master, sdp->mute);
-	config_changed = 1;
 }
 
+void sound_volume(int dir)
+{
+	currprefs.sound_volume_cd = std::clamp(currprefs.sound_volume_cd - dir * 10, 0, 100);
+	changed_prefs.sound_volume_cd = currprefs.sound_volume_cd;
+	step_master_volume(dir);
+}
+
+// dir 0 toggles mute.
 void master_sound_volume(int dir)
 {
-	int vol, mute;
-
-	if (const auto r = get_master_volume(&vol, &mute); !r)
-		return;
 	if (dir == 0)
-		mute = mute ? 0 : 1;
-	vol += dir * (65536 / 10);
-	vol = std::max(vol, 0);
-	if (vol > 128) // Legacy SDL_MIX_MAXVOLUME was 128
-		vol = 128;
-	set_master_volume(vol, mute);
-	config_changed = 1;
+		sound_mute(-1);
+	else
+		step_master_volume(dir);
 }
 
 int sound_get_silence()
