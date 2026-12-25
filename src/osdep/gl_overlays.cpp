@@ -24,7 +24,10 @@
 
 #ifdef AMIBERRY
 
+// What draw_status_line_single() shows, so an unchanged bar is not redrawn and
+// uploaded again. Values that vary every frame are kept as displayed.
 struct led_state_snapshot {
+	int led_mask;
 	uae_u8 powerled_brightness;
 	bool capslock;
 	uae_s8 drive_side;
@@ -36,6 +39,8 @@ struct led_state_snapshot {
 	int cpu_stopped;
 	int fps;
 	int fps_color;
+	int lines;
+	int p96_vblank;
 	int idle;
 	int sndbuf;
 	int sndbuf_status;
@@ -58,6 +63,7 @@ struct led_state_snapshot {
 static bool capture_led_state(int monid, led_state_snapshot& snap)
 {
 	const amigadisplay* ad = &adisplays[monid];
+	snap.led_mask = currprefs.leds_on_screen_mask[ad->picasso_on ? 1 : 0];
 	snap.powerled_brightness = gui_data.powerled_brightness;
 	snap.capslock = gui_data.capslock;
 	snap.drive_side = gui_data.drive_side;
@@ -67,10 +73,12 @@ static bool capture_led_state(int monid, led_state_snapshot& snap)
 	snap.net = gui_data.net;
 	snap.cpu_halted = gui_data.cpu_halted;
 	snap.cpu_stopped = gui_data.cpu_stopped;
-	snap.fps = gui_data.fps;
+	snap.fps = (gui_data.fps + 5) / 10;
 	snap.fps_color = gui_data.fps_color;
-	snap.idle = gui_data.idle;
-	snap.sndbuf = gui_data.sndbuf;
+	snap.lines = gui_data.lines;
+	snap.p96_vblank = ad->picasso_on ? static_cast<int>(p96vblank + 0.5f) : 0;
+	snap.idle = (gui_data.idle + 5) / 10;
+	snap.sndbuf = abs(gui_data.sndbuf + 5) / 10;
 	snap.sndbuf_status = gui_data.sndbuf_status;
 	snap.sndbuf_avail = gui_data.sndbuf_avail;
 	snap.pause = pause_emulation;
@@ -143,12 +151,20 @@ void update_leds(const int monid)
 		static led_state_snapshot prev_snap = {};
 		static bool prev_valid = false;
 		static const TCHAR* prev_msg = nullptr;
+		static int frames_since_redraw = 0;
 		led_state_snapshot cur_snap = {};
 		capture_led_state(monid, cur_snap);
+		// The sound buffer level differs in nearly every frame. On its own it
+		// redraws the bar as often as the FPS and CPU figures change.
+		const int sndbuf = cur_snap.sndbuf;
+		if (++frames_since_redraw < 8)
+			cur_snap.sndbuf = prev_snap.sndbuf;
 		if (prev_valid && memcmp(&cur_snap, &prev_snap, sizeof(cur_snap)) == 0
 			&& prev_msg == msg_text) {
 			return;
 		}
+		cur_snap.sndbuf = sndbuf;
+		frames_since_redraw = 0;
 		prev_snap = cur_snap;
 		prev_valid = true;
 		prev_msg = msg_text;

@@ -20,6 +20,10 @@ class AndroidRuntimeControlsArchitectureTest {
 			.find(activity)
 			?.value
 			.orEmpty()
+		val onBackInvoked = Regex("""private void onBackInvoked\(\) \{[\s\S]*?\n\t\}""")
+			.find(activity)
+			?.value
+			.orEmpty()
 		val dispatchBackToSdl = Regex("""private void dispatchBackToSdl\(\) \{[\s\S]*?\n\t\}""")
 			.find(activity)
 			?.value
@@ -30,8 +34,9 @@ class AndroidRuntimeControlsArchitectureTest {
 			onBackPressed.contains("dispatchBackToSdl()")
 		)
 		assertTrue(
-			"Predictive Back should register the same SDL dispatch callback on API 33+.",
-			registerBackCallback.contains("backCallback = this::dispatchBackToSdl")
+			"Predictive Back should reach the same SDL key path on API 33+, except for the press that already opened the menu.",
+			registerBackCallback.contains("backCallback = this::onBackInvoked") &&
+				Regex("""if \(menuKeyHeld\) \{[\s\S]*?return;[\s\S]*dispatchBackToSdl\(\);""").containsMatchIn(onBackInvoked)
 		)
 		assertTrue(
 			"Back dispatch should synthesize a complete KEYCODE_BACK down/up pair for SDL.",

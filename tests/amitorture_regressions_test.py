@@ -77,9 +77,9 @@ def aga_stable_hires(text):
             "static inline AgaStableSample finish_aga_stable_sample(",
             "static inline AgaStableSample compose_aga_stable_sample(",
             "static inline uae_u8 denise_single_sprite_colour_aga(",
-            "static NOINLINE void lts_aga_stable_hires_samples(",
-            "static void lts_aga_stable_hires(int cnt,",
-            "static void lts_aga_collision_hires(int cnt,",
+            "static NOINLINE void lts_aga_stable_samples(",
+            "static void lts_aga_stable_half(int cnt,",
+            "static void lts_aga_collision_half(int cnt,",
         )
     ) + "\n"
 
@@ -870,6 +870,7 @@ int main() {
         run_cpp(r"""
 #include <algorithm>
 #define AMIBERRY
+#define RES_LORES 0
 #define RES_HIRES 1
 #define RES_SUPERHIRES 2
 #define RES_MAX 2
@@ -976,11 +977,11 @@ uae_u8 denise_render_sprites_ecs(uae_u8 p, uae_u8, uae_u32) { return p; }
                 function(text, "static void lts_unaligned_ecs(int cnt,") + r"""
 int main() {
     bplcoltable[4] = 1; // A collision on the last hardware sample is not lost to decimation.
-    for (auto render : {lts_unaligned_aga, lts_aga_collision_hires})
+    for (auto render : {lts_unaligned_aga, lts_aga_collision_half})
     for (hresolution = 0; hresolution <= 2; ++hresolution)
     for (currprefs.gfx_lores_mode = 0; currprefs.gfx_lores_mode <= 1; ++currprefs.gfx_lores_mode)
         for (denise_res = 0; denise_res <= 2; ++denise_res) {
-            if (render == lts_aga_collision_hires && hresolution != RES_HIRES)
+            if (render == lts_aga_collision_half && hresolution == RES_SUPERHIRES)
                 continue;
             hresolution_inv = 2 - hresolution;
             hresolution_add = 1 << hresolution;
@@ -1023,7 +1024,7 @@ int main() {
         }
         sprite_samples = collision_mask = internal_pixel_cnt = 0;
         buf1 = output1; buf2 = output2;
-        lts_aga_collision_hires(20, 21, half);
+        lts_aga_collision_half(20, 21, half);
         assert(output1[0] == 0x101 && output1[1] == (half ? 0xdef : 0xabc));
     }
     // A repeat may reuse its colour/collision result, not its crop coordinate.
@@ -1034,7 +1035,7 @@ int main() {
     crop_start = 100;
     crop_end = 0;
     buf1 = output1; buf2 = output2;
-    lts_aga_collision_hires(20, 21, 0);
+    lts_aga_collision_half(20, 21, 0);
     assert(output1[0] == 0x101 && output1[1] == 0x102);
     assert(collision_mask == 0x06 && crop_start == 0 && crop_end == 5);
     // Priority hides the sprite colour, not its collision against either
@@ -1044,7 +1045,7 @@ int main() {
         loaded_pixs[i] = 1 + i / 2;
     sprite_samples = collision_mask = internal_pixel_cnt = 0;
     buf1 = output1; buf2 = output2;
-    lts_aga_collision_hires(20, 21, 0);
+    lts_aga_collision_half(20, 21, 0);
     assert(output1[0] == 1 && output1[1] == 2 && collision_mask == 0x06);
     playfield_has_priority = false;
     // Opaque sprites hide the colour but must not stop the four HAM updates.
@@ -1060,7 +1061,7 @@ int main() {
     uae_u8 genlock[2] = {};
     gbuf = genlock;
     buf1 = output1; buf2 = output2;
-    lts_aga_collision_hires(20, 21, 0);
+    lts_aga_collision_half(20, 21, 0);
     assert(decoded_samples == 4 && collision_mask == 0x1e);
     assert(output1[0] == 0x501 && output1[1] == 0x503);
     assert(genlock[0] == 0x21 && genlock[1] == 0x23);
@@ -1724,7 +1725,6 @@ int main() {
         table_init = fixture.split("int main() {", 1)[1].split("    auto compare =", 1)[0]
         setup = setup.replace("#define AMIBERRY", r"""
 #define AMIBERRY
-#define RES_HIRES 1
 #define DENISE_RGA_SLOT_MASK 15
 #define DENISE_HEVENT_POSITIONS 512
 bool lts_changed, denise_accurate_mode, diw_disable, denise_sprite_blank_active;
@@ -1797,7 +1797,7 @@ static void expand_drga_early2x(denise_rga *rd) {
 static void expand_drga_blanken(denise_rga *) { assert(false); }
 """ + cck + "\n" +
             function(drawing, "enum AgaCollisionSpanResult") + ";\n" +
-            function(drawing, "static inline void render_aga_collision_hires_half(") + "\n" +
+            function(drawing, "static inline void render_aga_collision_half(") + "\n" +
             events + "\n" + horizontal + "\n" +
             function(drawing, "static NOINLINE int lts_aga_collision_hires_span(") + "\n" +
             renderers + r"""
@@ -2290,7 +2290,7 @@ int main() {
 #include <arm_neon.h>
 #define HAVE_NEON
 #endif
-constexpr int MAX_SPRITES = 8, RES_SUPERHIRES = 2, RES_MAX = 2, BLANK_COLOR = 0;
+constexpr int MAX_SPRITES = 8, RES_LORES = 0, RES_HIRES = 1, RES_SUPERHIRES = 2, RES_MAX = 2, BLANK_COLOR = 0;
 constexpr uae_u16 SPRITE_XPOS_ARMED = 0x8000;
 enum { CMODE_NORMAL, CMODE_HAM, CMODE_DUALPF, CMODE_EXTRAHB, CMODE_EXTRAHB_ECS_KILLEHB };
 struct denise_spr {
@@ -2385,7 +2385,7 @@ void draw_denise_line_queue_flush() {}
 
 struct Case {
     int channel = 5, phase = 4, old = 1, next = 1, nearest = 4, clock = 4;
-    int second = -1, halves = 1, clip = 2, bpl_res = 0;
+    int second = -1, halves = 1, clip = 2, bpl_res = 0, out_res = RES_HIRES;
     int beam = 20, next_beam = 21, new_beam = 21, position = -1, extra_armed = 0;
     int admission = -1;
     int banks = 0x23, pending_banks = -1, debug = 3, magic = 3, bplcon2 = 0x24, bplcon3 = 0x0800;
@@ -2398,6 +2398,9 @@ struct Case {
 };
 
 std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
+    hresolution = c.out_res;
+    hresolution_add = 1 << hresolution;
+    hresolution_inv = RES_MAX - hresolution;
     std::fill_n(dspr, MAX_SPRITES, denise_spr{});
     std::fill_n(dprspt, MAX_SPRITES + 1, nullptr);
     std::fill_n(dprspts, MAX_SPRITES + 1, nullptr);
@@ -2520,7 +2523,7 @@ std::vector<uae_u64> run(const Case& c, bool stable, bool probe = false) {
         gbuf = keys;
         denise_pixtotal_max_buf_1x = output1 + c.clip;
         denise_pixtotal_max_buf_2x = output1 + std::max(0, c.clip - 1);
-        (stable ? lts_aga_collision_hires : reference_lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
+        (stable ? lts_aga_collision_half : reference_lts_unaligned_aga)((c.beam + h) & 511, (c.next_beam + h) & 511, h);
         const auto guest = CLXDAT();
         assert(CLXDAT() == 0x8000);
         if (c.expect_clx)
@@ -2555,10 +2558,16 @@ int main() {
     gen_pfield_tables();
     for (int i = 0; i < 256; ++i)
         denise_colors.acolors[i] = denise_colors.color_regs_aga[i] = i * 0x010503u;
-    auto compare = [](const Case& c) {
-        if (c.admission >= 0)
-            run(c, true, true);
-        assert(run(c, true) == run(c, false));
+    auto compare = [](Case c) {
+        for (int out_res : {RES_HIRES, RES_LORES}) {
+            // Without collisions the scalar renderer steps by output pixel.
+            if (out_res == RES_LORES && !c.collision_level)
+                continue;
+            c.out_res = out_res;
+            if (c.admission >= 0)
+                run(c, true, true);
+            assert(run(c, true) == run(c, false));
+        }
     };
     for (int priority : {0, 0x40})
     for (int offset = 0; offset < 8; ++offset)

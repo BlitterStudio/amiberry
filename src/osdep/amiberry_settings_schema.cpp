@@ -572,9 +572,17 @@ bool presets(std::string& out)
 				requested_roms.insert(id);
 		}
 	}
+	// Every Kickstart the ROM manager knows, not only those a preset asks for
+	// (A1200 3.2.3, the 3.1 for the A500/A600/A2000): a front end names each
+	// ROM file by it and offers a machine the ones made for it.
+	for (int id = 1; id < MAX_ROMMGR_ROMS; id++) {
+		const romdata* rd = getromdatabyid(id);
+		if (rd && rd->crc32 && !std::strcmp(rom_role(id), "kick"))
+			requested_roms.insert(id);
+	}
 	out += "\n],\n\"roms\":[";
-	// The ROMs the presets ask for, so a front end that finds ROM files by
-	// checksum can tell which preset they serve.
+	// The ROMs a front end that finds ROM files by checksum can name, with
+	// the machines a Kickstart was made for ("models").
 	bool first_rom = true;
 	for (const int id : requested_roms) {
 		const romdata* rd = getromdatabyid(id);
@@ -593,6 +601,16 @@ bool presets(std::string& out)
 		json_string(out, rom_role(id));
 		out += ",\"name\":";
 		json_string(out, rd->name);
+		// romdata::model is a list of strings that ends with an empty one.
+		if (!std::strcmp(rom_role(id), "kick") && rd->model && *rd->model) {
+			out += ",\"models\":[";
+			for (const TCHAR* model = rd->model; *model; model += std::strlen(model) + 1) {
+				if (model != rd->model)
+					out += ',';
+				json_string(out, model);
+			}
+			out += ']';
+		}
 		out += '}';
 	}
 	out += "\n]";

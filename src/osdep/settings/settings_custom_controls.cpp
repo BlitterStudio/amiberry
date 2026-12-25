@@ -75,8 +75,8 @@ const std::vector<control>& controls()
 		}
 		// The left stick's axes are the joystick's own movement: the
 		// mapper gives them their horizontal and vertical events whatever a
-		// custom mapping says (input_get_default_joystick applies custom
-		// axes from the third one on), so they are no control to offer.
+		// custom mapping says (set_custom_controls applies custom axes from
+		// the third one on), so they are no control to offer.
 		for (int i = SDL_GAMEPAD_AXIS_RIGHTX; i < SDL_GAMEPAD_AXIS_COUNT; i++) {
 			const char* name = SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(i));
 			out.push_back({name ? name : std::to_string(i), axis_labels[i], true, i});

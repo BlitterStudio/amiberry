@@ -22,9 +22,12 @@
 #include "autoconf.h"
 #include "traps.h"
 #include "uae.h"
+#include "devices.h"
 #ifdef PICASSO96
 #include "picasso96.h"
 #endif
+
+#include <atomic>
 
 /*
 * Traps are the mechanism via which 68k code can call emulator code
@@ -79,7 +82,6 @@ struct Trap
 /* Defined traps */
 static struct Trap  traps[MAX_TRAPS];
 static unsigned int trap_count = 1;
-static volatile int hardware_trap_state[MAX_TRAPS];
 
 volatile uae_atomic hwtrap_waiting;
 
@@ -245,6 +247,12 @@ struct TrapContext
 	void *callback_ud;
 	int trap_mode;
 	int trap_slot;
+
+	/* Extended traps in progress. Only used by the emulation thread. */
+	TrapContext *next_extended;
+	/* The guest is gone: 68k calls return 0 until the handler has unwound.
+	* Written before switch_to_trap_sem is posted. */
+	bool cancelled;
 };
 
 static void copytocpucontext(struct TrapCPUContext *cpu)
@@ -269,6 +277,7 @@ static uaecptr exit_trap_trapaddr;
 /* For IPC between main thread and trap context */
 static uae_sem_t trap_mutex;
 static TrapContext *current_context;
+static TrapContext *extended_contexts;
 
 static smp_comm_pipe extended_trap_thread_pipe;
 static uae_thread_id extended_trap_thread_id;
@@ -288,6 +297,10 @@ static void execute_trap_context(TrapContext *context)
 
 	/* Execute trap handler function. */
 	context->trap_retval = context->trap_handler (context);
+
+	/* No 68k context to return to: cancel_extended_traps() cleans up. */
+	if (context->cancelled)
+		return;
 
 	/* Trap handler is done - we still need to tidy up
 	* and make sure the handler's return value is propagated
@@ -409,6 +422,60 @@ static bool start_reusable_extended_trap_thread(TrapContext *context)
 	return true;
 }
 
+/* Wait until the thread that ran a trap context is done with it. */
+static void wait_trap_context_thread(TrapContext *context)
+{
+	if (context->pooled_thread) {
+		uae_sem_wait(&context->thread_done_sem);
+		uae_sem_destroy(&context->thread_done_sem);
+	} else {
+		uae_wait_thread(&context->thread);
+	}
+}
+
+static void free_trap_context(TrapContext *context)
+{
+	for (TrapContext **link = &extended_contexts; *link; link = &(*link)->next_extended) {
+		if (*link == context) {
+			*link = context->next_extended;
+			break;
+		}
+	}
+	uae_sem_destroy(&context->switch_to_trap_sem);
+	uae_sem_destroy(&context->switch_to_emu_sem);
+	xfree(context);
+}
+
+/*
+* Unwind the extended traps that wait for a 68k call to return, for example a
+* bsdsocket call in Wait(). The guest is stopped and will never resume them.
+*/
+static void cancel_extended_traps(void)
+{
+	if (!extended_contexts)
+		return;
+
+	struct TrapCPUContext stopped;
+	memcpy(stopped.regs, regs.regs, sizeof(regs.regs));
+
+	/* One at a time: handlers use the global 68k registers. */
+	while (extended_contexts) {
+		TrapContext *context = extended_contexts;
+		memcpy(regs.regs, context->saved_regs.regs, sizeof(regs.regs));
+		context->cancelled = true;
+		uae_sem_post(&context->switch_to_trap_sem);
+		wait_trap_context_thread(context);
+		free_trap_context(context);
+	}
+
+	memcpy(regs.regs, stopped.regs, sizeof(regs.regs));
+
+	/* A trap stopped on its way into or out of the 68k still held this. */
+	current_context = NULL;
+	uae_sem_destroy(&trap_mutex);
+	uae_sem_init(&trap_mutex, 0, 1);
+}
+
 /*
 * Set up extended trap context and call handler function
 */
@@ -437,6 +504,8 @@ static void trap_HandleExtendedTrap(TrapHandler handler_func, int has_retval)
 			xfree(context);
 			return;
 		}
+		context->next_extended = extended_contexts;
+		extended_contexts = context;
 
 		/* Switch to trap context to begin execution of
 		* trap handler function.
@@ -471,6 +540,9 @@ static uae_u32 trap_Call68k(TrapContext *ctx, uaecptr func_addr)
 
 	} else {
 
+		if (ctx->cancelled)
+			return 0;
+
 		/* Enter critical section - only one trap at a time, please! */
 		uae_sem_wait(&trap_mutex);
 		current_context = ctx;
@@ -497,6 +569,9 @@ static uae_u32 trap_Call68k(TrapContext *ctx, uaecptr func_addr)
 
 		/* Wait for 68k call return handler to switch back to us. */
 		uae_sem_wait(&ctx->switch_to_trap_sem);
+
+		if (ctx->cancelled)
+			return 0;
 
 		/* End critical section. */
 		uae_sem_post(&trap_mutex);
@@ -595,12 +670,7 @@ static uae_u32 REGPARAM2 exit_trap_handler(TrapContext *dummy_ctx)
 	}
 
 	/* Wait for trap context thread to exit. */
-	if (context->pooled_thread) {
-		uae_sem_wait(&context->thread_done_sem);
-		uae_sem_destroy(&context->thread_done_sem);
-	} else {
-		uae_wait_thread(&context->thread);
-	}
+	wait_trap_context_thread(context);
 
 	/* Restore 68k state saved at trap entry. */
 	//regs = context->saved_regs;
@@ -611,10 +681,7 @@ static uae_u32 REGPARAM2 exit_trap_handler(TrapContext *dummy_ctx)
 	if (context->trap_has_retval)
 		m68k_dreg(regs, 0) = context->trap_retval;
 
-	uae_sem_destroy(&context->switch_to_trap_sem);
-	uae_sem_destroy(&context->switch_to_emu_sem);
-
-	xfree(context);
+	free_trap_context(context);
 
 	/* End critical section */
 	uae_sem_post(&trap_mutex);
@@ -655,11 +722,18 @@ uae_u32 CallFunc(TrapContext *ctx, uaecptr func)
 static smp_comm_pipe trap_thread_pipe[TRAP_THREADS];
 static uae_thread_id trap_thread_id[TRAP_THREADS];
 static volatile uae_atomic trap_thread_index;
-static volatile int hardware_trap_kill[TRAP_THREADS];
+static std::atomic<bool> hardware_traps_paused;
+static TrapContext trap_drain_marker;
+static uae_sem_t trap_drained;
 static volatile bool trap_in_use[TRAP_THREADS];
 static volatile bool trap_in_use2[TRAP_THREADS];
 static volatile int trap_cnt;
 volatile int trap_mode;
+
+bool trap_cancelled(TrapContext *ctx)
+{
+	return ctx && (ctx->cancelled || (trap_is_indirect() && hardware_traps_paused));
+}
 
 static void hardware_trap_ack(TrapContext *ctx)
 {
@@ -691,14 +765,14 @@ static int hardware_trap_thread(void *arg)
 	size_t tid = (size_t)arg;
 	for (;;) {
 		TrapContext *ctx = (TrapContext*)read_comm_pipe_pvoid_blocking(&trap_thread_pipe[tid]);
-		if (!ctx) {
-			if (!hardware_trap_state[tid]) {
-				break;
-			}
-			while (comm_pipe_has_data(&trap_thread_pipe[tid])) {
-				read_comm_pipe_pvoid_blocking(&trap_thread_pipe[tid]);
-			}
-			hardware_trap_state[tid] = 0;
+		if (!ctx)
+			return 0;
+		if (ctx == &trap_drain_marker) {
+			uae_sem_post(&trap_drained);
+			continue;
+		}
+		if (hardware_traps_paused) {
+			xfree(ctx);
 			continue;
 		}
 
@@ -753,8 +827,6 @@ static int hardware_trap_thread(void *arg)
 			ctx->trap_done = true;
 		}
 	}
-	hardware_trap_kill[tid] = -1;
-	return 0;
 }
 
 void trap_background_set_complete(TrapContext *ctx)
@@ -780,6 +852,8 @@ void trap_dos_active(void)
 
 void call_hardware_trap(uae_u8 *host_base, uaecptr amiga_base, int slot)
 {
+	if (hardware_traps_paused)
+		return;
 	TrapContext *ctx = xcalloc(TrapContext, 1);
 	ctx->host_trap_data = host_base + RTAREA_TRAP_DATA + slot * RTAREA_TRAP_DATA_SLOT_SIZE;
 	ctx->amiga_trap_data = amiga_base + RTAREA_TRAP_DATA + slot * RTAREA_TRAP_DATA_SLOT_SIZE;
@@ -825,12 +899,8 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 {
 	int trap_slot = ((ctx->amiga_trap_data & 0xffff) - RTAREA_TRAP_DATA) / RTAREA_TRAP_DATA_SLOT_SIZE;
 
-	if (hardware_trap_kill[trap_slot] != 1) {
-		if (hardware_trap_kill[trap_slot] == 0) {
-			hardware_trap_kill[trap_slot] = 2;
-		}
+	if (hardware_traps_paused)
 		return 0;
-	}
 	
 	uae_u8 *data = ctx->host_trap_data + RTAREA_TRAP_DATA_SECOND;
 	uae_u8 *status = ctx->host_trap_status + RTAREA_TRAP_STATUS_SECOND;
@@ -870,12 +940,9 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 	}
 
 	for (;;) {
-		if (hardware_trap_kill[trap_slot] != 0 && hardware_trap_kill[trap_slot] != 1) {
+		if (hardware_traps_paused) {
+			trap_in_use2[trap_slot] = false;
 			return 0;
-		}
-		if (hardware_trap_kill[trap_slot] == 0) {
-			hardware_trap_kill[trap_slot] = 2;
-			return  0;
 		}
 		uae_u8 v = *d;
 		if (v == 0x01 || v == 0x02 || v == 0x03) {
@@ -904,6 +971,8 @@ static uae_u32 call_hardware_trap_back(TrapContext *ctx, uae_u16 cmd, uae_u32 p1
 // Executes trap from C-code
 void trap_callback(TRAP_CALLBACK cb, void *ud)
 {
+	if (hardware_traps_paused)
+		return;
 	if (trap_is_indirect()) {
 		int trap_slot = RTAREA_TRAP_DATA_NUM;
 		TrapContext *ctx = xcalloc(TrapContext, 1);
@@ -955,52 +1024,56 @@ void init_traps(void)
 	if (!trap_thread_id[0] && trap_is_indirect()) {
 		for (size_t i = 0; i < TRAP_THREADS; i++) {
 			init_comm_pipe(&trap_thread_pipe[i], 100, 1);
-			hardware_trap_kill[i] = 1;
 			uae_start_thread_fast(hardware_trap_thread, (void *)i, &trap_thread_id[i]);
 		}
 	}
 }
 
+// The guest is stopped. Cancel trapbacks before draining producers, and
+// keep them cancelled until their background device workers have joined.
+void pause_traps(void)
+{
+	if (hardware_traps_paused.exchange(true))
+		return;
+	cancel_extended_traps();
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i]) {
+			uae_sem_post(&hardware_trap_event[i]);
+			uae_sem_post(&hardware_trap_event2[i]);
+		}
+	}
+	uae_sem_init(&trap_drained, 0, 0);
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i])
+			write_comm_pipe_pvoid(&trap_thread_pipe[i], &trap_drain_marker, 1);
+	}
+	for (int i = 0; i < TRAP_THREADS; i++) {
+		if (trap_thread_id[i])
+			storage_wait(&trap_drained);
+	}
+	uae_sem_destroy(&trap_drained);
+}
+
 void reset_traps(void)
 {
 	for (int i = 0; i < TRAP_THREADS; i++) {
-		if (trap_thread_id[i]) {
-			int htk = hardware_trap_kill[i];
-			hardware_trap_kill[i] = -1;
-			hardware_trap_state[i] = 1;
-			write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
-			while (hardware_trap_state[i] > 0) {
-				for (int j = 0; j < TRAP_THREADS; j++) {
-					uae_sem_post(&hardware_trap_event[j]);
-					uae_sem_post(&hardware_trap_event2[j]);
-				}
-				sleep_millis(1);
-			}
-			hardware_trap_kill[i] = htk;
-		}
+		if (hardware_trap_event[i])
+			uae_sem_unpost(&hardware_trap_event[i]);
+		if (hardware_trap_event2[i])
+			uae_sem_unpost(&hardware_trap_event2[i]);
 	}
-	for (int j = 0; j < TRAP_THREADS; j++) {
-		uae_sem_unpost(&hardware_trap_event[j]);
-		uae_sem_unpost(&hardware_trap_event2[j]);
-	}
+	hardware_traps_paused = false;
 }
 
 void free_traps(void)
 {
+	pause_traps();
 	free_extended_trap_thread();
 	for (int i = 0; i < TRAP_THREADS; i++) {
-		hardware_trap_state[i] = 0;
 		if (trap_thread_id[i]) {
-			if (hardware_trap_kill[i] >= 0) {
-				hardware_trap_kill[i] = 0;
-				write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
-				while (hardware_trap_kill[i] == 0) {
-					sleep_millis(1);
-				}
-			}
+			write_comm_pipe_pvoid(&trap_thread_pipe[i], NULL, 1);
+			uae_wait_thread(&trap_thread_id[i]);
 			destroy_comm_pipe(&trap_thread_pipe[i]);
-			uae_end_thread(&trap_thread_id[i]);
-			trap_thread_id[i] = NULL;
 		}
 	}
 }

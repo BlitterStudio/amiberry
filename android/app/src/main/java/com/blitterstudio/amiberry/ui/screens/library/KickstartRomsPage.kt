@@ -49,6 +49,7 @@ import com.blitterstudio.amiberry.data.model.RomIdentity
 import com.blitterstudio.amiberry.ui.components.ImportPicker
 import com.blitterstudio.amiberry.ui.contentEntryFocus
 import com.blitterstudio.amiberry.ui.dpadFocusIndicator
+import com.blitterstudio.amiberry.ui.dpadFocusable
 
 /**
  * The Library's System page: which models the installed Kickstart ROMs can run (a model
@@ -222,12 +223,17 @@ internal fun filterRomModels(states: List<RomModelState>, query: String): List<R
 	return states.filter { state -> words.all { it in state.model.displayName.lowercase() } }
 }
 
-/** One model's readiness: Ready, or what it boots (needs) without its ROM. */
+/**
+ * One model's readiness: Ready, or what it boots (needs) without its ROM. It does nothing,
+ * but takes D-pad focus: that is what scrolls the list down to the import button, which
+ * starts below the bottom edge of a TV.
+ */
 @Composable
 private fun RomModelRow(state: RomModelState) {
 	Row(
 		modifier = Modifier
 			.fillMaxWidth()
+			.dpadFocusable()
 			.padding(horizontal = 4.dp, vertical = 10.dp),
 		horizontalArrangement = Arrangement.spacedBy(16.dp),
 		verticalAlignment = Alignment.CenterVertically
@@ -295,7 +301,7 @@ private fun RomFileRow(file: AmigaFile, onConfirmDelete: () -> Unit) {
 			Column(modifier = Modifier.weight(1f)) {
 				Text(
 					text = when (romIdentity) {
-						is RomIdentity.Kickstart -> romIdentity.name
+						is RomIdentity.Kickstart -> romIdentity.displayName
 						RomIdentity.BuiltInAros -> stringResource(R.string.file_manager_aros_row)
 						RomIdentity.Unknown -> file.name
 					},

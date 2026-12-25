@@ -31,6 +31,14 @@ if(NOT WIN32)
 endif()
 set(AMIBERRY_LINK_OPTIONS "")
 
+# Android ARM64 release builds use the committed profile. Regenerate it with
+# android/scripts/update_pgo_profile.sh.
+if(ANDROID AND ANDROID_ABI STREQUAL "arm64-v8a" AND NOT WITH_PGO_GENERATE
+        AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
+    set(WITH_PGO_USE ON)
+    set(PGO_PROFILE_DIR "${CMAKE_SOURCE_DIR}/android/pgo/arm64-v8a")
+endif()
+
 if(WITH_PGO_GENERATE OR WITH_PGO_USE)
     if(WITH_PGO_GENERATE AND WITH_PGO_USE)
         message(FATAL_ERROR "WITH_PGO_GENERATE and WITH_PGO_USE are mutually exclusive")
@@ -41,11 +49,43 @@ if(WITH_PGO_GENERATE OR WITH_PGO_USE)
     if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Debug")
         message(FATAL_ERROR "PGO requires a single-config, non-Debug build")
     endif()
-    if(NOT CMAKE_C_COMPILER_ID STREQUAL "GNU" OR NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-        message(FATAL_ERROR "PGO requires GNU C and C++ compilers")
+    if(NOT CMAKE_C_COMPILER_ID STREQUAL CMAKE_CXX_COMPILER_ID
+            OR NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+        message(FATAL_ERROR "PGO requires GNU or Clang C and C++ compilers")
     endif()
 
-    if(WITH_PGO_GENERATE)
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        # Clang names static functions by the full path of their source file.
+        # Without the directory, a profile also fits a checkout elsewhere.
+        list(APPEND AMIBERRY_COMPILE_OPTIONS
+            "SHELL:-mllvm -static-func-full-module-prefix=false")
+    endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND WITH_PGO_GENERATE)
+        # PGO_PROFILE_DIR is a path on the machine that runs the program. An
+        # Android app is killed rather than exited, so perf_monitor.cpp writes
+        # the counters while it runs.
+        list(APPEND AMIBERRY_COMPILE_OPTIONS
+            "-fprofile-generate=${PGO_PROFILE_DIR}"
+            "-DAMIBERRY_PGO_TRAINING"
+        )
+        list(APPEND AMIBERRY_LINK_OPTIONS "-fprofile-generate=${PGO_PROFILE_DIR}")
+    elseif(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+        set(pgo_profile "${PGO_PROFILE_DIR}/amiberry.profdata")
+        if(NOT EXISTS "${pgo_profile}")
+            message(FATAL_ERROR "PGO profile not found: ${pgo_profile}")
+        endif()
+        # The hash rebuilds the objects when the profile changes.
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${pgo_profile}")
+        file(SHA256 "${pgo_profile}" pgo_hash)
+        # Clang ignores the counts of functions edited since training; they
+        # are optimized as without a profile.
+        list(APPEND AMIBERRY_COMPILE_OPTIONS
+            "-fprofile-use=${pgo_profile}"
+            "-DAMIBERRY_PGO_PROFILE=${pgo_hash}"
+            "-Wno-backend-plugin"
+        )
+        message(STATUS "PGO profile: ${pgo_profile}")
+    elseif(WITH_PGO_GENERATE)
         list(APPEND AMIBERRY_COMPILE_OPTIONS
             "-fprofile-generate=${PGO_PROFILE_DIR}"
             "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"

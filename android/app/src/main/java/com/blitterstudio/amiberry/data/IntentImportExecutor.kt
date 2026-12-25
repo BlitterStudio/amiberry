@@ -130,7 +130,9 @@ object IntentImportExecutor {
 		return try {
 			val inputStream = context.contentResolver.openInputStream(uri)
 				?: return PreparedImport(ImportFeedback.importFailed(safeName))
-			inputStream.use { input -> targetFile.outputStream().use { output -> input.copyTo(output) } }
+			if (!inputStream.use { FileManager.replaceImportedFile(it, null, targetFile) }) {
+				return PreparedImport(ImportFeedback.importFailed(safeName))
+			}
 			PreparedImport(
 				ImportFeedback.fileImported(targetFile.name),
 				Launch.Rp9(
@@ -138,6 +140,8 @@ object IntentImportExecutor {
 					controlSettings = AndroidLaunchConfig.loadLastSessionSettings(context)
 				)
 			)
+		} catch (e: FileManager.NoSpaceException) {
+			PreparedImport(ImportFeedback.noSpace(FileManager.ImportResult.NoSpace(safeName, e.requiredBytes, e.freeBytes)))
 		} catch (e: Exception) {
 			Log.e(TAG, "Failed to import RP9 package", e)
 			PreparedImport(ImportFeedback.importFailed(safeName))
@@ -160,9 +164,8 @@ object IntentImportExecutor {
 			is FileManager.ImportResult.Unsupported -> PreparedImport(
 				ImportFeedback.unsupportedFileType(result.extension)
 			)
-			is FileManager.ImportResult.Failed -> PreparedImport(
-				ImportFeedback.importFailed(result.safeName)
-			)
+			is FileManager.ImportResult.Failed,
+			is FileManager.ImportResult.NoSpace -> PreparedImport(ImportFeedback.fromImportResult(result))
 		}
 	}
 

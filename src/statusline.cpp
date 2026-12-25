@@ -138,19 +138,23 @@ void statusline_set_font(const char *newnumbers, int width, int height)
 
 // pixel_density is the host window's physical pixels per window point (2 on
 // a Retina display). The status line is drawn in physical pixels, so it is
-// scaled by the density to keep the size it has on a standard display, as
-// long as the widest bar (every LED shown) still fits in width.
+// scaled by the density to keep the size it has on a standard display. Without
+// a size of its own (show_leds_size) it also grows with the output height:
+// Android and full screen modes report density 1 at any resolution. Both only
+// as long as the widest bar (every LED shown) still fits in width.
 int statusline_set_multiplier(int monid, int width, int height, float pixel_density)
 {
 	struct amigadisplay *ad = &adisplays[monid];
 	int idx = ad->picasso_on ? 1 : 0;
+	const bool automatic = currprefs.leds_on_screen_multiplier[idx] <= 0;
 	int mult = currprefs.leds_on_screen_multiplier[idx];
 	mult = std::max(mult, 1 * 100);
 	mult = std::min(mult, 4 * 100);
 	const int density = std::max(1, static_cast<int>(std::lround(pixel_density)));
-	if (density > 1) {
+	const int scale = automatic ? std::max(density, height / 400) : density;
+	if (scale > 1) {
 		const int fit = width / (td_numbers_padx + LED_MAX * td_width) * 100;
-		mult = std::max(mult, std::min(mult * density, fit));
+		mult = std::max(mult, std::min(mult * scale, fit));
 	}
 	statusline_mult[idx] = mult;
 	statusline_density[idx] = density;

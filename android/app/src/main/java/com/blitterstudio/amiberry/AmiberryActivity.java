@@ -5,6 +5,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.window.OnBackInvokedCallback;
@@ -29,6 +30,8 @@ import org.libsdl.app.SDLActivity;
  *
  * Also forces fullscreen immersive mode so the system bars don't overlap the
  * emulation display.
+ *
+ * A TV remote's Back never reaches SDL's joystick code (handleMenuKey).
  *
  * Back-button handling: legacy Back and Android 13+ predictive Back both use
  * dispatchBackToSdl().  While the in-game menu shows, Back is the menu's;
@@ -56,6 +59,8 @@ public class AmiberryActivity extends SDLActivity {
 	private OnBackInvokedCallback backCallback;
 	private OverlayHost overlay;
 	private RemoteJoystickHost remote;
+	/** The Back press that opened the menu is still down. */
+	private boolean menuKeyHeld;
 	/** The emulation started (-G) and its first hint is due or shown. */
 	private boolean hintsReady;
 	/** An autosave is made at most once until the activity returns to the foreground. */
@@ -209,6 +214,9 @@ public class AmiberryActivity extends SDLActivity {
 		if (remote != null && event.getAction() == KeyEvent.ACTION_UP && remote.onKeyEvent(event)) {
 			return true;
 		}
+		if (handleMenuKey(event)) {
+			return true;
+		}
 		if (overlay != null && overlay.isShowing()) {
 			if (overlay.onKeyEvent(event)) {
 				return true;
@@ -217,6 +225,33 @@ public class AmiberryActivity extends SDLActivity {
 			return true;
 		}
 		return super.dispatchKeyEvent(event);
+	}
+
+	/**
+	 * A remote's Back opens the menu before SDL sees the key (RemoteJoystick.isMenuKey).
+	 * The rest of that press is swallowed, so the menu it opened does not take the
+	 * release for a Back of its own.
+	 */
+	private boolean handleMenuKey(KeyEvent event) {
+		if (menuKeyHeld && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+			boolean newPress = event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0;
+			if (!newPress) {
+				menuKeyHeld = event.getAction() != KeyEvent.ACTION_UP;
+				return true;
+			}
+			menuKeyHeld = false;
+		}
+		if (event.getAction() != KeyEvent.ACTION_DOWN || (overlay != null && overlay.isShowing())) {
+			return false;
+		}
+		InputDevice device = event.getDevice();
+		int deviceSources = device != null ? device.getSources() : 0;
+		if (!RemoteJoystick.INSTANCE.isMenuKey(event.getKeyCode(), event.getSource(), deviceSources)) {
+			return false;
+		}
+		menuKeyHeld = true;
+		dispatchBackToSdl();
+		return true;
 	}
 
 	@Override
@@ -350,10 +385,22 @@ public class AmiberryActivity extends SDLActivity {
 			return;
 		}
 
-		backCallback = this::dispatchBackToSdl;
+		backCallback = this::onBackInvoked;
 		getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
 			OnBackInvokedDispatcher.PRIORITY_DEFAULT,
 			backCallback);
+	}
+
+	/**
+	 * Android 13+ reports a Back key here on its release, after dispatchKeyEvent had the
+	 * press: the one that opened the menu must not close it again.
+	 */
+	private void onBackInvoked() {
+		if (menuKeyHeld) {
+			menuKeyHeld = false;
+			return;
+		}
+		dispatchBackToSdl();
 	}
 
 	private void unregisterBackCallback() {

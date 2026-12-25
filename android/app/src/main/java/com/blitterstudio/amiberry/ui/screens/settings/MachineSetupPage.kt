@@ -25,10 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.StorageMediaKind
-import com.blitterstudio.amiberry.data.model.ModelRomAvailability
 import com.blitterstudio.amiberry.ui.components.MediaSlot
 import com.blitterstudio.amiberry.ui.components.settings.SettingsSection
-import com.blitterstudio.amiberry.ui.components.settings.schemaLabel
 import com.blitterstudio.amiberry.ui.dpadFocusIndicator
 import com.blitterstudio.amiberry.ui.viewmodel.SettingsViewModel
 
@@ -108,16 +106,8 @@ internal fun MachineSetupPage(
 					modifier = Modifier.verticalScroll(rememberScrollState()),
 					verticalArrangement = Arrangement.spacedBy(8.dp)
 				) {
-					KickstartRomRow(viewModel, allowAros = ModelRomAvailability.canBootAros(settings.baseModel))
-					FileDropdown(
-						label = schemaLabel("kickstart_ext_rom_file"),
-						files = kickstarts,
-						selectedPath = settings.romExtFile,
-						onSelect = { path -> viewModel.updateSettings { it.copy(romExtFile = path) } },
-						onClear = { viewModel.updateSettings { it.copy(romExtFile = "") } },
-						fileLabel = { romLabel(it) },
-						pathLabel = { romPathLabel(it, roms) }
-					)
+					KickstartRomRow(viewModel)
+					ExtendedRomRow(viewModel)
 				}
 			},
 			confirmButton = {

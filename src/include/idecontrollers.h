@@ -5,6 +5,8 @@
 
 // Other IDE controllers
 
+void idecontroller_quiesce(void);
+
 void gvp_add_ide_unit(int ch, struct uaedev_config_info *ci, struct romconfig *rc);
 bool gvp_ide_rom_autoconfig_init(struct autoconfig_info *aci);
 bool gvp_ide_controller_autoconfig_init(struct autoconfig_info *aci);

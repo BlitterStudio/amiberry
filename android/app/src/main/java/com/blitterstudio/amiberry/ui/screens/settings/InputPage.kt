@@ -72,7 +72,7 @@ internal fun InputPage(
 			SettingsOptionRow("joyport0", viewModel)
 			SettingsOptionRow("joyport1", viewModel)
 			SettingsOptionRow("joyport1mousemap", viewModel)
-			SettingsOptionRow("input.joymouse_speed_analog", viewModel)
+			PageOptionRow("input.joymouse_speed_analog", viewModel)
 		}
 
 		if (touchFirst) OnScreenControlsSection(viewModel, touch)
@@ -88,7 +88,9 @@ internal fun InputPage(
 		// Not "Input" on the Input page: the section holds autofire, port modes and mouse options.
 		SettingsGroups.placementOf(SettingsPage.Input, "input")?.let { SchemaGroupSection(it, viewModel) }
 
-		CustomControlsSection(viewModel, searchLink == SettingsSearchLink.CustomControls, onSearchLinkHandled)
+		if (viewModel.showAdvanced) {
+			CustomControlsSection(viewModel, searchLink == SettingsSearchLink.CustomControls, onSearchLinkHandled)
+		}
 
 		if (!touchFirst) OnScreenControlsSection(viewModel, touch)
 	}
@@ -96,12 +98,15 @@ internal fun InputPage(
 
 @Composable
 private fun OnScreenControlsSection(viewModel: SettingsViewModel, touch: Boolean) {
+	// The basic rows are the touch controls: nothing of the section is left without a touchscreen.
+	if (!touch && !viewModel.showAdvanced) return
 	val onScreen = SettingsGroups.placementOf(SettingsPage.Input, "onscreen") ?: return
 	val toggleOption = schemaOption("amiberry.vkbd_toggle")
 	val toggleChoices = LauncherChoices.oskToggleButtons.map { (value, label) -> ChoiceItem(value, stringResource(label)) }
 	SchemaGroupSection(onScreen, viewModel) {
 		SettingsOptionRow("amiberry.onscreen_joystick", viewModel)
 		SettingsOptionRow("amiberry.vkbd_touch_button", viewModel)
+		if (!viewModel.showAdvanced) return@SchemaGroupSection
 		SettingsOptionRow("amiberry.vkbd_numpad", viewModel)
 
 		// The keyboard can be driven by a game controller on non-touch devices.

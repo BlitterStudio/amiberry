@@ -39,7 +39,9 @@ fun SchemaGroupSection(
 	val schema = settingsSchema() ?: return
 	val settings = viewModel.settings
 	val state = remember(settings, schema) { settings.schemaState(schema) }
+	val advanced = viewModel.showAdvanced
 	val rows = shownOptions(settings, schema, SettingsGroups.options(schema, placement, placed))
+		.filter { SettingsGroups.showsAt(it.id, advanced) }
 	if (rows.isEmpty() && leading == null) return
 	val sectionTitle = stringResource(placement.titleRes)
 	val notes = SettingsGroups.constraintNotes(rows) { SettingsControlAvailability.isAvailable(state, it, schema) }
@@ -71,10 +73,18 @@ fun SchemaGroupSection(
 fun SchemaGroupInlineRows(group: String, viewModel: SettingsViewModel, placed: Set<String> = SettingsGroups.placed) {
 	val schema = settingsSchema() ?: return
 	val settings = viewModel.settings
+	val advanced = viewModel.showAdvanced
 	val rows = shownOptions(settings, schema, SettingsGroups.options(schema, group, placed))
+		.filter { SettingsGroups.showsAt(it.id, advanced) }
 	rows.forEach { option ->
 		SettingsOptionRow(option.id, viewModel)
 	}
+}
+
+/** One of a page's own rows, where the page shows it (SettingsGroups.showsAt). All Settings takes the row itself. */
+@Composable
+internal fun PageOptionRow(id: String, viewModel: SettingsViewModel) {
+	if (SettingsGroups.showsAt(id, viewModel.showAdvanced)) SettingsOptionRow(id, viewModel)
 }
 
 /** [options] without the memory boards that follow boards not in use. */

@@ -3,7 +3,10 @@ package com.blitterstudio.amiberry.data.model
 /** What an installed ROM file is. */
 sealed interface RomIdentity {
 	/** A ROM the emulator's ROM table knows, by its name there ("KS ROM v1.3 (A500,A1000,A2000)"). */
-	data class Kickstart(val name: String) : RomIdentity
+	data class Kickstart(val name: String) : RomIdentity {
+		/** The name people know it by: "Kickstart 1.3 (A500,A1000,A2000)". */
+		val displayName: String get() = name.replaceFirst("KS ROM v", "Kickstart ")
+	}
 
 	/** One of the free AROS ROM files the emulator boots when a Kickstart is missing. */
 	data object BuiltInAros : RomIdentity
@@ -77,12 +80,60 @@ object ModelRomAvailability {
 		)
 	}
 
+	/**
+	 * The machines whose Kickstarts work in each preset's, as the ROM table names them.
+	 * The 68000 machines take each other's ROM chips; from the A1200 on, a Kickstart
+	 * drives its own machine's hardware.
+	 */
+	private val KICKSTART_MODELS: Map<String, Set<String>> = run {
+		val socket68000 = setOf("A500", "A500+", "A600", "A600HD", "A2000")
+		mapOf(
+			"a500" to socket68000,
+			"a500plus" to socket68000,
+			"a600" to socket68000,
+			"cdtv" to socket68000,
+			"a1000" to setOf("A1000", "A500", "A2000"),
+			"a1200" to setOf("A1200"),
+			"a3000" to setOf("A3000"),
+			"a4000" to setOf("A4000"),
+			"a4000t" to setOf("A4000T"),
+			"cd32" to setOf("CD32")
+		)
+	}
+
+	/** The ROM IDs any of [model]'s configurations asks for in [role]. */
+	private fun requestedIds(model: AmigaModel, role: String): Set<Int> =
+		model.configs.asSequence()
+			.flatMap { it.romSets.asSequence().flatten() }
+			.filter { it.role == role }
+			.flatMapTo(mutableSetOf()) { it.ids }
+
+	/** The installed Kickstarts that work in [model]: those its presets ask for, and those made for it. */
+	fun kickstartsFor(model: AmigaModel, roms: List<AmigaFile>): List<AmigaFile> {
+		val requested = requestedIds(model, "kick")
+		val models = KICKSTART_MODELS[model.cmdArg].orEmpty()
+		return roms.mapNotNull { rom -> knownRom(rom)?.let { rom to it } }
+			.filter { (_, known) -> known.role == "kick" && (known.id in requested || known.models.any(models::contains)) }
+			.sortedBy { (_, known) -> known.id }
+			.map { it.first }
+	}
+
+	/** The installed extended ROMs [model] uses; none for a machine without one. */
+	fun extendedRomsFor(model: AmigaModel, roms: List<AmigaFile>): List<AmigaFile> {
+		val requested = requestedIds(model, "ext")
+		return roms.filter { detectRomId(it) in requested }
+	}
+
+	/** [model] has an extended ROM beside its Kickstart (the CDTV and CD32). */
+	fun usesExtendedRom(model: AmigaModel): Boolean = requestedIds(model, "ext").isNotEmpty()
+
 	fun romIdentity(rom: AmigaFile): RomIdentity {
 		if (isBuiltInArosFile(rom)) return RomIdentity.BuiltInAros
-		val id = detectRomId(rom) ?: return RomIdentity.Unknown
-		val name = SettingsSchema.current?.roms?.get(id)?.name ?: return RomIdentity.Unknown
-		return RomIdentity.Kickstart(name)
+		return knownRom(rom)?.let { RomIdentity.Kickstart(it.name) } ?: RomIdentity.Unknown
 	}
+
+	private fun knownRom(rom: AmigaFile): SettingsSchema.Rom? =
+		detectRomId(rom)?.let { SettingsSchema.current?.roms?.get(it) }
 
 	/** Whether a kickstart_rom_file value names the built-in AROS ROM (an RP9's "<file>:AROS" too). */
 	fun isBuiltInArosRom(romFile: String): Boolean {

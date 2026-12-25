@@ -31,6 +31,7 @@ import com.blitterstudio.amiberry.data.AssetExtractionFailureActions
 import com.blitterstudio.amiberry.data.CrashRecoveryActions
 import com.blitterstudio.amiberry.data.EmulatorLauncher
 import com.blitterstudio.amiberry.data.EmulatorResumeRecovery
+import com.blitterstudio.amiberry.data.FileManager
 import com.blitterstudio.amiberry.data.ImportFeedback
 import com.blitterstudio.amiberry.data.IntentImportExecutor
 import com.blitterstudio.amiberry.data.LaunchDiagnostics
@@ -197,7 +198,9 @@ class MainActivity : ComponentActivity() {
 	}
 
 	private fun showImportFeedback(message: ImportFeedback.Message) {
-		Toast.makeText(this, getString(message.stringRes, message.argument), Toast.LENGTH_SHORT).show()
+		// A message with more to read than a file name stays up longer.
+		val duration = if (message.more.isEmpty()) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+		Toast.makeText(this, getString(message.stringRes, *message.args), duration).show()
 	}
 
 	private fun startAssetExtraction() {
@@ -210,6 +213,7 @@ class MainActivity : ComponentActivity() {
 			try {
 				val copySummary = extractAssetsIfNeeded()
 				ensureDirectories()
+				FileManager.deleteAbandonedImports(this@MainActivity)
 				withContext(Dispatchers.Main) {
 					assetExtractionFailureSummary = copySummary.takeUnless { it.isSuccess }
 					assetExtractionFailed = !copySummary.isSuccess

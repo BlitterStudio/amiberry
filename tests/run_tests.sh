@@ -28,6 +28,7 @@ BEHAVIORAL_TESTS=(
 	"test_appimage_portable_mode.sh"
 	"test_ipc_transport.sh"
 	"test_ipc_actions.sh"
+	"test_ipc_mouse_motion.sh"
 	"test_mmu030_fault_resume.sh"
 	"test_cpu_thread_mmu_handoff.sh"
 	"test_mmu040_shortcut_cache.sh"

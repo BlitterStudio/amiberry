@@ -6,9 +6,12 @@
 #include "filesys.h"
 #include "rommgr.h"
 #include "expansion_display_name.h"
+#include "ios_external_hdf.h"
 
 #include "settings_definitions.h"
 
+#include <algorithm>
+#include <climits>
 #include <cstring>
 #include <utility>
 #include <string>
@@ -168,34 +171,85 @@ std::vector<mount_controller> mount_controllers(const uae_prefs* p)
 	return controllers;
 }
 
-bool mount_rdb_geometry(const char* path, uaedev_config_info& ci)
+namespace {
+
+struct rdb_probe {
+	bool read_ok = false;
+	bool has_rdb = false;
+	int block_size = 0;
+};
+
+rdb_probe probe_rdb(const char* path, bool external)
 {
 	uae_u8 id[512]{};
 	hardfiledata hfd{};
 	hfd.ci.readonly = true;
 	hfd.ci.blocksize = 512;
-	if (!path || hdf_open(&hfd, path) <= 0)
-		return false;
-	bool found = false;
+	if (!path)
+		return {};
+	if (external)
+		std::strcpy(hfd.ci.rootdir, path); // The external probe API bounds the reference to MAX_DPATH.
+	if (hdf_open(&hfd, path) <= 0)
+		return {};
+	rdb_probe result{true};
 	for (int i = 0; i < 16; i++) {
-		hdf_read_rdb(&hfd, id, i * 512, 512);
+		const auto offset = static_cast<uae_u64>(i * 512);
+		// Raw external images can be shorter than the RDB search range.
+		// AdIDE decoding reads one block ahead of the requested offset.
+		if (external && offset + (hfd.adide ? 1024 : 512) > hfd.virtsize)
+			break;
+		const int len = hdf_read_rdb(&hfd, id, offset, sizeof id);
+		if (external && len != static_cast<int>(sizeof id)) {
+			result.read_ok = false;
+			break;
+		}
 		const bool babe = id[0] == 0xBA && id[1] == 0xBE;
 		if (!std::memcmp(id, "RDSK\0\0\0", 7) || !std::memcmp(id, "CDSK\0\0\0", 7)
 			|| !std::memcmp(id, "DRKS\0\0", 6)
 			|| (id[0] == 0x53 && id[1] == 0x10 && id[2] == 0x9b && id[3] == 0x13 && id[4] == 0 && id[5] == 0)
 			|| babe) {
-			const int blocksize = babe ? 512 : (id[16] << 24) | (id[17] << 16) | (id[18] << 8) | id[19];
-			ci.cyls = ci.highcyl = 0;
-			ci.sectors = ci.surfaces = ci.reserved = 0;
-			ci.bootpri = 0;
-			if (blocksize >= 512)
-				ci.blocksize = blocksize;
-			found = true;
+			const uae_u32 block_size = babe ? 512 : (static_cast<uae_u32>(id[16]) << 24)
+				| (id[17] << 16) | (id[18] << 8) | id[19];
+			result.has_rdb = true;
+			if (block_size >= 512 && block_size <= INT_MAX)
+				result.block_size = static_cast<int>(block_size);
 			break;
 		}
 	}
 	hdf_close(&hfd);
-	return found;
+	return result;
+}
+
+} // namespace
+
+void apply_mount_rdb_geometry(uaedev_config_info& ci, int block_size)
+{
+	ci.cyls = ci.highcyl = 0;
+	ci.sectors = ci.surfaces = ci.reserved = 0;
+	ci.bootpri = 0;
+	if (block_size >= 512)
+		ci.blocksize = block_size;
+}
+
+bool mount_rdb_geometry(const char* path, uaedev_config_info& ci)
+{
+	const auto probe = probe_rdb(path, false);
+	if (probe.has_rdb)
+		apply_mount_rdb_geometry(ci, probe.block_size);
+	return probe.has_rdb;
 }
 
 } // namespace amiberry_settings
+
+amiberry_settings_status amiberry_settings_probe_external_hdf(const char* path, int* rdb_block_size)
+{
+	if (!rdb_block_size || !ios_external_hdf::is_path(path) || std::strlen(path) >= MAX_DPATH)
+		return AMIBERRY_SETTINGS_INVALID_VALUE;
+	return amiberry_settings::no_throw(AMIBERRY_SETTINGS_UNAVAILABLE, [=] {
+		const auto probe = amiberry_settings::probe_rdb(path, true);
+		if (!probe.read_ok)
+			return AMIBERRY_SETTINGS_UNAVAILABLE;
+		*rdb_block_size = probe.has_rdb ? std::max(probe.block_size, 512) : 0;
+		return AMIBERRY_SETTINGS_OK;
+	});
+}

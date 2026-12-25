@@ -210,6 +210,26 @@ object SettingsGroups {
 	)
 
 	/**
+	 * The options the pages show without Advanced options: what sets most
+	 * machines up. The rest (timing, JIT, RTG, sync, sound buffers, the
+	 * second pair of drives...) wait behind the editor's switch; All Settings,
+	 * which comes with it, lists everything.
+	 */
+	val basic: Set<String> = setOf(
+		"kickstart_rom_file", "kickstart_ext_rom_file",
+		"cpu_model", "cpu_speed", "chipset", "ntsc",
+		"chipmem_size", "bogomem_size", "fastmem_size", "z3mem_size",
+		"amiberry.gfx_correct_aspect", "amiberry.gfx_auto_crop", "amiberry.scaling_method", "amiberry.shader",
+		"sound_output", "sound_volume",
+		"joyport0", "joyport1", "joyport1mousemap",
+		"amiberry.onscreen_joystick", "amiberry.vkbd_touch_button",
+		"cdimage0", "floppy0", "floppy1"
+	)
+
+	/** Whether the pages show [id]: every option with [advanced], else the [basic] ones. */
+	fun showsAt(id: String, advanced: Boolean): Boolean = advanced || id in basic
+
+	/**
 	 * The options the launcher writes itself and never shows: the
 	 * on-screen keyboard switch (made from the touch button and the gamepad
 	 * toggle), port 0's stick mouse (port 0 holds the mouse, so the

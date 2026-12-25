@@ -1979,10 +1979,13 @@ static int run_get_thread(TrapContext *ctx, SB, struct threadargs *args)
 		if (sb->eintr == 1 && inuse != GET_STATE_FINISHED && inuse != GET_STATE_DONE)
 			bsd->threadGetargs_inuse[i] = GET_STATE_CANCEL;
 		unlocksigqueue();
+		/* Wait() no longer blocks: do not spin until the worker is done. */
+		if (trap_cancelled(ctx))
+			break;
 	}
 
-	if (bsd->threadGetargs_inuse[i] >= GET_STATE_FINISHED)
-		WaitForSingleObject(bsd->hGetEvents2[i], INFINITE);
+	/* The worker uses args and sb until it sets this event. */
+	WaitForSingleObject(bsd->hGetEvents2[i], INFINITE);
 
 	CANCELSIGNAL;
 

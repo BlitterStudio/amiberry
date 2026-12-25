@@ -37,6 +37,7 @@ import com.blitterstudio.amiberry.R
 import com.blitterstudio.amiberry.data.DocumentPickerAvailability
 import com.blitterstudio.amiberry.data.StoragePermissionActions
 import com.blitterstudio.amiberry.ui.dpadFocusIndicator
+import com.blitterstudio.amiberry.ui.isTvDevice
 import java.io.File
 
 /** A folder chosen for import: a document-picker tree, or a folder of the device's storage. */
@@ -46,8 +47,8 @@ sealed interface PickedFolder {
 }
 
 /**
- * Opens the system document picker, or the in-app browser of the device's storage where
- * no picker exists (Google TV) or when asked for ([browseDevice]). The browser needs All
+ * Opens the system document picker, or the in-app browser of the device's storage on a TV
+ * (DocumentPickerAvailability) or when asked for ([browseDevice]). The browser needs All
  * Files Access (READ_EXTERNAL_STORAGE on Android 10): without it the user is told why and
  * sent to the grant screen, and the browser opens once they come back with it granted.
  * Files picked in the browser arrive as file:// URIs, which the importers read like any other.
@@ -158,11 +159,16 @@ fun rememberImportPicker(
 		onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
 	}
 
+	/** The system's own picker, for a TV the browser cannot get storage access on. */
+	fun openSystemPicker(): Boolean = DocumentPickerAvailability.hasSystemPicker(context) && launches {
+		if (multiple) multipleLauncher.launch(currentMimeTypes) else singleLauncher.launch(currentMimeTypes)
+	}
+
 	fun requestAccess(mode: BrowseMode) {
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 			if (openAllFilesAccessSettings(context)) {
 				browseAfterGrant = mode
-			} else {
+			} else if (mode != BrowseMode.Files || !openSystemPicker()) {
 				Toast.makeText(context, R.string.msg_storage_permission_settings_failed, Toast.LENGTH_SHORT).show()
 			}
 		} else {
@@ -212,6 +218,11 @@ fun rememberImportPicker(
 				accessDialogMode = null
 				requestAccess(mode)
 			},
+			// Phones only get here from "Browse device storage", with the picker one button away.
+			onSystemPicker = if (mode == BrowseMode.Files && isTvDevice() && DocumentPickerAvailability.hasSystemPicker(context)) ({
+				accessDialogMode = null
+				openSystemPicker()
+			}) else null,
 			onDismiss = { accessDialogMode = null }
 		)
 	}
@@ -268,7 +279,8 @@ fun hasDeviceStorageAccess(context: Context): Boolean =
 fun openAllFilesAccessSettings(context: Context): Boolean =
 	StoragePermissionActions.permissionRequests(context.packageName, Build.VERSION.SDK_INT).any { request ->
 		val intent = Intent(request.action).apply { request.dataUri?.let { data = Uri.parse(it) } }
-		runCatching { context.startActivity(intent) }.isSuccess
+		!DocumentPickerAvailability.opensTvStub(context, intent) &&
+			runCatching { context.startActivity(intent) }.isSuccess
 	}
 
 private inline fun launches(launch: () -> Unit): Boolean =
@@ -280,7 +292,7 @@ private inline fun launches(launch: () -> Unit): Boolean =
 	}
 
 @Composable
-private fun StorageAccessDialog(onOpenSettings: () -> Unit, onDismiss: () -> Unit) {
+private fun StorageAccessDialog(onOpenSettings: () -> Unit, onSystemPicker: (() -> Unit)?, onDismiss: () -> Unit) {
 	AlertDialog(
 		onDismissRequest = onDismiss,
 		title = { Text(stringResource(R.string.device_browser_access_title)) },
@@ -297,6 +309,11 @@ private fun StorageAccessDialog(onOpenSettings: () -> Unit, onDismiss: () -> Uni
 			}
 		},
 		dismissButton = {
+			if (onSystemPicker != null) {
+				TextButton(onClick = onSystemPicker, modifier = Modifier.dpadFocusIndicator()) {
+					Text(stringResource(R.string.device_browser_system_picker))
+				}
+			}
 			TextButton(onClick = onDismiss, modifier = Modifier.dpadFocusIndicator()) {
 				Text(stringResource(R.string.action_cancel))
 			}

@@ -620,6 +620,11 @@ uae_u32 uaenative_call_function (TrapContext *ctx, int flags)
         // wait for signal
 		trap_call_add_dreg(ctx, 0, 1 << SIGBIT);
 		trap_call_lib(ctx, sysbase, -0x13e); // Wait
+		if (trap_cancelled(ctx)) {
+			// the thread still uses uni, which is on this stack
+			uae_sem_wait(&library_data->empty_count);
+			uae_sem_post(&library_data->empty_count);
+		}
         write_log (_T("uni: -- Got async result --\n"));
     }
     else {

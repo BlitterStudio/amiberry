@@ -546,8 +546,10 @@ struct HostSettingRow: View {
 						.accessibilityLabel("Remove \(setting.label)")
 					}
 					Button("Choose\u{2026}") {
-						if let path = choose() {
-							model.set(path, for: setting)
+						afterTap {
+							if let path = choose() {
+								model.set(path, for: setting)
+							}
 						}
 					}
 					.buttonStyle(.borderless)

@@ -92,6 +92,7 @@ class AndroidAppSmokeTest {
 		waitForText("Amiga 500")
 		composeRule.onNodeWithText("Amiga 500").performClick()
 		text(R.string.settings_setup_more_settings).performClick()
+		showAdvancedOptions()
 		fun allSettings() = composeRule.onNodeWithTag("settings-page-6").performScrollTo().performClick()
 
 		allSettings()
@@ -120,6 +121,7 @@ class AndroidAppSmokeTest {
 		val instrumentation = InstrumentationRegistry.getInstrumentation()
 		waitForText("Amiga 500")
 		composeRule.onNodeWithText("Amiga 500").performClick()
+		showAdvancedOptions()
 		composeRule.onNodeWithTag("settings-page-6").performScrollTo().performClick()
 
 		val search = text(R.string.settings_search_all_label)
@@ -154,6 +156,8 @@ class AndroidAppSmokeTest {
 		composeRule.onNodeWithTag("input-port1-dropdown").performScrollTo().assertIsDisplayed()
 
 		text(R.string.settings_setup_more_settings).performScrollTo().performClick()
+		composeRule.onNodeWithTag("settings-page-6").assertDoesNotExist()
+		showAdvancedOptions()
 		composeRule.onNodeWithTag("settings-page-6").performScrollTo().assertIsDisplayed()
 		text(R.string.settings_setup_title).performScrollTo().performClick()
 		text(R.string.settings_storage_drive_df0).assertIsDisplayed()
@@ -260,6 +264,12 @@ class AndroidAppSmokeTest {
 		val back = composeRule.onNodeWithContentDescription(composeRule.activity.getString(R.string.action_back))
 		back.performClick()
 		back.performClick()
+	}
+
+	private fun showAdvancedOptions() {
+		val settings = ViewModelProvider(composeRule.activity)[SettingsViewModel::class.java]
+		composeRule.runOnUiThread { settings.setShowAdvanced(true) }
+		composeRule.waitForIdle()
 	}
 
 	private fun text(id: Int) = composeRule.onNodeWithText(composeRule.activity.getString(id))

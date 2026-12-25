@@ -14,38 +14,39 @@ struct SettingsRootView: View {
 	/// The sidebar's selection: nil when a collapsed split view (iPhone)
 	/// goes back to the list. The page shown stays model.page.
 	@State private var selection: SettingsPage?
+	#if os(iOS)
+	@Environment(\.horizontalSizeClass) private var sizeClass
+	/// An iPhone shows the page list and a page one at a time.
+	private var collapsed: Bool { sizeClass == .compact }
+	// Collapsed, the system's own place for the field is the bottom of the
+	// screen, under the footer.
+	private var searchPlacement: SearchFieldPlacement {
+		collapsed ? .navigationBarDrawer(displayMode: .always) : .sidebar
+	}
+	@State private var keyboardShown = false
+	/// Above an iPhone's keyboard the footer would cover the results.
+	private var footerHidden: Bool { collapsed && searching && keyboardShown }
+	#else
+	private let collapsed = false
+	private let searchPlacement = SearchFieldPlacement.sidebar
+	#endif
+
+	private var searching: Bool { !search.trimmingCharacters(in: .whitespaces).isEmpty }
 
 	var body: some View {
 		NavigationSplitView {
-			List(selection: $selection) {
-				ForEach(SettingsPage.sidebar) { page in
-					HStack {
-						Label(page.title, systemImage: page.symbol)
-						Spacer(minLength: 4)
-						// A new machine is all model: only an existing one's
-						// edits are worth pointing out page by page.
-						if page != .advanced, !model.isNewMachine, page.isEdited(in: model.store) {
-							Circle()
-								.fill(Color.accentColor)
-								.frame(width: 7, height: 7)
-								.help("Changed since the settings opened")
-								.accessibilityLabel("Edited")
-						}
+			if collapsed, searching {
+				// The detail column is not on screen while the user types.
+				SearchResultsView(query: search, model: model)
+					.safeAreaInset(edge: .top, spacing: 0) {
+						ApplyBanner(model: model)
 					}
-					.tag(page)
-				}
+			} else {
+				pageList
 			}
-			#if os(macOS)
-			// As System Settings: the page list is the only way between pages,
-			// so it cannot be collapsed away.
-			.toolbar(removing: .sidebarToggle)
-			// An iPad's sidebar keeps the system width: a narrower one wraps
-			// "Display & Sound" and cuts the search field's prompt.
-			.navigationSplitViewColumnWidth(min: 190, ideal: 210)
-			#endif
 		} detail: {
 			Group {
-				if search.trimmingCharacters(in: .whitespaces).isEmpty {
+				if !searching {
 					PageView(page: model.page, model: model)
 						#if os(iOS)
 						.navigationTitle(model.page.title)
@@ -61,7 +62,7 @@ struct SettingsRootView: View {
 			// A Mac window is titled by its document: the machine, with the
 			// page under it.
 			.navigationTitle(model.title)
-			.navigationSubtitle(search.trimmingCharacters(in: .whitespaces).isEmpty ? model.page.title : "Search")
+			.navigationSubtitle(searching ? "Search" : model.page.title)
 			#endif
 			.safeAreaInset(edge: .top, spacing: 0) {
 				ApplyBanner(model: model)
@@ -74,10 +75,22 @@ struct SettingsRootView: View {
 			}
 			#endif
 		}
-		.searchable(text: $search, placement: .sidebar, prompt: "Search all settings")
+		.searchable(text: $search, placement: searchPlacement, prompt: "Search all settings")
 		#if os(iOS)
 		.safeAreaInset(edge: .bottom, spacing: 0) {
+			// Collapsed, not removed: it presents the save sheet, whose own
+			// fields bring the keyboard up.
 			FooterView(model: model)
+				.frame(height: footerHidden ? 0 : nil)
+				.opacity(footerHidden ? 0 : 1)
+				.allowsHitTesting(!footerHidden)
+				.accessibilityHidden(footerHidden)
+		}
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+			keyboardShown = true
+		}
+		.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+			keyboardShown = false
 		}
 		#endif
 		.environment(model)
@@ -91,11 +104,41 @@ struct SettingsRootView: View {
 		.frame(minWidth: 720, minHeight: 480)
 		#endif
 	}
+
+	private var pageList: some View {
+		List(selection: $selection) {
+			ForEach(SettingsPage.sidebar) { page in
+				HStack {
+					Label(page.title, systemImage: page.symbol)
+					Spacer(minLength: 4)
+					// A new machine is all model: only an existing one's
+					// edits are worth pointing out page by page.
+					if page != .advanced, !model.isNewMachine, page.isEdited(in: model.store) {
+						Circle()
+							.fill(Color.accentColor)
+							.frame(width: 7, height: 7)
+							.help("Changed since the settings opened")
+							.accessibilityLabel("Edited")
+					}
+				}
+				.tag(page)
+			}
+		}
+		#if os(macOS)
+		// As System Settings: the page list is the only way between pages,
+		// so it cannot be collapsed away.
+		.toolbar(removing: .sidebarToggle)
+		// An iPad's sidebar keeps the system width: a narrower one wraps
+		// "Display & Sound" and cuts the search field's prompt.
+		.navigationSplitViewColumnWidth(min: 190, ideal: 210)
+		#endif
+	}
 }
 
 struct PageView: View {
 	let page: SettingsPage
 	let model: SettingsWindowModel
+	@State private var mounts = MountPresentation()
 
 	var body: some View {
 		// A page of its own identity: pages sharing a branch below must not
@@ -109,9 +152,10 @@ struct PageView: View {
 			OverviewPage(model: model)
 		case .hardware, .displaySound, .input, .storage, .portsMisc:
 			Form {
-				DesignedSections(page: page, model: model)
+				DesignedSections(page: page, model: model, mounts: mounts)
 			}
 			.formStyle(.grouped)
+			.modifier(MountSheets(model: model, mounts: mounts))
 		case .advanced:
 			Form {
 				GroupSections(groups: page.groups, store: model.store)
@@ -288,16 +332,16 @@ struct OverviewPage: View {
 	}
 }
 
-/// The iOS app's last session, saved as it went to the background.
+/// The iOS app's last successful autosave.
 struct AutosaveSection: View {
 	let model: SettingsWindowModel
 
 	var body: some View {
 		if let autosave = model.autosave {
 			Section {
-				Button("Resume Last Session") { model.resumeAutosave(autosave.path) }
+				Button("Resume Autosave") { model.resumeAutosave(autosave.path) }
 			} footer: {
-				Text("Saved \(autosave.date.formatted(date: .abbreviated, time: .shortened)), when Amiberry last went to the background.")
+				Text("Last successful autosave: \(autosave.date.formatted(date: .abbreviated, time: .shortened))")
 			}
 		}
 	}
@@ -645,9 +689,11 @@ struct KickstartROMControl: View {
 		// The panel opens once the pop-up has closed. An empty start is the
 		// ROMs folder.
 		Task { @MainActor in
-			let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-			if let path = FilePanels.choose(.rom, title: title, startingAt: "") {
-				store.set(path, for: descriptor.id)
+			afterTap {
+				let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+				if let path = FilePanels.choose(.rom, title: title, startingAt: "") {
+					store.set(path, for: descriptor.id)
+				}
 			}
 		}
 	}
@@ -698,11 +744,13 @@ struct CDDriveControl: View {
 				Button("Empty Drive") { store.set("empty", for: descriptor.id) }
 				Divider()
 				Button("Choose Image\u{2026}") {
-					let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-					if let path = FilePanels.choose(.cd, title: title, startingAt: image ?? "") {
-						// As the configuration writes an image: its path, then
-						// its type.
-						store.set("\(path),image", for: descriptor.id)
+					afterTap {
+						let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+						if let path = FilePanels.choose(.cd, title: title, startingAt: image ?? "") {
+							// As the configuration writes an image: its path,
+							// then its type.
+							store.set("\(path),image", for: descriptor.id)
+						}
 					}
 				}
 			} label: {
@@ -801,15 +849,17 @@ struct TextControl: View {
 						.accessibilityLabel("Remove \(SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label)")
 					}
 					Button("Choose\u{2026}") {
-						let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
-						// A folder setting (Print to folder) picks a folder, as
-						// the Mac's row does.
-						let folder = FileRequest.namesFolder(descriptor.id)
-						let picked = folder
-							? FilePanels.chooseFolder(title: title, startingAt: draft)
-							: FilePanels.choose(.forOption(descriptor.id), title: title, startingAt: draft)
-						if let path = picked {
-							draft = path
+						afterTap {
+							let title = SettingsCatalog.descriptor(for: descriptor.id)?.label ?? descriptor.label
+							// A folder setting (Print to folder) picks a folder,
+							// as the Mac's row does.
+							let folder = FileRequest.namesFolder(descriptor.id)
+							let picked = folder
+								? FilePanels.chooseFolder(title: title, startingAt: draft)
+								: FilePanels.choose(.forOption(descriptor.id), title: title, startingAt: draft)
+							if let path = picked {
+								draft = path
+							}
 						}
 					}
 					.buttonStyle(.borderless)
@@ -950,34 +1000,133 @@ struct ModelSections: View {
 	}
 }
 
+/// The buttons that close a settings sheet, apart enough for a finger on iOS.
+private struct SheetButtons<Buttons: View>: View {
+	@ViewBuilder let buttons: Buttons
+
+	var body: some View {
+		#if os(iOS)
+		HStack(spacing: 16) { buttons }
+			.touchButtons()
+		#else
+		HStack { buttons }
+		#endif
+	}
+}
+
+private extension View {
+	/// On iOS a plain button is bare text: this gives the buttons inside a
+	/// shape and a touch-sized target. The Mac's have both already.
+	@ViewBuilder func touchButtons() -> some View {
+		#if os(iOS)
+		buttonStyle(.bordered).controlSize(.large)
+		#else
+		self
+		#endif
+	}
+
+	/// The default button of a sheet or the editor, filled on iOS.
+	@ViewBuilder func defaultButton() -> some View {
+		#if os(iOS)
+		keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
+		#else
+		keyboardShortcut(.defaultAction)
+		#endif
+	}
+}
+
+/// What the Hard Drives section presents. The page owns it, not the section.
+@MainActor
+@Observable
+final class MountPresentation {
+	fileprivate var editing: MountEdit?
+	fileprivate var showingCreateHardfile = false
+	/// The new hardfile's entry, edited once the create sheet has gone:
+	/// SwiftUI presents one sheet at a time.
+	@ObservationIgnored fileprivate var createdEntry: String?
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	fileprivate var pickingExternalHardfile = false
+	#endif
+
+	/// Edits a new mount, or reports why the layer refused it.
+	fileprivate func edit(newMount entry: String?, in model: SettingsWindowModel) {
+		guard let entry else {
+			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
+			return
+		}
+		model.notice = nil
+		editing = MountEdit(index: nil, entry: entry)
+	}
+}
+
+/// The Hard Drives section's sheets, for the page's Form. A Section applies
+/// its modifiers to each of its rows: on iOS every row then presented the
+/// sheet, and their conflict dismissed the editor under it.
+struct MountSheets: ViewModifier {
+	let model: SettingsWindowModel
+	@Bindable var mounts: MountPresentation
+
+	func body(content: Content) -> some View {
+		content
+			.sheet(item: $mounts.editing) { edit in
+				MountPropertiesSheet(model: model, edit: edit)
+			}
+			.sheet(isPresented: $mounts.showingCreateHardfile, onDismiss: {
+				if let entry = mounts.createdEntry {
+					mounts.createdEntry = nil
+					mounts.editing = MountEdit(index: nil, entry: entry)
+				}
+			}) {
+				CreateHardfileSheet(model: model) { entry in
+					mounts.createdEntry = entry
+				}
+			}
+			#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+			.task(id: mounts.pickingExternalHardfile) {
+				guard mounts.pickingExternalHardfile else { return }
+				defer { mounts.pickingExternalHardfile = false }
+				guard let path = await FilePanels.chooseExternalHardfile(), !Task.isCancelled else { return }
+				let rdbBlockSize = await Task.detached(priority: .userInitiated) {
+					SettingsSession.probeExternalHardfile(at: path)
+				}.value
+				guard !Task.isCancelled else { return }
+				guard let rdbBlockSize else {
+					model.notice = "Could not read the original hardfile. Check it in Files, or use Add Hardfile to attach a copy."
+					return
+				}
+				mounts.edit(newMount: model.store.defaultExternalHardfileMount(path: path, rdbBlockSize: rdbBlockSize), in: model)
+			}
+			#endif
+	}
+}
+
 /// The mounted folders, archives, hardfiles and controller drives.
 struct MountSections: View {
 	let model: SettingsWindowModel
-	@State private var editing: MountEdit?
-	@State private var showingCreateHardfile = false
-	/// The new hardfile's entry, edited once the create sheet has gone:
-	/// SwiftUI presents one sheet at a time.
-	@State private var createdEntry: String?
+	let mounts: MountPresentation
 
 	var body: some View {
 		Section {
-			Button("Add Hardfile\u{2026}") { addHardfile() }
+			Button("Add Hardfile\u{2026}") { afterTap { addHardfile() } }
 			Menu("Other Drive Options") {
-				Button("Add Folder\u{2026}") { addFolder() }
-				Button("Add Archive\u{2026}") { addArchive() }
+				#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+				Button("Attach Original Hardfile (Trial)\u{2026}") { mounts.pickingExternalHardfile = true }
+				#endif
+				Button("Add Folder\u{2026}") { afterTap { addFolder() } }
+				Button("Add Archive\u{2026}") { afterTap { addArchive() } }
 				Button("Add CD Drive") { add(kind: "cd") }
 				Menu("Add Tape Drive") {
-					Button("Folder\u{2026}") { addTape(folder: true) }
-					Button("Image File\u{2026}") { addTape(folder: false) }
+					Button("Folder\u{2026}") { afterTap { addTape(folder: true) } }
+					Button("Image File\u{2026}") { afterTap { addTape(folder: false) } }
 				}
-				Button("Create Hardfile\u{2026}") { showingCreateHardfile = true }
+				Button("Create Hardfile\u{2026}") { mounts.showingCreateHardfile = true }
 			}
 			if model.store.mounts.isEmpty {
 				Text("No drives are mounted.").foregroundStyle(.secondary)
 			}
 			ForEach(Array(model.store.mounts.enumerated()), id: \.offset) { index, entry in
 				MountRow(store: model.store, entry: entry) {
-					editing = MountEdit(index: index, entry: entry)
+					mounts.editing = MountEdit(index: index, entry: entry)
 				} remove: {
 					model.store.removeMount(at: index)
 				}
@@ -987,19 +1136,9 @@ struct MountSections: View {
 		} footer: {
 			Text("Drives attach when the emulation starts or resets.")
 		}
-		.sheet(item: $editing) { edit in
-			MountPropertiesSheet(model: model, edit: edit)
-		}
-		.sheet(isPresented: $showingCreateHardfile, onDismiss: {
-			if let entry = createdEntry {
-				createdEntry = nil
-				editing = MountEdit(index: nil, entry: entry)
-			}
-		}) {
-			CreateHardfileSheet(model: model) { entry in
-				createdEntry = entry
-			}
-		}
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.disabled(mounts.pickingExternalHardfile)
+		#endif
 	}
 
 	private func addFolder() {
@@ -1026,12 +1165,7 @@ struct MountSections: View {
 	}
 
 	private func add(kind: String, path: String = "") {
-		guard let entry = model.store.defaultMount(kind: kind, path: path) else {
-			model.notice = model.store.lastError.map(SettingsWindowModel.describe)
-			return
-		}
-		model.notice = nil
-		editing = MountEdit(index: nil, entry: entry)
+		mounts.edit(newMount: model.store.defaultMount(kind: kind, path: path), in: model)
 	}
 }
 
@@ -1094,6 +1228,9 @@ private struct MountPropertiesSheet: View {
 	@State private var values: [String: String] = [:]
 	@State private var message: String?
 	@State private var invalidFields: Set<String> = []
+	#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+	@State private var locatingExternalHardfile = false
+	#endif
 
 	init(model: SettingsWindowModel, edit: MountEdit) {
 		self.model = model
@@ -1103,6 +1240,7 @@ private struct MountPropertiesSheet: View {
 
 	private var store: SettingsStore { model.store }
 	private var kind: String { field("kind") }
+	private var mountWritable: Bool { field("read_only") != "true" }
 	private var controllers: [MountController] { store.mountControllers(for: kind) }
 
 	var body: some View {
@@ -1125,8 +1263,11 @@ private struct MountPropertiesSheet: View {
 				}
 				if kind == "dir" || kind == "hdf" {
 					Toggle("Read/Write", isOn: Binding(
-						get: { field("read_only") != "true" },
+						get: { mountWritable },
 						set: { setField("read_only", to: $0 ? "false" : "true") }))
+						#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+						.disabled(locatingExternalHardfile)
+						#endif
 					Toggle("Bootable", isOn: Binding(
 						get: { field("boot_priority") != "-128" },
 						set: { setField("boot_priority", to: $0 ? "0" : "-128") }))
@@ -1141,31 +1282,57 @@ private struct MountPropertiesSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				Spacer()
 				Button("Cancel", role: .cancel) { dismiss() }
 				Button("OK") { save() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
+					#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+					.disabled(locatingExternalHardfile)
+					#endif
 			}
 		}
 		.padding(20)
 		.frame(minWidth: 380)
 		.onAppear { loadFields() }
+		#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+		.task(id: locatingExternalHardfile) {
+			guard locatingExternalHardfile else { return }
+			defer { locatingExternalHardfile = false }
+			_ = await FilePanels.chooseExternalHardfile(replacing: (path: field("path"), writable: mountWritable))
+		}
+		#endif
 	}
 
 	@ViewBuilder private var pathFields: some View {
 		if kind != "cd" {
-			HStack {
-				TextField("Path", text: fieldBinding("path"))
-				if kind == "dir" {
-					Button("Choose\u{2026}") { chooseFolder() }
-					Button("Archive\u{2026}") { choose(.archive) }
-				} else if kind == "hdf" {
-					Button("Choose\u{2026}") { choose(.hardfile) }
-				} else {
-					Button("Choose Folder\u{2026}") { chooseFolder() }
-					Button("Choose Image\u{2026}") { choose(.tapeImage) }
-				}
+			#if AMIBERRY_IOS_EXTERNAL_HDF_TRIAL
+			if kind == "hdf", ExternalHardfiles.isReference(field("path")) {
+				LabeledContent("External hardfile", value: ExternalHardfiles.displayName(field("path")))
+				Button("Locate Original\u{2026}") { locatingExternalHardfile = true }
+					.disabled(locatingExternalHardfile)
+				Button("Choose a Different Hardfile\u{2026}") { choose(.hardfile) }
+					.disabled(locatingExternalHardfile)
+			} else {
+				localPathFields
+			}
+			#else
+			localPathFields
+			#endif
+		}
+	}
+
+	private var localPathFields: some View {
+		HStack {
+			TextField("Path", text: fieldBinding("path"))
+			if kind == "dir" {
+				Button("Choose\u{2026}") { chooseFolder() }
+				Button("Archive\u{2026}") { choose(.archive) }
+			} else if kind == "hdf" {
+				Button("Choose\u{2026}") { choose(.hardfile) }
+			} else {
+				Button("Choose Folder\u{2026}") { chooseFolder() }
+				Button("Choose Image\u{2026}") { choose(.tapeImage) }
 			}
 		}
 	}
@@ -1269,14 +1436,18 @@ private struct MountPropertiesSheet: View {
 	}
 
 	private func chooseFolder() {
-		if let path = FilePanels.chooseFolder(title: "Choose a folder", startingAt: field("path")) {
-			setField("path", to: path)
+		afterTap {
+			if let path = FilePanels.chooseFolder(title: "Choose a folder", startingAt: field("path")) {
+				setField("path", to: path)
+			}
 		}
 	}
 
 	private func choose(_ request: FileRequest) {
-		if let path = FilePanels.choose(request, title: "Choose \(request == .archive ? "an archive" : "an image")", startingAt: field("path")) {
-			setField("path", to: path)
+		afterTap {
+			if let path = FilePanels.choose(request, title: "Choose \(request == .archive ? "an archive" : "an image")", startingAt: field("path")) {
+				setField("path", to: path)
+			}
 		}
 	}
 
@@ -1323,7 +1494,7 @@ private struct CreateHardfileSheet: View {
 						.lineLimit(1)
 						.truncationMode(.middle)
 					Spacer()
-					Button("Choose\u{2026}") { chooseLocation() }
+					Button("Choose\u{2026}") { afterTap { chooseLocation() } }
 				}
 			}
 			if let message {
@@ -1331,7 +1502,7 @@ private struct CreateHardfileSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				if creating {
 					ProgressView().controlSize(.small)
 				}
@@ -1339,7 +1510,7 @@ private struct CreateHardfileSheet: View {
 				Button("Cancel", role: .cancel) { dismiss() }
 					.disabled(creating)
 				Button("Create") { create() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
 					.disabled(creating)
 			}
 		}
@@ -1592,8 +1763,16 @@ struct FooterView: View {
 	@Bindable var model: SettingsWindowModel
 	@State private var confirmingRevert = false
 
+	#if os(iOS)
+	private static let spacing: CGFloat = 12
+	private static let verticalPadding: CGFloat = 6
+	#else
+	private static let spacing: CGFloat = 10
+	private static let verticalPadding: CGFloat = 10
+	#endif
+
 	var body: some View {
-		HStack(alignment: .center, spacing: 10) {
+		HStack(alignment: .center, spacing: Self.spacing) {
 			VStack(alignment: .leading, spacing: 2) {
 				if let error = model.store.lastError {
 					Label(SettingsWindowModel.describe(error), systemImage: "exclamationmark.triangle.fill")
@@ -1637,14 +1816,15 @@ struct FooterView: View {
 				.accessibilityIdentifier("editor.save")
 			if model.emulating {
 				Button("Resume") { model.startOrResume() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
 			} else {
 				Button("Start") { model.startOrResume() }
-					.keyboardShortcut(.defaultAction)
+					.defaultButton()
 			}
 		}
+		.touchButtons()
 		.padding(.horizontal, 16)
-		.padding(.vertical, 10)
+		.padding(.vertical, Self.verticalPadding)
 		.background(.bar)
 		// However it closes (Escape, a swipe), a close-after-save request ends.
 		.sheet(isPresented: $model.showingSaveSheet, onDismiss: { model.saveSheetFinished(saved: false) }) {
@@ -1700,7 +1880,7 @@ struct SaveMachineSheet: View {
 					.foregroundStyle(.red)
 					.font(.callout)
 			}
-			HStack {
+			SheetButtons {
 				Spacer()
 				Button("Cancel") { model.saveSheetFinished(saved: false) }
 					.keyboardShortcut(.cancelAction)
@@ -1714,7 +1894,7 @@ struct SaveMachineSheet: View {
 						}
 					}
 				}
-				.keyboardShortcut(.defaultAction)
+				.defaultButton()
 				.disabled(working || name.trimmingCharacters(in: .whitespaces).isEmpty)
 				.accessibilityIdentifier("save.confirm")
 			}

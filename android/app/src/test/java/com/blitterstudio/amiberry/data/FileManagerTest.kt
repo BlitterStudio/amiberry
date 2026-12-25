@@ -155,6 +155,48 @@ class FileManagerTest {
 	}
 
 	@Test
+	fun `an import that does not fit is refused before anything is written`() {
+		val dir = tempDir.newFolder("drives")
+		val gb = 1024L * 1024 * 1024
+		val neverRead = object : java.io.InputStream() {
+			override fun read(): Int = error("the copy started")
+		}
+
+		val error = assertThrows(FileManager.NoSpaceException::class.java) {
+			FileManager.replaceImportedFile(neverRead, null, File(dir, "big.hdf"), size = 17 * gb, freeBytes = { 17 * gb + 1 })
+		}
+
+		assertEquals(17 * gb, error.requiredBytes)
+		assertTrue(dir.list()!!.isEmpty())
+	}
+
+	@Test
+	fun `an import of unknown size stops when the room runs out and leaves nothing behind`() {
+		val dir = tempDir.newFolder("drives")
+		val mb = 1024L * 1024
+		val source = java.io.ByteArrayInputStream(ByteArray((70 * mb).toInt()))
+		var free = 40 * mb
+
+		assertThrows(FileManager.NoSpaceException::class.java) {
+			FileManager.replaceImportedFile(source, null, File(dir, "big.hdf"), size = null, freeBytes = { free.also { free -= 32 * mb } })
+		}
+
+		assertTrue(dir.list()!!.isEmpty())
+	}
+
+	@Test
+	fun `only the leftovers of interrupted imports are cleaned up`() {
+		val dir = tempDir.newFolder("drives")
+		val abandoned = File.createTempFile(".AmigaVision.hdf.", ".import", dir)
+		val kept = listOf("AmigaVision.hdf", ".hidden.hdf", "notes.import").map { File(dir, it).apply { writeText("x") } }
+
+		FileManager.deleteAbandonedImports(dir)
+
+		assertFalse(abandoned.exists())
+		assertTrue(kept.all { it.exists() })
+	}
+
+	@Test
 	fun `importFileNameForCategory rejects unsupported ROM filenames`() {
 		assertNull(FileManager.importFileNameForCategory("disk", FileCategory.FLOPPIES))
 		assertNull(FileManager.importFileNameForCategory("notes.txt", FileCategory.FLOPPIES))
