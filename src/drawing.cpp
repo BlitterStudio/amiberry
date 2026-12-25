@@ -6061,7 +6061,7 @@ static void burst_disable(void)
 static void lts_unaligned_ecs(int, int, int);
 static void lts_unaligned_aga(int, int, int);
 #ifdef AMIBERRY
-static void lts_aga_collision_hires(int, int, int);
+static void lts_aga_collision_half(int, int, int);
 enum AgaCollisionSpanResult {
 	AGA_COLLISION_SPAN_STOP = -1,
 	AGA_COLLISION_SPAN_HALF0 = 0,
@@ -6176,9 +6176,9 @@ static bool checkhorizontal1_ecs(int cnt, int cnt_next, int h)
 #ifdef AMIBERRY
 static bool checkhorizontal1_aga_events(int cnt, int cnt_next, int h);
 
-// The caller has established HIRES subpixel collisions for this half.
+// The caller has established subpixel collisions for this half.
 // Both paths consume the half, including its counter and latch updates.
-static inline void render_aga_collision_hires_half(int cnt, int cnt_next, int h)
+static inline void render_aga_collision_half(int cnt, int cnt_next, int h)
 {
 	denise_cycle_half = h;
 #if !DEBUG_ALWAYS_UNALIGNED_DRAWING
@@ -6186,7 +6186,7 @@ static inline void render_aga_collision_hires_half(int cnt, int cnt_next, int h)
 		&& static_cast<unsigned int>(cnt) < DENISE_HEVENT_POSITIONS
 		&& static_cast<unsigned int>(cnt_next) < DENISE_HEVENT_POSITIONS
 		&& !denise_hevent_cnt[cnt] && !denise_hevent_next[cnt_next]) {
-		lts_aga_collision_hires(cnt, cnt_next, h);
+		lts_aga_collision_half(cnt, cnt_next, h);
 		return;
 	}
 #endif
@@ -6204,19 +6204,16 @@ static inline __attribute__((always_inline)) bool checkhorizontal1_aga(int cnt, 
 STATIC_INLINE bool checkhorizontal1_aga(int cnt, int cnt_next, int h)
 #endif
 {
-	const bool collision_samples = aga_subpixel_collisions();
-#ifdef AMIBERRY
-	if (collision_samples && hresolution == RES_HIRES) {
-		render_aga_collision_hires_half(cnt, cnt_next, h);
+	if (aga_subpixel_collisions()) {
+		render_aga_collision_half(cnt, cnt_next, h);
 		return true;
 	}
-#endif
 #if !DEBUG_ALWAYS_UNALIGNED_DRAWING
 	if (denise_hevent_valid
 		&& static_cast<unsigned int>(cnt) < DENISE_HEVENT_POSITIONS
 		&& static_cast<unsigned int>(cnt_next) < DENISE_HEVENT_POSITIONS
 		&& !denise_hevent_cnt[cnt] && !denise_hevent_next[cnt_next]) {
-		if (!collision_samples && aga_unalign0 <= 0 && aga_unalign1 <= 0
+		if (aga_unalign0 <= 0 && aga_unalign1 <= 0
 			&& !(h && (spr_unalign_reg[0] || spr_unalign_reg[1]))) {
 			denise_cycle_half = h;
 			return false;
@@ -8278,7 +8275,7 @@ static inline uae_u8 denise_single_sprite_colour_aga(uae_u8 pix, int num, int ra
 	return sbasecol[odd] + even * 2 + pixel;
 }
 
-static NOINLINE void lts_aga_stable_hires_samples(int cnt, int h, int start, uae_u32 packed_bpl,
+static NOINLINE void lts_aga_stable_samples(int cnt, int h, int start, uae_u32 packed_bpl,
 	bool blank, bool bitplanes, bool visible_sprites)
 {
 	constexpr int slots = 1 << RES_SUPERHIRES;
@@ -8347,7 +8344,7 @@ static NOINLINE void lts_aga_stable_hires_samples(int cnt, int h, int start, uae
 	}
 }
 
-static void lts_aga_stable_hires(int cnt, int h)
+static void lts_aga_stable_half(int cnt, int h)
 {
 	constexpr int slots = 1 << RES_SUPERHIRES;
 	const bool blank = denise_blank_active;
@@ -8405,13 +8402,18 @@ static void lts_aga_stable_hires(int cnt, int h)
 			last_bpl_pix = pix;
 		}
 	} else {
-		lts_aga_stable_hires_samples(cnt, h, start, packed_bpl, blank, bitplanes, visible_sprites);
+		lts_aga_stable_samples(cnt, h, start, packed_bpl, blank, bitplanes, visible_sprites);
 	}
 
 	// STRLONG may read the other row, including its filtered colour data.
-	// Keep all four latches even when the host only emits two pixels.
+	// Keep all four latches even when the host only emits one or two pixels.
 	if (buf1 && denise_pixtotal >= 0) {
-		if (!currprefs.gfx_lores_mode && buf1 < denise_pixtotal_max_buf_2x) {
+		if (hresolution == RES_LORES) {
+			// Lores output takes the first sample, also in filtered mode.
+			if (buf1 < denise_pixtotal_max_buf_1x) {
+				emit_aga_subpixel(h, 0, cnt, -1);
+			}
+		} else if (!currprefs.gfx_lores_mode && buf1 < denise_pixtotal_max_buf_2x) {
 			const int row = h ^ lol;
 			const auto colour0 = dtbuf[row][0];
 			const auto colour2 = dtbuf[row][2];
@@ -8440,7 +8442,7 @@ static void lts_aga_stable_hires(int cnt, int h)
 	finish_aga_subpixel_half();
 }
 
-static void lts_aga_collision_hires(int cnt, int cnt_next, int h)
+static void lts_aga_collision_half(int cnt, int cnt_next, int h)
 {
 	// The horizontal tables cover beam positions. Pending RGA changes are
 	// phase-specific: do_aga_unaligned0() commits colour/mode; ...1() commits
@@ -8456,7 +8458,7 @@ static void lts_aga_collision_hires(int cnt, int cnt_next, int h)
 	) {
 		lts_unaligned_aga(cnt, cnt_next, h);
 	} else {
-		lts_aga_stable_hires(cnt, h);
+		lts_aga_stable_half(cnt, h);
 	}
 }
 
@@ -8474,12 +8476,12 @@ static NOINLINE int lts_aga_collision_hires_span(void)
 		if (hresolution != RES_HIRES || !aga_subpixel_collisions()) {
 			return AGA_COLLISION_SPAN_HALF0;
 		}
-		render_aga_collision_hires_half(denise_hcounter, denise_hcounter_next, 0);
+		render_aga_collision_half(denise_hcounter, denise_hcounter_next, 0);
 		if (hresolution != RES_HIRES || !aga_subpixel_collisions()) {
 			return AGA_COLLISION_SPAN_HALF1;
 		}
 		denise_hcounter_next = denise_hcounter_new;
-		render_aga_collision_hires_half(denise_hcounter, denise_hcounter_next, 1);
+		render_aga_collision_half(denise_hcounter, denise_hcounter_next, 1);
 
 		if (denise_pixtotal == 0) {
 			internal_pixel_start_cnt = internal_pixel_cnt;
