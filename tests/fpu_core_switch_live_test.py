@@ -2,7 +2,8 @@
 """Synthetic-ROM FPU regressions: fpu_core_switch_live_test.py <path-to-amiberry>.
 
 - A live Host <-> Exact core switch (fpu_modechange()) keeps the guest's FPCR
-  rounding mode and precision in effect in the new core.
+  rounding mode and precision in effect in the new core, and so does moving
+  the CPU to another host thread (the host's rounding mode belongs to a thread).
 - Compiled FPU arithmetic (the exact core's JIT path) reads a memory operand
   once, and only after a pending FPU exception: the operand is CIA-B's ICR,
   which a read clears. A compiled read reaches the CIA only when compiled code
@@ -167,7 +168,7 @@ class FpuLiveTests(unittest.TestCase):
             env["AMIBERRY_JIT_FPU_STATS"] = stats
         options = [f"kickstart_rom_file={rom}", "cpu_model=68020", "fpu_model=68882",
                    f"fpu_core={core}", "cpu_compatible=false", "cpu_memory_cycle_exact=false",
-                   "cpu_cycle_exact=false", "cpu_speed=max", f"cachesize={cache}"]
+                   "cpu_cycle_exact=false", "cpu_speed=max", "cpu_threaded=true", f"cachesize={cache}"]
         emu = Emulator(self.binary, env, model="A1200", options=options)
         self.control = Connection(emu.endpoint, 8)
         if cache and self.request("SETTINGS_GET_ACTIVE\tcachesize") == "OK\tcachesize=0":
@@ -200,15 +201,16 @@ class FpuLiveTests(unittest.TestCase):
                 # round-to-nearest $AAAAAAAAAAAAAAAB of the core's defaults)
                 expected = ([0x3FFD0000, 0xAAAAAA00, 0], 0x50)
                 self.assertEqual(settled(), expected, "host core")
-                for core in ("exact", "host", "exact"):
-                    self.request(f"SETTINGS_SET\tfpu_core\t{core}")
+                for key, value in (("cpu_threaded", "false"), ("cpu_threaded", "true"),
+                                   ("fpu_core", "exact"), ("fpu_core", "host"), ("fpu_core", "exact")):
+                    active = f"OK\t{key}={value}"
+                    self.request(f"SETTINGS_SET\t{key}\t{value}")
                     self.assertTrue(self.request("SETTINGS_COMMIT").startswith("OK\tchanged=true"))
                     deadline = time.monotonic() + 5
-                    while (self.request("SETTINGS_GET_ACTIVE\tfpu_core") != f"OK\tfpu_core={core}"
-                           and time.monotonic() < deadline):
+                    while self.request(f"SETTINGS_GET_ACTIVE\t{key}") != active and time.monotonic() < deadline:
                         time.sleep(0.05)
-                    self.assertEqual(self.request("SETTINGS_GET_ACTIVE\tfpu_core"), f"OK\tfpu_core={core}")
-                    self.assertEqual(settled(), expected, f"after the switch to {core}")
+                    self.assertEqual(self.request(f"SETTINGS_GET_ACTIVE\t{key}"), active)
+                    self.assertEqual(settled(), expected, f"after the switch to {key}={value}")
             except Exception:
                 print(emu.text()[-8000:], file=sys.stderr)
                 raise

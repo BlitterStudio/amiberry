@@ -4482,6 +4482,7 @@ int cpu_thread_debugger_waiting;
 thread_local bool cpu_worker;
 bool is_mainthread() { return !cpu_worker; }
 int (*cpu_thread_function)(void *);
+void fpu_apply_host_mode() {}
 bool service_cpu_indirect_request() { return false; }
 void service_cpu_thread_reset() {}
 void unset_special(int flag) { __atomic_fetch_and(&regs.spcflags, ~flag, __ATOMIC_SEQ_CST); }

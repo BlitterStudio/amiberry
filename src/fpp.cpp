@@ -4905,6 +4905,19 @@ void fpu_clearstatus(void)
 
 #ifndef CPU_TESTER
 
+// The host's rounding mode belongs to a thread, and a new thread does not
+// inherit it on every host. Call this on the thread that is about to run the
+// CPU: FPCR may have been written on another one.
+void fpu_apply_host_mode(void)
+{
+	if (fpu_exact_active) {
+		fesetround(FE_TONEAREST); // see fp_init_softfloat_exact()
+	} else {
+		fp_native_forget_mode();
+		fpp_set_mode(regs.fpcr);
+	}
+}
+
 void fpu_modechange(void)
 {
 	uae_u32 temp_ext[8][3];
