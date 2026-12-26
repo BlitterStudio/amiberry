@@ -1395,6 +1395,9 @@ jobs:
   # Official Debian images on native runners for both architectures, set up
   # like the Ubuntu jobs: bookworm has no SDL3 packages, so setup-sdl builds
   # it and the package bundles it; trixie uses its own SDL3.
+  # The trixie arm64 package is built with Clang and a recorded profile, see
+  # packaging/linux/update_pgo_profile.sh. Clang without a profile is slower
+  # than GCC there, so keep the two together.
   build-debian:
     if: github.event_name != 'workflow_dispatch' || inputs.job == 'all' || inputs.job == 'build-debian'
     name: build-debian-${{ matrix.codename }}-${{ matrix.arch }}
@@ -1430,7 +1433,8 @@ jobs:
             arch: arm64
             runner: ubuntu-24.04-arm
             sdl_source: apt
-            extra_cmake_args:
+            extra_packages: clang
+            extra_cmake_args: -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DWITH_PGO_USE=ON -DPGO_PROFILE_DIR=$PWD/packaging/linux/pgo/arm64
             qemu_uae_asset: qemu-uae-linux-aarch64.tar.xz
     steps:
       - name: Install prerequisites
@@ -1454,7 +1458,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          apt-get install -y build-essential cmake ninja-build file libflac-dev libmpeg2-4-dev libpng-dev libwebp-dev libasound2-dev libmpg123-dev libportmidi-dev libserialport-dev libenet-dev libpcap-dev libzstd-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libdbus-1-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev
+          apt-get install -y build-essential cmake ninja-build file libflac-dev libmpeg2-4-dev libpng-dev libwebp-dev libasound2-dev libmpg123-dev libportmidi-dev libserialport-dev libenet-dev libpcap-dev libzstd-dev libcurl4-openssl-dev libssl-dev nlohmann-json3-dev libdbus-1-dev libavformat-dev libavcodec-dev libavutil-dev libswscale-dev libswresample-dev ${{ matrix.extra_packages }}
 
       - name: Install SDL3 and SDL3_image
         if: matrix.sdl_source == 'setup-sdl'
