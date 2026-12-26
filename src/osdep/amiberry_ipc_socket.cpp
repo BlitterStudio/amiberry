@@ -1119,42 +1119,75 @@ static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 	}
 
 	const auto nb_of_args = args.size();
-	if (nb_of_args != 2 && nb_of_args != 4) {
-		return make_response(false, {
-							 "Usage: WRITE_MEM_BLOCK <address> <hex values block> <width> <modulo>"});
+	if (nb_of_args != 2 && nb_of_args != 4 && nb_of_args != 5) {
+		return make_response(false, {"Usage: WRITE_MEM_BLOCK address hex_values_block <width> <modulo> <mask>"});
 	}
 
 	try {
-		auto addr = std::stoul(args[0], nullptr, 0);
+		const auto addr = std::stoul(args[0], nullptr, 0);
 		auto *memory = get_real_address_debug(addr);
 
-		auto values_block = args[1];
+		const auto& values_block = args[1];
+		if (const auto nb_of_values = values_block.size(); nb_of_values == 0 || nb_of_values & 1) {
+			make_response(false, {"WRITE_MEM_BLOCK requires entire bytes for hex input values."});
+		}
 
-		uint32_t modulo;
-		int width;
-		if (nb_of_args == 4) {
+		char value[3];
+		value[2] = '\0';
+
+		uint32_t modulo, width;
+		std::vector<std::byte> mask;
+
+		if (nb_of_args >= 4) {
 			width = std::stoi(args[2]);
 			if (width == 0) {
-				throw std::invalid_argument("");
+				make_response(false, {"WRITE_MEM_BLOCK requires a non-zero width."});
 			}
+
 			modulo = std::stoi(args[3]);
+
+			if (nb_of_args == 5) {
+				const auto& mask_source = args[4];
+				if (auto mask_source_size = mask_source.length(); mask_source_size != 0)
+				{
+					if (mask_source_size & 1) {
+						make_response(false, {"WRITE_MEM_BLOCK requires entire bytes for mask values"});
+					}
+
+					auto mask_source_ptr = args[4].c_str();
+					while (*mask_source_ptr != '\0') {
+						value[0] = *mask_source_ptr++;
+						value[1] = *mask_source_ptr++;
+						mask.push_back(static_cast<std::byte>(std::stoul(value, nullptr, 16)));
+					}
+				}
+			}
 		}
 		else {
 			width = 0;
 			modulo = 0;
 		}
 
-		char value[3];
-		value[2] = '\0';
-
 		auto width_left = width;
 		auto value_ptr = values_block.c_str();
+		size_t mask_index = 0;
 
 		while (*value_ptr != '\0') {
-			value[0] = (value_ptr++)[0];
-			value[1] = (*value_ptr != '\0') ? (value_ptr++)[0] : '0';
+			value[0] = *value_ptr++;
+			value[1] = *value_ptr++;
 
-			*memory++ = std::stoul(value, nullptr, 16);
+			auto byte_to_write = static_cast<std::byte>(std::stoul(value, nullptr, 16));
+			if (!mask.empty()) {
+				const auto masking_byte = mask[mask_index];
+				mask_index = (mask_index + 1) % mask.size();
+
+				const auto byte_kept = static_cast<std::byte>(*memory) & ~masking_byte;
+				const auto byte_replaced = byte_to_write & masking_byte;
+				*memory++ = static_cast<unsigned char>(byte_kept | byte_replaced);
+			}
+			else {
+				*memory++ = static_cast<unsigned char>(byte_to_write);
+			}
 
 			if (modulo != 0 && --width_left == 0) {
 				memory += modulo;
