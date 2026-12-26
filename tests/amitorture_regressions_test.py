@@ -4071,10 +4071,6 @@ int main() {
         for opcode in ("100", "110", "140", "150", "180", "190", "1c0", "1d0"):
             self.assertNotIn("dont_care_flags();",
                              function(text, f"uae_u32 REGPARAM2 op_{opcode}_0_comp_nf("))
-        generator = source("src/jit/arm/gencomp_arm.c")
-        for operation in ("bchg", "bclr", "bset", "btst"):
-            self.assertNotRegex(function(generator, f"static void gen_{operation}("),
-                                r'comprintf\("[^"]*dont_care_flags')
 
     def test_threaded_jit_kicks_end_compiled_code_without_losing_cycles(self):
         text = source("src/newcpu.cpp")

@@ -87,6 +87,11 @@ The interpreter handlers and the x86-64 JIT translators are generated and checke
 `src/gencpu.cpp` or `src/jit/x86_64/gencomp.cpp`, regenerate their outputs and commit them: CMake does not run
 these generators.
 
+The opcode compilers of the ARM64 JIT (`compemu_arm.cpp`, `compstbl_arm.cpp` and `comptbl_arm.h` in `src/jit/arm`)
+are generated too. Do not edit them: change `src/jit/arm/gencomp_arm.cpp`, run
+`tests/test_arm64_jit_generator.sh --update` and commit the result. The test suite runs the same script without
+`--update`, which fails if the generator and these files do not match.
+
 ## Did you write something that adds new features/functionality to Amiberry?
 
 * Open a new Github Pull Request with your changes.
