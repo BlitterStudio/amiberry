@@ -723,6 +723,7 @@ void set_gfx_settings(uae_prefs* prefs, const game_hardware_options& game_detail
 			prefs->gfx_vertical_offset = safe_stoi(game_detail.scr_offsetv);
 		}
 	}
+	whdload_prefs.manual_crop = prefs->gfx_manual_crop;
 }
 
 void set_compatibility_settings(uae_prefs* prefs, const game_hardware_options& game_detail, const bool a600_available, const bool use_aga)
@@ -1974,6 +1975,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	whdload_prefs.slave_default.clear();
 	whdload_prefs.slave_libraries = false;
 	whdload_prefs.exp_chip = false;
+	whdload_prefs.manual_crop = false;
 	whdload_prefs.slaves.clear();
 	whdload_prefs.selected_slave = whdload_slave{};
 	whdload_prefs.custom.clear();
@@ -2087,6 +2089,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 		write_log("WHDBooter - %s found. Loading Config for WHDLoad options.\n", uae_config.c_str());
 		target_cfgfile_load(prefs, uae_config.c_str(), CONFIG_TYPE_DEFAULT, 0);
 		config_loaded = true;
+		whdload_prefs.manual_crop = prefs->gfx_manual_crop && !prefs->gfx_auto_crop;
 		reconcile_auto_detected_slave();
 	}
 	else if (preserve_quickstart_hardware && std::filesystem::exists(uae_config))
