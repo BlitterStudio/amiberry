@@ -50,8 +50,10 @@ def test_code():
         words([0x6602, 0x4E71])  # BNE.S loop; NOP
         loop = len(code)
         words([0xF200, 0x0422])  # loop: FADD.X FP1,FP0
+        # The JIT keeps registers across the loop only if the block sets all
+        # the integer flags before it reads them, which DBRA does not.
         if name == "DBRA":
-            words([0x51C8])
+            words([0x5281, 0x51C8])  # ADDQ.L #1,D1; DBRA D0
         else:
             words([0x5380, 0x6600])  # SUBQ.L #1,D0; BNE.W
         words([back_to(loop)])
