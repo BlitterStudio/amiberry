@@ -1782,6 +1782,13 @@ void create_startup_sequence()
 			whd_bootscript << " NOWRITECACHE";
 	}
 
+	// WHDLoad waits 3 seconds after every write by default, for filesystems
+	// that write to disk late. Saves: is a host directory, so data has reached
+	// the host when the DOS call returns. This also covers the write cache,
+	// which only moves the writes to when WHDLoad exits. JST has no such option.
+	if (!amiberry_options.use_jst_instead_of_whd)
+		whd_bootscript << " WRITEDELAY=0";
+
 	// EXPCHIP: the slave's expansion memory must come from Chip RAM. JST
 	// has no such option.
 	if (whdload_prefs.exp_chip && !amiberry_options.use_jst_instead_of_whd)
