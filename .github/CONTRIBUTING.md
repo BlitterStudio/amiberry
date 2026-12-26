@@ -71,11 +71,13 @@ python3 tests/fpu_jit_compiler_regressions_test.py
 ```
 
 These run a built emulator on a synthetic ROM and compare the interpreter with the JIT: FPU condition
-predicates and integer CCR preservation, and FMOVECR and FMOVE/FMOVEM loads in every rounding mode.
+predicates and integer CCR preservation, FMOVECR and FMOVE/FMOVEM loads in every rounding mode, and the
+FSAVE frame after a compiled loop.
 
 ```sh
 python3 tests/fpu_predicates_live_test.py build/amiberry
 python3 tests/fpu_jit_loads_live_test.py build/amiberry
+python3 tests/fpu_jit_self_loop_live_test.py build/amiberry
 ```
 
 The emulated RTC counts emulated (chipset) time, so it stays in step with the CIAs and the beam when emulation
