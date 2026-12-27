@@ -1645,6 +1645,15 @@ int main() {
             assert(row(shorter) == shorter.row);
         }
 
+        // A smaller picture that ends the alternation has been steady for the whole
+        // wait, so going back to the larger one afterwards is not alternation.
+        restart(tall);
+        row(shorter);
+        row(tall);
+        keep(shorter, 60);
+        assert(row(tall) == tall.row);
+        assert(row(inner) == inner.row);
+
         // While alternating, a screen transition can make the shrink take two steps.
         restart(title);
         row(shorter);
