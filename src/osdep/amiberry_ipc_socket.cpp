@@ -2816,6 +2816,9 @@ static std::string HandleInsertWHDLoad(const std::vector<std::string>& args)
 	// Set the WHDLoad filename and trigger auto configuration
 	whdload_prefs.whdload_filename = path;
 	whdload_auto_prefs(&changed_prefs, path.c_str());
+	// The booter names the ports' devices by short ID only; without this a
+	// running emulation would take both ports as empty.
+	fixup_prefs(&changed_prefs, true);
 	set_config_changed();
 
 	return make_response(true, {"WHDLoad game loaded: " + path});

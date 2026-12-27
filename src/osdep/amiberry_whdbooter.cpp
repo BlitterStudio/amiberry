@@ -28,6 +28,7 @@
 #include "zfile.h"
 #include "zarchive.h"
 #include "amiberry_whdload_icon.h"
+#include "amiberry_input.h"
 
 extern void set_last_active_config_from_media(const char* filename);
 extern void forget_loaded_config();
@@ -236,7 +237,8 @@ void parse_cfg_line(uae_prefs* prefs, const std::string& line_string)
 	xfree(line);
 }
 
-void parse_custom_settings(uae_prefs* p, const std::string& settings)
+// The XML database's custom-control lines in [settings], added to [lines].
+void collect_custom_settings(const std::string& settings, std::vector<std::string>& lines)
 {
 	const std::string lf = "\n";
 	const std::string check = "amiberry_custom";
@@ -252,7 +254,7 @@ void parse_custom_settings(uae_prefs* p, const std::string& settings)
 		std::string line = full_line.substr(start + 1, end - start - 1);
 		if (line.find(check) != std::string::npos)
 		{
-			parse_cfg_line(p, line);
+			lines.push_back(line);
 		}
 
 		if (end < full_line.size())
@@ -1057,7 +1059,7 @@ static void parse_slave_custom_fields_from_json(whdload_slave& slave, const nloh
 	}
 }
 
-game_hardware_options parse_settings_from_json(uae_prefs* prefs, const char* filepath)
+game_hardware_options parse_settings_from_json(std::vector<std::string>& custom_controls, const char* filepath)
 {
 	write_log("WHDBooter - Searching whdload_db.json for %s\n", whdload_prefs.filename.c_str());
 
@@ -1176,7 +1178,7 @@ game_hardware_options parse_settings_from_json(uae_prefs* prefs, const char* fil
 			std::string cfg_line = line.get<std::string>();
 			if (!cfg_line.empty())
 			{
-				parse_cfg_line(prefs, cfg_line);
+				custom_controls.push_back(std::move(cfg_line));
 			}
 		}
 		write_log("WHDBooter - Game Custom Settings loaded from JSON\n");
@@ -1185,7 +1187,7 @@ game_hardware_options parse_settings_from_json(uae_prefs* prefs, const char* fil
 	return game_detail;
 }
 
-game_hardware_options parse_settings_from_xml(uae_prefs* prefs, const char* filepath)
+game_hardware_options parse_settings_from_xml(std::vector<std::string>& custom_controls, const char* filepath)
 {
 	tinyxml2::XMLDocument doc;
 	write_log(_T("WHDBooter - Searching whdload_db.xml for %s\n"), whdload_prefs.filename.c_str());
@@ -1349,7 +1351,7 @@ game_hardware_options parse_settings_from_xml(uae_prefs* prefs, const char* file
 		std::string custom_settings(xml_element->GetText());
 		if (!custom_settings.empty())
 		{
-			parse_custom_settings(prefs, custom_settings);
+			collect_custom_settings(custom_settings, custom_controls);
 			write_log("WHDBooter - Game Custom Settings: \n%s\n", custom_settings.c_str());
 		}
 	}
@@ -2062,6 +2064,9 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	// LOAD GAME SPECIFICS - prefer JSON, fall back to XML
 	whd_path = whdbooter_path / "game-data";
 	game_hardware_options game_detail;
+	// Parsed once the game's ports are set: they belong to the joysticks the
+	// ports then name, not to the previous configuration's.
+	std::vector<std::string> custom_controls;
 
 	const auto json_path = (whd_path / "whdload_db.json").string();
 	const auto xml_path = (whd_path / "whdload_db.xml").string();
@@ -2069,12 +2074,12 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	if (std::filesystem::exists(json_path))
 	{
 		whd_config = json_path;
-		game_detail = parse_settings_from_json(prefs, filepath);
+		game_detail = parse_settings_from_json(custom_controls, filepath);
 	}
 	else if (std::filesystem::exists(xml_path))
 	{
 		whd_config = xml_path;
-		game_detail = parse_settings_from_xml(prefs, filepath);
+		game_detail = parse_settings_from_xml(custom_controls, filepath);
 	}
 	else
 	{
@@ -2310,6 +2315,15 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	// APPLY THE SETTINGS FOR MOUSE/JOYSTICK ETC
 	write_log("WHDBooter - Host: setting up controllers\n");
 	set_input_settings(prefs, game_detail, is_cd32);
+	if (!custom_controls.empty())
+	{
+		amiberry_begin_content_custom_controls();
+		for (const auto& line : custom_controls)
+		{
+			parse_cfg_line(prefs, line);
+		}
+		amiberry_end_content_custom_controls();
+	}
 
 	//  SET THE GAME COMPATIBILITY SETTINGS
 	// BLITTER, SPRITES, MEMORY, JIT, BIG CPU ETC

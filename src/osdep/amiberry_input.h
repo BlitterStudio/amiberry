@@ -152,6 +152,13 @@ extern void read_controller_mapping_from_file(controller_mapping& input, const s
 extern int amiberry_get_joystick_index(const TCHAR* configname);
 extern bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* value);
 
+// A game database's custom controls (WHDBooter): parse its lines between
+// begin and end, once the game's ports are set. They change the joysticks'
+// mappings until revert, which the next content calls.
+extern void amiberry_begin_content_custom_controls();
+extern void amiberry_end_content_custom_controls();
+extern void amiberry_revert_content_custom_controls();
+
 // Keep per-port custom mappings independent of SDL device lifetime, including
 // configurations loaded while their controller is disconnected.
 extern void amiberry_preserve_port_joystick_custom_mapping(int portnum,

@@ -1474,6 +1474,7 @@ void forget_loaded_config()
 	last_loaded_config_is_automatic_default = false;
 	last_active_config[0] = 0;
 	set_current_config_path(nullptr);
+	amiberry_revert_content_custom_controls();
 }
 
 std::string get_current_config_path()

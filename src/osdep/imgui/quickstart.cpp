@@ -3,6 +3,7 @@
 #include "blkdev.h"
 #include "imgui.h"
 #include "options.h"
+#include "amiberry_input.h"
 #include "gui/gui_handling.h"
 #include "disk.h"
 #include "imgui_panels.h"
@@ -139,6 +140,7 @@ void Quickstart_ApplyDefaults() {
     // settings layer owns built_in_prefs and the Quickstart constraints.
     amiberry_settings::apply_preset(changed_prefs, quickstart_model, quickstart_conf,
                                     quickstart_compa, false);
+    amiberry_revert_content_custom_controls();
 }
 
 static void apply_quickstart_defaults_from_quickstart() {
