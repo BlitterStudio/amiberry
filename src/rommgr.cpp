@@ -3115,7 +3115,7 @@ static struct zfile *flashromfile_open_source(const TCHAR *name)
 static bool copy_flashrom_source_to_nvram(struct zfile *source, const TCHAR *path)
 {
 	const uae_s64 source_size = zfile_size(source);
-	if (source_size <= 0)
+	if (source_size < 0)
 		return false;
 
 	struct zfile *out = zfile_fopen(path, _T("wb"), 0);
@@ -3149,9 +3149,14 @@ static bool copy_flashrom_source_to_nvram(struct zfile *source, const TCHAR *pat
 static bool accelerator_flash_shadow_valid(struct zfile *shadow, struct zfile *source)
 {
 	const uae_s64 shadow_size = zfile_size(shadow);
-	if (shadow_size <= 0)
-		return false;
-	return source == NULL || shadow_size == zfile_size(source);
+	if (source == NULL)
+		return shadow_size > 0;
+	const uae_s64 source_size = zfile_size(source);
+	// An empty ROM file stands for a flash chip to be programmed from the guest:
+	// the shadow holds whatever has been flashed so far.
+	if (source_size == 0)
+		return true;
+	return shadow_size == source_size;
 }
 
 struct zfile *flashromfile_open_accelerator(const TCHAR *name)
