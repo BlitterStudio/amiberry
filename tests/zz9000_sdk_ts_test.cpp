@@ -552,10 +552,139 @@ void check_missing_tables()
 	d4.finish(out);
 	assert(out.size() == 14);
 }
+// 192-byte M2TS packets: a 4-byte timestamp before each.
+Bytes to_m2ts(const Bytes &ts)
+{
+	Bytes m2ts;
+	for (size_t at = 0; at < ts.size(); at += 188) {
+		m2ts.insert(m2ts.end(), { 0x12, 0x34, 0x56, 0x78 });
+		m2ts.insert(m2ts.end(), ts.begin() + at, ts.begin() + at + 188);
+	}
+	return m2ts;
+}
+
+// psi() with a registration descriptor in the program info, or none.
+Bytes psi_registered(const char *format, const std::vector<Stream> &streams)
+{
+	Bytes pat_body = { 0, 1, 0xe1, 0x00 };
+	Bytes payload = { 0 };
+	append(payload, section(0, 1, pat_body));
+	Bytes out = ts_packet(0, true, 0, payload);
+	Bytes pmt_body = { 0xe1, 0x01, 0xf0, static_cast<uint8_t>(format ? 6 : 0) };
+	if (format)
+		append(pmt_body, { 0x05, 4, static_cast<uint8_t>(format[0]),
+			static_cast<uint8_t>(format[1]), static_cast<uint8_t>(format[2]),
+			static_cast<uint8_t>(format[3]) });
+	for (const auto &s : streams) {
+		pmt_body.push_back(s.type);
+		pmt_body.push_back(static_cast<uint8_t>(0xe0 | (s.pid >> 8)));
+		pmt_body.push_back(static_cast<uint8_t>(s.pid));
+		pmt_body.push_back(0xf0);
+		pmt_body.push_back(0);
+	}
+	payload = { 0 };
+	append(payload, section(2, 1, pmt_body));
+	append(out, ts_packet(0x100, true, 0, payload));
+	return out;
+}
+
+// The vectors of the card's test/video_codec/ts_demux_test.c: FFmpeg's
+// -mpegts_m2ts_mode 1 lists MPEG-1 video and MP2 as private data in an HDMV
+// program, so only the PES payload tells what they are.
+const Bytes mpeg_sequence = { 0, 0, 1, 0xb3, 0x16, 0x01, 0x20, 0x13, 0xff, 0xff, 0xe0, 0x48 };
+const Bytes mpeg_picture = { 0, 0, 1, 0x00 };
+const Bytes mp2_frame = { 0xff, 0xfd, 0x80, 0x04 };
+const Bytes aac_adts = { 0xff, 0xf1, 0x50, 0x80 };
+const Bytes h264_sps = { 0, 0, 0, 1, 0x67 };
+
+void expect_tracks(const Bytes &input, const Bytes &video, const Bytes &audio)
+{
+	for (size_t chunk : { size_t(0), size_t(1), size_t(191) }) {
+		int audio_streams = 9, video_streams = 9;
+		const auto packets = parse_mpeg1(run(TsDemux::Form::mpeg1, input, chunk),
+			audio_streams, video_streams);
+		assert(audio_streams == !audio.empty() && video_streams == !video.empty());
+		assert(concat(packets, 0xe0) == video && concat(packets, 0xc0) == audio);
+	}
+}
+
+void check_hdmv_private()
+{
+	constexpr uint16_t video_pid = 0x1011, other_pid = 0x1101, audio_pid = 0x1100;
+	{
+		Bytes ts = psi_registered("HDMV", { { 0x06, video_pid }, { 0x06, other_pid },
+			{ 0x06, audio_pid } });
+		uint8_t video_cc = 0, other_cc = 0, audio_cc = 0;
+		// A short first packet cannot establish a track; the next PES can.
+		const Bytes early = pes(0xe0, 0, mpeg_sequence, false);
+		append(ts, ts_packet(video_pid, true, video_cc++, Bytes(early.begin(), early.begin() + 15)));
+		append(ts, ts_packet(video_pid, false, video_cc++, Bytes(early.begin() + 15, early.end())));
+		append(ts, packetize(video_pid, pes(0xe0, 1, mpeg_picture, false), video_cc));
+		append(ts, packetize(other_pid, pes(0xc0, 1, aac_adts), other_cc));
+		append(ts, packetize(video_pid, pes(0xe0, 2, mpeg_sequence, false), video_cc));
+		append(ts, packetize(audio_pid, pes(0xc0, 2, mp2_frame), audio_cc));
+		append(ts, packetize(video_pid, pes(0xe0, 3, mpeg_picture, false), video_cc));
+		Bytes video = mpeg_sequence;
+		append(video, mpeg_picture);
+		expect_tracks(to_m2ts(ts), video, mp2_frame);
+		// The same outside M2TS follows nothing.
+		expect_tracks(ts, {}, {});
+	}
+	// A typed track wins over a private one listed and sent before it; a
+	// private one still fills the kind that has no typed track.
+	for (bool typed_audio : { false, true }) {
+		std::vector<Stream> streams = { { 0x06, video_pid }, { 0x06, audio_pid }, { 0x02, 0x101 } };
+		if (typed_audio)
+			streams.push_back({ 0x03, 0x102 });
+		Bytes ts = psi_registered("HDMV", streams);
+		uint8_t cc[4] = {};
+		const Bytes video = payload_of(900, 3), audio = payload_of(600, 4);
+		append(ts, packetize(video_pid, pes(0xe0, 1, mpeg_sequence), cc[0]));
+		append(ts, packetize(audio_pid, pes(0xc0, 1, mp2_frame), cc[1]));
+		append(ts, packetize(0x101, pes(0xe0, 2, video), cc[2]));
+		append(ts, packetize(0x102, pes(0xc0, 2, audio), cc[3]));
+		expect_tracks(to_m2ts(ts), video, typed_audio ? audio : mp2_frame);
+	}
+	// Another registration, or none.
+	for (const char *format : { "CUEI", static_cast<const char *>(nullptr) }) {
+		Bytes ts = psi_registered(format, { { 0x06, video_pid }, { 0x06, audio_pid } });
+		uint8_t video_cc = 0, audio_cc = 0;
+		append(ts, packetize(video_pid, pes(0xe0, 1, mpeg_sequence), video_cc));
+		append(ts, packetize(audio_pid, pes(0xc0, 1, mp2_frame), audio_cc));
+		expect_tracks(to_m2ts(ts), {}, {});
+	}
+	{
+		// Wrong payload or stream id on the private PIDs, MPEG payload on a
+		// PID of another type or not in the PMT.
+		Bytes ts = psi_registered("HDMV", { { 0x06, video_pid }, { 0x06, audio_pid },
+			{ 0x1b, 0x1012 } });
+		uint8_t cc[5] = {};
+		append(ts, packetize(video_pid, pes(0xe0, 1, h264_sps), cc[0]));
+		append(ts, packetize(audio_pid, pes(0xc0, 1, aac_adts), cc[1]));
+		append(ts, packetize(video_pid, pes(0xbd, 2, mpeg_sequence), cc[0]));
+		append(ts, packetize(audio_pid, pes(0xbd, 2, mp2_frame), cc[1]));
+		append(ts, packetize(0x1012, pes(0xe0, 3, mpeg_sequence), cc[2]));
+		append(ts, packetize(0x1013, pes(0xe0, 3, mpeg_sequence), cc[3]));
+		append(ts, packetize(0x1101, pes(0xc0, 3, mp2_frame), cc[4]));
+		expect_tracks(to_m2ts(ts), {}, {});
+	}
+	{
+		// The system header counts the private audio even when its first PES
+		// comes after video output could already have started.
+		Bytes ts = psi_registered("HDMV", { { 0x02, 0x101 }, { 0x06, audio_pid } });
+		uint8_t video_cc = 0, audio_cc = 0;
+		const Bytes video = payload_of(70000, 5);
+		append(ts, packetize(0x101, pes(0xe0, 1, video, false), video_cc));
+		append(ts, packetize(audio_pid, pes(0xc0, 1, mp2_frame), audio_cc));
+		expect_tracks(to_m2ts(ts), video, mp2_frame);
+	}
+}
+
 } // namespace
 
 int main()
 {
+	check_hdmv_private();
 	check_basic();
 	check_m2ts_and_noise();
 	check_errors();
