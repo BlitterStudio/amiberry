@@ -84,12 +84,14 @@ int log_filesys = 0;
 #define TRACEI(x) if (log_filesys > 0) { write_log x; }
 #define TRACE2(x) if (log_filesys >= 2) { write_log x; }
 #define TRACE3(x) if (log_filesys >= 3) { write_log x; }
+#define TRACE_RECORD(x) if (log_filesys >= 0) { write_log x; }
 #define DUMPLOCK(c,u,x) dumplock(c,u,x)
 #else
 #define TRACE(x)
-#define DUMPLOCK(c,u,x)
 #define TRACE2(x)
 #define TRACE3(x)
+#define TRACE_RECORD(x)
+#define DUMPLOCK(c,u,x)
 #endif
 
 #define KS12_BOOT_HACK 1
@@ -408,12 +410,15 @@ typedef struct {
 struct lockrecord
 {
 	struct lockrecord *next;
-	dpacket *packet;
+	uae_u32 uniq_fh; // filehandle id
+	uae_u32 uniq_aino; // anode id
+	uaecptr packet;
 	uae_u64 pos;
 	uae_u64 len;
 	uae_u32 mode;
-	uae_u32 timeout;
+	uae_u32 timeout; // frames left while waiting
 	uae_u32 msg;
+	bool waiting; // ACTION_LOCK_RECORD not replied yet
 };
 
 typedef struct key {
@@ -425,7 +430,6 @@ typedef struct key {
 	int dosmode;
 	int createmode;
 	int notifyactive;
-	struct lockrecord *record;
 } Key;
 
 typedef struct notify {
@@ -486,7 +490,7 @@ typedef struct _unit {
 	/* Keys */
 	struct key *keys;
 
-	struct lockrecord *waitingrecords;
+	struct lockrecord *lockrecords;
 
 	a_inode rootnode;
 	unsigned int aino_cache_size;
@@ -1513,6 +1517,10 @@ struct hardfiledata *get_hardfile_data (int nr)
 }
 
 static uae_u32 a_uniq, key_uniq;
+
+// async dos packet access macros
+#define PUT_PCK_DIRECT_RES1(p,v, ctx) do { trap_put_long(ctx, p + dp_Res1, ((uae_u32)v)); } while (0)
+#define PUT_PCK_DIRECT_RES2(p,v, ctx) do { trap_put_long(ctx, p + dp_Res2, ((uae_u32)v)); } while (0)
 
 #define PUT_PCK_RES1(p,v) do { put_long_host((p)->packet_data + dp_Res1, ((uae_u32)v)); } while (0)
 #define PUT_PCK_RES2(p,v) do { put_long_host((p)->packet_data + dp_Res2, ((uae_u32)v)); } while (0)
@@ -3655,7 +3663,9 @@ static void action_info(TrapContext *ctx, Unit *unit, dpacket *packet)
 	do_info(ctx, unit, packet, GET_PCK_ARG2 (packet) << 2, false);
 }
 
-static void free_key (Unit *unit, Key *k)
+static void record_release_key(TrapContext *ctx, Unit *unit, Key *k);
+
+static void free_key (TrapContext *ctx, Unit *unit, Key *k)
 {
 	Key *k1;
 	Key *prev = 0;
@@ -3670,11 +3680,7 @@ static void free_key (Unit *unit, Key *k)
 		prev = k1;
 	}
 
-	for (struct lockrecord *lr = k->record; lr;) {
-		struct lockrecord *next = lr->next;
-		xfree (lr);
-		lr = next;
-	}
+	record_release_key(ctx, unit, k);
 
 	if (k->fd != NULL)
 		fs_closefile (k->fd);
@@ -4464,96 +4470,178 @@ int get_native_path(TrapContext *ctx, uae_u32 lock, TCHAR *out)
 #define REC_SHARED 2
 #define REC_SHARED_IMMED 3
 
-static struct lockrecord *new_record (dpacket *packet, uae_u64 pos, uae_u64 len, uae_u32 mode, uae_u32 timeout, uae_u32 msg)
+/* unit->lockrecords holds the held records and, in arrival order, the
+ * ACTION_LOCK_RECORD requests still waiting for one. The filesystem thread and
+ * filesys_vsync() both change the list, under record_sem. */
+static uae_sem_t record_sem;
+
+static bool record_exclusive(uae_u32 mode)
 {
-	struct lockrecord *lr = xcalloc (struct lockrecord, 1);
-	lr->packet = packet;
-	lr->pos = pos;
-	lr->len = len;
-	lr->mode = mode;
-	lr->timeout = (uae_u32)(timeout * vblank_hz / 50);
-	lr->msg = msg;
-	return lr;
+	return mode == REC_EXCLUSIVE || mode == REC_EXCLUSIVE_IMMED;
 }
 
-static bool record_hit (Unit *unit, Key *k, uae_u64 pos, uae_u64 len, uae_u32 mode)
+static bool record_collides(Unit *unit, const struct lockrecord *lrcheck)
 {
-	bool exclusive = mode == REC_EXCLUSIVE || mode == REC_EXCLUSIVE_IMMED;
-	for (Key *k2 = unit->keys; k2; k2 = k2->next) {
-		if (k2->aino->uniq == k->aino->uniq) {
-			if (k2 == k)
-				continue;
-			for (struct lockrecord *lr = k2->record; lr; lr = lr->next) {
-				bool exclusive2 = lr->mode == REC_EXCLUSIVE || lr->mode == REC_EXCLUSIVE_IMMED;
-				if (exclusive || exclusive2) {
-					uae_u64 a1 = pos;
-					uae_u64 a2 = pos + len;
-					uae_u64 b1 = lr->pos;
-					uae_u64 b2 = lr->pos + lr->len;
-					if (len && lr->len) {
-						bool hit = (a1 >= b1 && a1 < b2) || (a2 > b1 && a2 < b2) || (b1 >= a1 && b1 < a2) || (b2 > a1 && b2 < a2);
-						if (hit)
-							return true;
-					}
-				}
-			}
-		}
+	for (struct lockrecord *lr = unit->lockrecords; lr; lr = lr->next) {
+		// only held records block, and never those of the same file handle
+		if (lr->waiting || lr->uniq_aino != lrcheck->uniq_aino || lr->uniq_fh == lrcheck->uniq_fh)
+			continue;
+		if (!record_exclusive(lr->mode) && !record_exclusive(lrcheck->mode))
+			continue;
+		if (lr->len && lrcheck->len
+			&& (lrcheck->pos >= lr->pos ? lrcheck->pos - lr->pos < lr->len : lr->pos - lrcheck->pos < lrcheck->len))
+			return true;
 	}
 	return false;
 }
 
-static void record_timeout(TrapContext *ctx, Unit *unit)
+// Answers a waiting request. Its packet results are written only here.
+static void record_reply(TrapContext *ctx, Unit *unit, struct lockrecord *lr, uae_u32 res1, uae_u32 res2)
 {
-	bool retry = true;
-	while (retry) {
-		retry = false;
-		struct lockrecord *prev = NULL;
-		for (struct lockrecord *lr = unit->waitingrecords; lr; lr = lr->next) {
-			lr->timeout--;
-			if (lr->timeout == 0) {
-				Key *k = lookup_key (unit, GET_PCK_ARG1 (lr->packet));
-				PUT_PCK_RES1 (lr->packet, DOS_FALSE);
-				PUT_PCK_RES2 (lr->packet, ERROR_LOCK_TIMEOUT);
-				// mark packet as complete
-				trap_put_long(ctx, lr->msg + 4, 0xfffffffe);
-				uae_Signal (get_long(unit->volume + 176 - 32), 1 << 13);
-				if (prev)
-					prev->next = lr->next;
-				else
-					unit->waitingrecords = lr->next;
-				write_log (_T("queued record timed out '%s',%lld,%lld,%d,%d\n"), k ? k->aino->nname : _T("NULL"), lr->pos, lr->len, lr->mode, lr->timeout);
-				xfree (lr);
-				retry = true;
-				break;
-			}
-			prev = lr;
+	lr->waiting = false;
+	PUT_PCK_DIRECT_RES1(lr->packet, res1, ctx);
+	PUT_PCK_DIRECT_RES2(lr->packet, res2, ctx);
+	// filesys.asm replies messages marked -2 when this signal wakes it
+	trap_put_long(ctx, lr->msg + 4, 0xfffffffe);
+	uae_Signal(get_long(unit->volume + 176 - 32), 1 << 13);
+}
+
+// Grants, oldest first, the waiting requests that no held record blocks.
+static void record_check_waiting(TrapContext *ctx, Unit *unit)
+{
+	for (struct lockrecord *lr = unit->lockrecords; lr; lr = lr->next) {
+		if (lr->waiting && !record_collides(unit, lr)) {
+			TRACE_RECORD((_T("Queued record granted %x (%x), %llu, %llu, %d\n"),
+				lr->uniq_fh, lr->uniq_aino, lr->pos, lr->len, lr->mode));
+			record_reply(ctx, unit, lr, DOS_TRUE, 0);
 		}
 	}
 }
 
-static void record_check_waiting(TrapContext *ctx, Unit *unit)
+static void record_timeout(TrapContext *ctx, Unit *unit)
 {
-	bool retry = true;
-	while (retry) {
-		retry = false;
-		struct lockrecord *prev = NULL;
-		for (struct lockrecord *lr = unit->waitingrecords; lr; lr = lr->next) {
-			Key *k = lookup_key (unit, GET_PCK_ARG1 (lr->packet));
-			if (!k || !record_hit (unit, k, lr->pos, lr->len, lr->mode)) {
-				if (prev)
-					prev->next = lr->next;
-				else
-					unit->waitingrecords = lr->next;
-				write_log (_T("queued record released '%s',%llud,%llu,%d,%d\n"), k->aino->nname, lr->pos, lr->len, lr->mode, lr->timeout);
-				// mark packet as complete
-				trap_put_long(ctx, lr->msg + 4, 0xffffffff);
-				xfree (lr);
-				retry = true;
-				break;
-			}
-			prev = lr;
+	// Don't block the emulation thread: the filesystem thread can need it to
+	// complete guest accesses. A busy list only delays the timeout by a frame.
+	if (!unit->lockrecords || uae_sem_trywait(&record_sem))
+		return;
+	struct lockrecord **lrp = &unit->lockrecords;
+	while (*lrp) {
+		struct lockrecord *lr = *lrp;
+		if (lr->waiting && --lr->timeout == 0) {
+			TRACE_RECORD((_T("Queued record timed out %x (%x), %llu, %llu, %d\n"),
+				lr->uniq_fh, lr->uniq_aino, lr->pos, lr->len, lr->mode));
+			record_reply(ctx, unit, lr, DOS_FALSE, ERROR_LOCK_TIMEOUT);
+			*lrp = lr->next;
+			xfree(lr);
+		} else {
+			lrp = &lr->next;
 		}
 	}
+	uae_sem_post(&record_sem);
+}
+
+// Drops the records of a closing file handle. Its waiting requests fail.
+static void record_release_key(TrapContext *ctx, Unit *unit, Key *k)
+{
+	if (!unit->lockrecords)
+		return;
+	uae_sem_wait(&record_sem);
+	struct lockrecord **lrp = &unit->lockrecords;
+	while (*lrp) {
+		struct lockrecord *lr = *lrp;
+		if (lr->uniq_fh == k->uniq) {
+			if (lr->waiting)
+				record_reply(ctx, unit, lr, DOS_FALSE, ERROR_RECORD_NOT_LOCKED);
+			*lrp = lr->next;
+			xfree(lr);
+		} else {
+			lrp = &lr->next;
+		}
+	}
+	record_check_waiting(ctx, unit);
+	uae_sem_post(&record_sem);
+}
+
+// Returns -1 when the request is queued and must not be replied yet.
+static int record_lock(Unit *unit, dpacket *packet, Key *k, uae_u64 pos, uae_u64 len, uae_u32 mode, uae_u32 timeout, uae_u32 msg)
+{
+	TRACE_RECORD((_T("ACTION_LOCK_RECORD('%s', %x (%x), %llu, %llu, %d, %d)\n"),
+		k->aino->nname, k->uniq, k->aino->uniq, pos, len, mode, timeout));
+
+	if (mode > REC_SHARED_IMMED) {
+		PUT_PCK_RES1(packet, DOS_FALSE);
+		PUT_PCK_RES2(packet, ERROR_OBJECT_WRONG_TYPE);
+		TRACE_RECORD((_T("-> Invalid mode\n")));
+		return 1;
+	}
+	if (mode == REC_EXCLUSIVE_IMMED || mode == REC_SHARED_IMMED)
+		timeout = 0;
+
+	struct lockrecord *lr = xcalloc(struct lockrecord, 1);
+	if (!lr) {
+		PUT_PCK_RES1(packet, DOS_FALSE);
+		PUT_PCK_RES2(packet, ERROR_NO_FREE_STORE);
+		return 1;
+	}
+	lr->uniq_fh = k->uniq;
+	lr->uniq_aino = k->aino->uniq;
+	lr->packet = packet->packet_addr;
+	lr->pos = pos;
+	lr->len = len;
+	lr->mode = mode;
+	if (timeout) {
+		const double frames = timeout * vblank_hz / 50;
+		lr->timeout = frames > 0x7fffffff ? 0x7fffffff : frames < 1 ? 1 : (uae_u32)frames;
+	}
+	lr->msg = msg;
+
+	uae_sem_wait(&record_sem);
+	if (record_collides(unit, lr)) {
+		if (!lr->timeout || !msg) {
+			uae_sem_post(&record_sem);
+			xfree(lr);
+			PUT_PCK_RES1(packet, DOS_FALSE);
+			PUT_PCK_RES2(packet, ERROR_LOCK_COLLISION);
+			TRACE_RECORD((_T("-> ERROR_LOCK_COLLISION\n")));
+			return 1;
+		}
+		TRACE_RECORD((_T("-> Collision, timeout=%d\n"), timeout));
+		lr->waiting = true;
+	} else {
+		PUT_PCK_RES1(packet, DOS_TRUE);
+		TRACE_RECORD((_T("-> OK\n")));
+	}
+	const int ret = lr->waiting ? -1 : 1;
+	struct lockrecord **lrp = &unit->lockrecords;
+	while (*lrp)
+		lrp = &(*lrp)->next;
+	*lrp = lr;
+	uae_sem_post(&record_sem);
+	return ret;
+}
+
+static void record_free(TrapContext *ctx, Unit *unit, dpacket *packet, Key *k, uae_u64 pos, uae_u64 len)
+{
+	TRACE_RECORD((_T("ACTION_FREE_RECORD('%s', %x (%x), %llu, %llu)\n"),
+		k->aino->nname, k->uniq, k->aino->uniq, pos, len));
+
+	uae_sem_wait(&record_sem);
+	for (struct lockrecord **lrp = &unit->lockrecords; *lrp; lrp = &(*lrp)->next) {
+		struct lockrecord *lr = *lrp;
+		if (!lr->waiting && lr->uniq_fh == k->uniq && lr->pos == pos && lr->len == len) {
+			*lrp = lr->next;
+			xfree(lr);
+			record_check_waiting(ctx, unit);
+			uae_sem_post(&record_sem);
+			PUT_PCK_RES1(packet, DOS_TRUE);
+			TRACE_RECORD((_T("-> OK\n")));
+			return;
+		}
+	}
+	uae_sem_post(&record_sem);
+	TRACE_RECORD((_T("-> ERROR_RECORD_NOT_LOCKED\n")));
+	PUT_PCK_RES1(packet, DOS_FALSE);
+	PUT_PCK_RES2(packet, ERROR_RECORD_NOT_LOCKED);
 }
 
 static int action_lock_record(TrapContext *ctx, Unit *unit, dpacket *packet, uae_u32 msg)
@@ -4564,48 +4652,12 @@ static int action_lock_record(TrapContext *ctx, Unit *unit, dpacket *packet, uae
 	uae_u32 mode = GET_PCK_ARG4 (packet);
 	uae_u32 timeout = GET_PCK_ARG5 (packet);
 
-	bool exclusive = mode == REC_EXCLUSIVE || mode == REC_EXCLUSIVE_IMMED;
-
-	write_log (_T("action_lock_record('%s',%d,%d,%d,%d)\n"), k ? k->aino->nname : _T("null"), pos, len, mode, timeout);
-
-	if (!k || mode > REC_SHARED_IMMED) {
+	if (!k) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_WRONG_TYPE);
 		return 1;
 	}
-
-	if (mode == REC_EXCLUSIVE_IMMED || mode == REC_SHARED_IMMED)
-		timeout = 0;
-
-	if (record_hit (unit, k, pos, len, mode)) {
-		if (timeout && msg) {
-			// queue it and do not reply
-			struct lockrecord *lr = new_record (packet, pos, len, mode, timeout, msg);
-			if (unit->waitingrecords) {
-				lr->next = unit->waitingrecords;
-				unit->waitingrecords = lr;
-			} else {
-				unit->waitingrecords = lr;
-			}
-			write_log (_T("-> collision, timeout queued\n"));
-			return -1;
-		}
-		PUT_PCK_RES1 (packet, DOS_FALSE);
-		PUT_PCK_RES2 (packet, ERROR_LOCK_COLLISION);
-		write_log (_T("-> ERROR_LOCK_COLLISION\n"));
-		return 1;
-	}
-
-	struct lockrecord *lr = new_record (packet, pos, len, mode, timeout, 0);
-	if (k->record) {
-		lr->next = k->record;
-		k->record = lr;
-	} else {
-		k->record = lr;
-	}
-	PUT_PCK_RES1 (packet, DOS_TRUE);
-	write_log (_T("-> OK\n"));
-	return 1;
+	return record_lock(unit, packet, k, pos, len, mode, timeout, msg);
 }
 
 static void action_free_record(TrapContext *ctx, Unit *unit, dpacket *packet)
@@ -4614,31 +4666,12 @@ static void action_free_record(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uae_u32 pos = GET_PCK_ARG2 (packet);
 	uae_u32 len = GET_PCK_ARG3 (packet);
 
-	write_log (_T("action_free_record('%s',%d,%d)\n"), k ? k->aino->nname : _T("null"), pos, len);
-
 	if (!k) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_WRONG_TYPE);
 		return;
 	}
-
-	struct lockrecord *prev = NULL;
-	for (struct lockrecord *lr = k->record; lr; lr = lr->next) {
-		if (lr->pos == pos && lr->len == len) {
-			if (prev)
-				prev->next = lr->next;
-			else
-				k->record = lr->next;
-			xfree (lr);
-			write_log (_T("->OK\n"));
-			record_check_waiting(ctx, unit);
-			PUT_PCK_RES1 (packet, DOS_TRUE);
-			return;
-		}
-	}
-	write_log (_T("-> ERROR_RECORD_NOT_LOCKED\n"));
-	PUT_PCK_RES1 (packet, DOS_FALSE);
-	PUT_PCK_RES2 (packet, ERROR_RECORD_NOT_LOCKED);
+	record_free(ctx, unit, packet, k, pos, len);
 }
 
 #define EXALL_DEBUG 0
@@ -5540,7 +5573,7 @@ static void	action_end(TrapContext *ctx, Unit *unit, dpacket *packet)
 		}
 		if (release_aino_lock(k->aino, _T("ACTION_END")))
 			recycle_aino (unit, k->aino);
-		free_key (unit, k);
+		free_key (ctx, unit, k);
 	}
 	PUT_PCK_RES1 (packet, DOS_TRUE);
 	PUT_PCK_RES2 (packet, 0);
@@ -6209,7 +6242,7 @@ static int relock_do(Unit *unit, a_inode *a1)
 	return wehavekeys;
 }
 
-static void relock_re (Unit *unit, a_inode *a1, a_inode *a2, int failed)
+static void relock_re (TrapContext *ctx, Unit *unit, a_inode *a1, a_inode *a2, int failed)
 {
 	Key *k1, *knext;
 
@@ -6234,7 +6267,7 @@ static void relock_re (Unit *unit, a_inode *a1, a_inode *a2, int failed)
 			}
 			if (k1->fd == NULL) {
 				write_log (_T("relocking failed '%s' -> '%s'\n"), a1->nname, a2->nname);
-				free_key (unit, k1);
+				free_key (ctx, unit, k1);
 			} else {
 				key_seek(k1, k1->file_pos, SEEK_SET);
 			}
@@ -6431,7 +6464,7 @@ static void	action_rename_object(TrapContext *ctx, Unit *unit, dpacket *packet)
 			/* try again... */
 			ret = my_rename (a1->nname, a2->nname);
 			/* restore locks */
-			relock_re (unit, a1, a2, ret == -1 ? 1 : 0);
+			relock_re (ctx, unit, a1, a2, ret == -1 ? 1 : 0);
 			if (ret == -1) {
 				delete_aino (unit, a2);
 				PUT_PCK_RES1 (packet, DOS_FALSE);
@@ -6916,48 +6949,12 @@ static int action_lock_record64(TrapContext *ctx, Unit *unit, dpacket *packet, u
 	uae_u32 mode = GET_PCK_ARG4(packet);
 	uae_u32 timeout = GET_PCK_ARG5(packet);
 
-	bool exclusive = mode == REC_EXCLUSIVE || mode == REC_EXCLUSIVE_IMMED;
-
-	write_log (_T("action_lock_record64('%s',%lld,%lld,%d,%d)\n"), k ? k->aino->nname : _T("null"), pos, len, mode, timeout);
-
-	if (!k || mode > REC_SHARED_IMMED) {
+	if (!k) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_WRONG_TYPE);
 		return 1;
 	}
-
-	if (mode == REC_EXCLUSIVE_IMMED || mode == REC_SHARED_IMMED)
-		timeout = 0;
-
-	if (record_hit (unit, k, pos, len, mode)) {
-		if (timeout && msg) {
-			// queue it and do not reply
-			struct lockrecord *lr = new_record (packet, pos, len, mode, timeout, msg);
-			if (unit->waitingrecords) {
-				lr->next = unit->waitingrecords;
-				unit->waitingrecords = lr;
-			} else {
-				unit->waitingrecords = lr;
-			}
-			write_log (_T("-> collision, timeout queued\n"));
-			return -1;
-		}
-		PUT_PCK_RES1 (packet, DOS_FALSE);
-		PUT_PCK_RES2 (packet, ERROR_LOCK_COLLISION);
-		write_log (_T("-> ERROR_LOCK_COLLISION\n"));
-		return 1;
-	}
-
-	struct lockrecord *lr = new_record(packet, pos, len, mode, timeout, 0);
-	if (k->record) {
-		lr->next = k->record;
-		k->record = lr;
-	} else {
-		k->record = lr;
-	}
-	PUT_PCK_RES1 (packet, DOS_TRUE);
-	write_log (_T("-> OK\n"));
-	return 1;
+	return record_lock(unit, packet, k, pos, len, mode, timeout, msg);
 }
 
 static void action_free_record64(TrapContext *ctx, Unit *unit, dpacket *packet)
@@ -6966,31 +6963,12 @@ static void action_free_record64(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uae_u64 pos = get_quadp(ctx, GET_PCK_ARG2(packet));
 	uae_u64 len = get_quadp(ctx, GET_PCK_ARG3 (packet));
 
-	write_log (_T("action_free_record('%s',%lld,%lld)\n"), k ? k->aino->nname : _T("null"), pos, len);
-
 	if (!k) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_WRONG_TYPE);
 		return;
 	}
-
-	struct lockrecord *prev = NULL;
-	for (struct lockrecord *lr = k->record; lr; lr = lr->next) {
-		if (lr->pos == pos && lr->len == len) {
-			if (prev)
-				prev->next = lr->next;
-			else
-				k->record = lr->next;
-			xfree (lr);
-			write_log (_T("->OK\n"));
-			record_check_waiting(ctx, unit);
-			PUT_PCK_RES1 (packet, DOS_TRUE);
-			return;
-		}
-	}
-	write_log (_T("-> ERROR_RECORD_NOT_LOCKED\n"));
-	PUT_PCK_RES1 (packet, DOS_FALSE);
-	PUT_PCK_RES2 (packet, ERROR_RECORD_NOT_LOCKED);
+	record_free(ctx, unit, packet, k, pos, len);
 }
 
 /* We don't want multiple interrupts to be active at the same time. I don't
@@ -7366,7 +7344,9 @@ static int filesys_iteration(UnitInfo *ui)
 		PUT_PCK_RES1 (&packet, DOS_FALSE);
 		PUT_PCK_RES2 (&packet, ERROR_ACTION_NOT_KNOWN);
 	}
-	writedpacket(ctx, &packet);
+	// A queued ACTION_LOCK_RECORD can already have been answered by filesys_vsync().
+	if (ret >= 0)
+		writedpacket(ctx, &packet);
 
 	trapmd md2[] = {
 		{ TRAPCMD_PUT_LONG, { msg + 4, 0xffffffff } },
@@ -7375,12 +7355,12 @@ static int filesys_iteration(UnitInfo *ui)
 	};
 	struct trapmd *mdp;
 	int mdcnt;
+	/* Mark the packet as processed for the list scan in the assembly code. */
 	if (ret >= 0) {
 		mdp = &md2[0];
 		mdcnt = 3;
-		/* Mark the packet as processed for the list scan in the assembly code. */
-		//trap_put_long(ctx, msg + 4, 0xffffffff);
 	} else {
+		// Async packet, do not mark packet as processed yet.
 		mdp = &md2[1];
 		mdcnt = 2;
 	}
@@ -7552,11 +7532,11 @@ void filesys_free_handles (void)
 		}
 		u->keys = NULL;
 		struct lockrecord *lrnext;
-		for (struct lockrecord *lr = u->waitingrecords; lr; lr = lrnext) {
+		for (struct lockrecord *lr = u->lockrecords; lr; lr = lrnext) {
 			lrnext = lr->next;
 			xfree (lr);
 		}
-		u->waitingrecords = NULL;
+		u->lockrecords = NULL;
 		free_all_ainos (u, &u->rootnode);
 		u->rootnode.next = u->rootnode.prev = &u->rootnode;
 		u->aino_cache_size = 0;
@@ -9609,6 +9589,7 @@ void filesys_cleanup(void)
 	destroy_comm_pipe(&shellexecute_pipe);
 	uae_sem_destroy(&singlethread_int_sem);
 	uae_sem_destroy(&shellexec_sem);
+	uae_sem_destroy(&record_sem);
 	shell_execute_data = 0;
 	free_shellexecute();
 }
@@ -9628,6 +9609,8 @@ void filesys_install (void)
 		uae_sem_init(&singlethread_int_sem, 0, 1);
 	if (!shellexec_sem)
 		uae_sem_init(&shellexec_sem, 0, 1);
+	if (!record_sem)
+		uae_sem_init(&record_sem, 0, 1);
 	init_comm_pipe(&shellexecute_pipe, 100, 1);
 
 	ROM_filesys_resname = ds_ansi ("UAEfs.resource");
