@@ -1095,17 +1095,64 @@ static void test_alternation_inside_a_larger_base_settles()
 	}
 }
 
-static void test_transition_does_not_delay_the_wait()
+// Windows that each stay longer than half the wait must not be taken for one
+// lasting window, even when a whole half of a wait sees only one of them.
+static void test_slow_alternation_stays_covered()
 {
 	AmiberryAutoCropBaseHold hold{};
-	keep_base(hold, base_tall, 60);
-	amiberry_auto_crop_hold_base(hold, base_title, 50);
-	amiberry_auto_crop_hold_base(hold, base_tall, 50);
-	amiberry_auto_crop_hold_base(hold, base_title, 50);
-	keep_base(hold, base_transition, 4);
-	keep_base(hold, base_tall, 45);
-	expect_base(hold, base_tall, base_tall,
-		"Transition frames are left out of the replacement");
+	keep_base(hold, base_top, 60);
+	for (int frame = 0; frame < 40; frame++) {
+		expect_base(hold, base_middle, base_middle, "The first change is followed");
+	}
+	for (int dwell = 0; dwell < 10; dwell++) {
+		const AmiberryAutoCropRect& window = dwell & 1 ? base_middle : base_top;
+		for (int frame = 0; frame < 40; frame++) {
+			expect_base(hold, window, base_both, "Windows taking turns stay covered");
+		}
+	}
+}
+
+// A window that stays longer than the wait is followed, and the changes after it
+// are no longer alternation.
+static void test_dwell_longer_than_the_wait_is_followed()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_top, 60);
+	amiberry_auto_crop_hold_base(hold, base_middle, 50);
+	// The frame that starts the union, then 49 of the wait.
+	for (int frame = 0; frame < 50; frame++) {
+		expect_base(hold, base_top, base_both, "The wait has not passed");
+	}
+	for (int frame = 50; frame < 60; frame++) {
+		expect_base(hold, base_top, base_top, "A lasting window is followed");
+	}
+	for (int frame = 0; frame < 60; frame++) {
+		expect_base(hold, base_middle, base_middle, "The next change is followed");
+	}
+	for (int frame = 0; frame < 60; frame++) {
+		expect_base(hold, base_top, base_top, "And the one after it");
+	}
+}
+
+// While alternating, a screen transition can make the shrink take two steps.
+static void test_transition_while_alternating_shrinks_in_two_steps()
+{
+	static constexpr AmiberryAutoCropRect base_full = { 0, 0, 640, 512 };
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_full, 60);
+	amiberry_auto_crop_hold_base(hold, base_top, 50);
+	amiberry_auto_crop_hold_base(hold, base_full, 50);
+	for (int frame = 0; frame < 4; frame++) {
+		expect_base(hold, base_middle, base_full, "The transition waits");
+	}
+	for (int frame = 0; frame < 45; frame++) {
+		expect_base(hold, base_top, base_full, "The wait has not passed");
+	}
+	expect_base(hold, base_top, base_both, "First step covers the transition");
+	for (int frame = 0; frame < 49; frame++) {
+		expect_base(hold, base_top, base_both, "The second wait has not passed");
+	}
+	expect_base(hold, base_top, base_top, "Second step follows the window");
 }
 
 static void test_frames_without_a_window_and_resets()
@@ -1263,7 +1310,9 @@ int main()
 	test_alternating_nested_bases_hold_the_larger();
 	test_alternating_bases_hold_their_union();
 	test_alternation_inside_a_larger_base_settles();
-	test_transition_does_not_delay_the_wait();
+	test_slow_alternation_stays_covered();
+	test_dwell_longer_than_the_wait_is_followed();
+	test_transition_while_alternating_shrinks_in_two_steps();
 	test_frames_without_a_window_and_resets();
 	return failures == 0 ? 0 : 1;
 }

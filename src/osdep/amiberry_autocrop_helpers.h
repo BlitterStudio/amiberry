@@ -1030,16 +1030,18 @@ static inline void amiberry_auto_crop_ignore_growth_inside_window(
 // frames: a program alternating between windows (Warlock's Quest's intro shows
 // 100 and 200 line screens in turn). While it alternates, the base grows to cover
 // every window at once, and gives way to a smaller one only after the window has
-// stayed inside it for hold_frames frames. That replacement covers the windows of
-// the second half of the wait, leaving out the frames of a screen transition.
-// Three or more windows that never return to the previous one are all followed.
+// stayed inside it for hold_frames frames. That replacement covers every window
+// of the wait, and ends the alternation only if they were all the same: windows
+// still taking turns stay covered. A screen transition seen while alternating can
+// make the shrink take two steps. Three or more windows that never return to the
+// previous one are all followed.
 struct AmiberryAutoCropBaseHold {
 	AmiberryAutoCropRect held;
 	AmiberryAutoCropRect previous; // held before the last change
 	AmiberryAutoCropRect smaller;
 	int unsteady_frames; // left until the held base counts as steady
 	int smaller_frames;
-	bool smaller_mixed; // the second half of the wait saw more than one window
+	bool smaller_mixed; // the wait saw more than one window
 	bool alternating;
 };
 
@@ -1093,11 +1095,7 @@ static inline AmiberryAutoCropRect amiberry_auto_crop_hold_base(
 		hold.smaller_frames = 0;
 		return hold.held;
 	}
-	const int skipped = hold_frames / 2;
-	if (++hold.smaller_frames <= skipped) {
-		return hold.held;
-	}
-	if (hold.smaller_frames == skipped + 1) {
+	if (++hold.smaller_frames == 1) {
 		hold.smaller = base;
 		hold.smaller_mixed = false;
 	} else if (!amiberry_auto_crop_rect_same(hold.smaller, base)) {
