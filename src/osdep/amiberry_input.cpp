@@ -195,12 +195,8 @@ void amiberry_end_content_custom_controls()
 			write_log("Custom controls of the game for port %d wait for a joystick\n", i);
 		}
 	}
-	if (!content_custom_mappings.empty()) {
-		// The joysticks hold the lines now; a port mapping kept from before
-		// would hide them.
-		preserved_port_joystick_custom_mappings = {};
+	if (changed)
 		inputdevice_config_change();
-	}
 }
 
 void amiberry_revert_content_custom_controls()

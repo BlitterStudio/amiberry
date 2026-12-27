@@ -1941,7 +1941,6 @@ void set_booter_drives(uae_prefs* prefs, const char* filepath)
 	}
 }
 
-#ifdef __ANDROID__
 // True when the configuration file loaded into prefs carries an explicit option
 // line. Mirrors cfgfile's all_lines lookup: every parsed (known or unknown)
 // option of the loaded file is listed there.
@@ -1953,7 +1952,21 @@ static bool loaded_config_has_option(const uae_prefs* prefs, const TCHAR* option
 	}
 	return false;
 }
-#endif
+
+// The game database's custom controls, for the joysticks [prefs]'s ports name
+// now. A control the game's own configuration names is left to it.
+static void apply_database_custom_controls(uae_prefs* prefs, const std::vector<std::string>& lines)
+{
+	if (lines.empty())
+		return;
+	amiberry_begin_content_custom_controls();
+	for (const auto& line : lines)
+	{
+		if (!config_loaded || !loaded_config_has_option(prefs, line.substr(0, line.find('=')).c_str()))
+			parse_cfg_line(prefs, line);
+	}
+	amiberry_end_content_custom_controls();
+}
 
 // Diagnostic early-exit modes (--dump-config) resolve WHDLoad preferences
 // through whdload_auto_prefs() without preparing the host for a real boot:
@@ -2110,6 +2123,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 		write_log("WHDBooter - %s found. Loading Config for WHDLoad options.\n", uae_config.c_str());
 		target_cfgfile_load(prefs, uae_config.c_str(), CONFIG_TYPE_DEFAULT, 0);
 		config_loaded = true;
+		apply_database_custom_controls(prefs, custom_controls);
 		whdload_prefs.manual_crop = prefs->gfx_manual_crop && !prefs->gfx_auto_crop;
 		reconcile_auto_detected_slave();
 	}
@@ -2315,15 +2329,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	// APPLY THE SETTINGS FOR MOUSE/JOYSTICK ETC
 	write_log("WHDBooter - Host: setting up controllers\n");
 	set_input_settings(prefs, game_detail, is_cd32);
-	if (!custom_controls.empty())
-	{
-		amiberry_begin_content_custom_controls();
-		for (const auto& line : custom_controls)
-		{
-			parse_cfg_line(prefs, line);
-		}
-		amiberry_end_content_custom_controls();
-	}
+	apply_database_custom_controls(prefs, custom_controls);
 
 	//  SET THE GAME COMPATIBILITY SETTINGS
 	// BLITTER, SPRITES, MEMORY, JIT, BIG CPU ETC
