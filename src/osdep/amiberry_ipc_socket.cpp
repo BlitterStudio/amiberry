@@ -34,6 +34,7 @@
 #include "debug.h"
 #include "gdb_server.h"
 #endif
+#include <charconv>
 #include <dirent.h>
 
 #include <array>
@@ -45,6 +46,7 @@
 #include <map>
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 #include <cctype>
 #include <chrono>
 #include <mutex>
@@ -70,6 +72,11 @@
 // Constants used by AmigaOS
 #define EXEC_BASE 4					// This is the only absolute address in AmigaOS
 
+// Longest block READ_MEM_BLOCK returns. Writes are bounded by the request line.
+static constexpr uint32_t IPC_MAX_MEM_BLOCK = 64 * 1024;
+// Longest segment list GET_PROCESS_HUNKS follows before it calls it corrupt.
+static constexpr size_t IPC_MAX_SEGMENTS = 4096;
+
 // Various AmigaOS structure members used to read some runtime process info
 // We add this to an unnamed namespace to enforce internal linkage
 namespace
@@ -77,6 +84,7 @@ namespace
 	enum ExecBase {
 		ThisTask = 276,					// Pointer to current task (readable)
 
+		ChkBase = 38,					// Complement of the ExecBase pointer
 		SysStkUpper = 58,				// System stack base (upper bound)
 		SysStkLower = 54,				// Top of system stack (lower bound)
 	};
@@ -1063,6 +1071,53 @@ static std::string HandleWriteMem(const std::vector<std::string>& args)
 	return make_response(true);
 }
 
+// A whole argument as an unsigned 32-bit number: decimal, hexadecimal with
+// 0x, or octal with a leading 0, the bases READ_MEM accepts.
+static bool parse_u32(const std::string& text, uint32_t& value)
+{
+	const char* first = text.data();
+	const char* const last = first + text.size();
+	int base = 10;
+	if (text.size() > 2 && first[0] == '0' && (first[1] == 'x' || first[1] == 'X')) {
+		base = 16;
+		first += 2;
+	} else if (text.size() > 1 && first[0] == '0') {
+		base = 8;
+		first += 1;
+	}
+	const auto [end, error] = std::from_chars(first, last, value, base);
+	return error == std::errc() && end == last;
+}
+
+// Pairs of hex digits, one pair per byte.
+static bool parse_hex_bytes(const std::string& text, std::vector<uae_u8>& bytes)
+{
+	if (text.size() & 1)
+		return false;
+	bytes.resize(text.size() / 2);
+	const char* pair = text.data();
+	for (uae_u8& byte : bytes) {
+		const auto [end, error] = std::from_chars(pair, pair + 2, byte, 16);
+		if (error != std::errc() || end != pair + 2)
+			return false;
+		pair += 2;
+	}
+	return true;
+}
+
+// Where byte `index` of a block lies, relative to its address, when `modulo`
+// bytes are skipped after every `width` bytes. A width of 0 means no skips.
+static uae_u64 block_offset(uint32_t index, uint32_t width, uint32_t modulo)
+{
+	return index + (width ? static_cast<uae_u64>(index / width) * modulo : 0);
+}
+
+// True if a block of `size` bytes does not run past the 32-bit address space.
+static bool block_fits(uint32_t addr, uint32_t size, uint32_t width, uint32_t modulo)
+{
+	return addr + block_offset(size - 1, width, modulo) <= 0xffffffffULL;
+}
+
 static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 {
 	cpu_thread_guard cpu_guard;
@@ -1071,43 +1126,29 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 	}
 	const auto nb_of_args = args.size();
 	if (nb_of_args != 2 && nb_of_args != 4) {
-		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size> <width> <modulo>"});
+		return make_response(false, {"Usage: READ_MEM_BLOCK <address> <size> [<width> <modulo>]"});
 	}
 
-	uint32_t addr, modulo, size, width;
-	try {
-		addr = std::stoul(args[0], nullptr, 0);
-		size = std::stoi(args[1]);
-
-		if (nb_of_args == 4) {
-			width = std::stoi(args[2]);
-			if (width == 0) {
-				throw std::invalid_argument("");
-			}
-			modulo = std::stoi(args[3]);
-		}
-		else {
-			width = 0;
-			modulo = 0;
-		}
-	} catch (const std::exception& e) {
+	uint32_t addr, size, width = 0, modulo = 0;
+	if (!parse_u32(args[0], addr) || !parse_u32(args[1], size)
+		|| (nb_of_args == 4 && (!parse_u32(args[2], width) || width == 0 || !parse_u32(args[3], modulo)))) {
 		return make_response(false, {"Invalid address, size, width or modulo"});
 	}
+	if (size == 0 || size > IPC_MAX_MEM_BLOCK) {
+		return make_response(false, {"Invalid size (1 to " + std::to_string(IPC_MAX_MEM_BLOCK) + ")"});
+	}
+	if (!block_fits(addr, size, width, modulo)) {
+		return make_response(false, {"Block runs past the end of the address space"});
+	}
 
-	char buf[32];
+	static constexpr char hex[] = "0123456789abcdef";
 	std::string response;
-
-	const auto *memory = get_real_address_debug(addr);
-	auto width_left = width;
-
-	for (int i = 0; i < size; ++i) {
-		snprintf(buf, sizeof(buf), "%02x", *memory++);
-		response.append(buf);
-
-		if (modulo != 0 && --width_left == 0) {
-			memory += modulo;
-			width_left = width;
-		}
+	response.reserve(size * 2);
+	for (uint32_t i = 0; i < size; ++i) {
+		// Through the memory banks, like READ_MEM: never a host pointer.
+		const auto value = static_cast<uae_u8>(get_byte(static_cast<uaecptr>(addr + block_offset(i, width, modulo))));
+		response += hex[value >> 4];
+		response += hex[value & 15];
 	}
 
 	return make_response(true, {response});
@@ -1117,87 +1158,42 @@ static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 {
 	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
-		std::cout << "IPC: Received WRITE_MEM_BLOCK " << std::endl;
+		std::cout << "IPC: Received WRITE_MEM_BLOCK" << std::endl;
 	}
 
 	const auto nb_of_args = args.size();
 	if (nb_of_args != 2 && nb_of_args != 4 && nb_of_args != 5) {
-		return make_response(false, {"Usage: WRITE_MEM_BLOCK address hex_values_block <width> <modulo> <mask>"});
+		return make_response(false, {"Usage: WRITE_MEM_BLOCK <address> <hex> [<width> <modulo> [<mask>]]"});
 	}
 
-	try {
-		const auto addr = std::stoul(args[0], nullptr, 0);
-		auto *memory = get_real_address_debug(addr);
+	// Everything is checked before the first byte is written.
+	uint32_t addr, width = 0, modulo = 0;
+	if (!parse_u32(args[0], addr)
+		|| (nb_of_args >= 4 && (!parse_u32(args[2], width) || width == 0 || !parse_u32(args[3], modulo)))) {
+		return make_response(false, {"Invalid address, width or modulo"});
+	}
+	std::vector<uae_u8> data, mask;
+	if (!parse_hex_bytes(args[1], data) || data.empty()) {
+		return make_response(false, {"Invalid data (two hex digits per byte)"});
+	}
+	if (nb_of_args == 5 && !parse_hex_bytes(args[4], mask)) {
+		return make_response(false, {"Invalid mask (two hex digits per byte)"});
+	}
+	const auto size = static_cast<uint32_t>(data.size());
+	if (!block_fits(addr, size, width, modulo)) {
+		return make_response(false, {"Block runs past the end of the address space"});
+	}
 
-		const auto& values_block = args[1];
-		if (const auto nb_of_values = values_block.size(); nb_of_values == 0 || nb_of_values & 1) {
-			make_response(false, {"WRITE_MEM_BLOCK requires entire bytes for hex input values."});
-		}
-
-		char value[3];
-		value[2] = '\0';
-
-		uint32_t modulo, width;
-		std::vector<std::byte> mask;
-
-		if (nb_of_args >= 4) {
-			width = std::stoi(args[2]);
-			if (width == 0) {
-				make_response(false, {"WRITE_MEM_BLOCK requires a non-zero width."});
-			}
-
-			modulo = std::stoi(args[3]);
-
-			if (nb_of_args == 5) {
-				const auto& mask_source = args[4];
-				if (auto mask_source_size = mask_source.length(); mask_source_size != 0)
-				{
-					if (mask_source_size & 1) {
-						make_response(false, {"WRITE_MEM_BLOCK requires entire bytes for mask values"});
-					}
-
-					auto mask_source_ptr = args[4].c_str();
-					while (*mask_source_ptr != '\0') {
-						value[0] = *mask_source_ptr++;
-						value[1] = *mask_source_ptr++;
-						mask.push_back(static_cast<std::byte>(std::stoul(value, nullptr, 16)));
-					}
-				}
-			}
-		}
-		else {
-			width = 0;
-			modulo = 0;
-		}
-
-		auto width_left = width;
-		auto value_ptr = values_block.c_str();
-		size_t mask_index = 0;
-
-		while (*value_ptr != '\0') {
-			value[0] = *value_ptr++;
-			value[1] = *value_ptr++;
-
-			auto byte_to_write = static_cast<std::byte>(std::stoul(value, nullptr, 16));
-			if (!mask.empty()) {
-				const auto masking_byte = mask[mask_index];
-				mask_index = (mask_index + 1) % mask.size();
-
-				const auto byte_kept = static_cast<std::byte>(*memory) & ~masking_byte;
-				const auto byte_replaced = byte_to_write & masking_byte;
-				*memory++ = static_cast<unsigned char>(byte_kept | byte_replaced);
-			}
-			else {
-				*memory++ = static_cast<unsigned char>(byte_to_write);
-			}
-
-			if (modulo != 0 && --width_left == 0) {
-				memory += modulo;
-				width_left = width;
-			}
-		}
-	} catch (const std::exception& e) {
-		return make_response(false, {"Invalid address, value, width or modulo"});
+	for (uint32_t i = 0; i < size; ++i) {
+		const uae_u8 bits = mask.empty() ? 0xff : mask[i % mask.size()];
+		if (!bits)
+			continue;
+		// Through the memory banks, like WRITE_MEM: ROM stays write protected.
+		const auto target = static_cast<uaecptr>(addr + block_offset(i, width, modulo));
+		uae_u8 value = data[i];
+		if (bits != 0xff)
+			value = static_cast<uae_u8>((get_byte(target) & ~bits) | (value & bits));
+		put_byte(target, value);
 	}
 
 	return make_response(true);
@@ -3768,46 +3764,95 @@ static std::string HandleGetDMAState(const std::vector<std::string>& args)
 	return make_response(true, responses);
 }
 
+// True if [addr, addr + size) is all RAM or ROM, so reading it has no side
+// effects. The size limit keeps the banks' 32-bit range checks from wrapping.
+static bool guest_memory_readable(uaecptr addr, uae_u32 size)
+{
+	return size < 0x40000000
+		&& (get_mem_bank(addr).flags & (ABFLAG_RAM | ABFLAG_ROM | ABFLAG_ROMIN)) != 0
+		&& valid_address(addr, size);
+}
+
+// Reads the BPTR stored at `field`, which the caller has checked, into `aptr`
+// (0 for a null BPTR). False if it does not point at `size` bytes of memory.
+static bool read_bptr(uaecptr field, uae_u32 size, uaecptr& aptr)
+{
+	const uae_u32 bptr = get_long(field);
+	aptr = bptr << 2;
+	return bptr == 0 || (bptr < 0x40000000 && guest_memory_readable(aptr, size));
+}
+
+// The process exec is running, or 0 if there is none: exec has not set itself
+// up, or the current task is not a process.
+static uaecptr current_process()
+{
+	if (!guest_memory_readable(EXEC_BASE, 4))
+		return 0;
+	const uaecptr execbase = get_long(EXEC_BASE);
+	if (!execbase || (execbase & 1) || !guest_memory_readable(execbase, ExecBase::ThisTask + 4)
+		|| get_long(execbase + ExecBase::ChkBase) != ~execbase)
+		return 0;
+	const uaecptr task = get_long(execbase + ExecBase::ThisTask);
+	if (!task || (task & 1) || !guest_memory_readable(task, Process::pr_CLI + 4)
+		|| get_byte(task + Node::ln_Type) != NodeType::NT_PROCESS)
+		return 0;
+	return task;
+}
+
 static std::string HandleGetProcessHunks(const std::vector<std::string>& args)
 {
-	auto BPTR2APTR = [](auto bptr) { return bptr << 2; };
-
+	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received GET_PROCESS_HUNKS" << std::endl;
 	}
 
 	std::vector<std::string> responses;
 
-    // This code is adapted from debug() in debug.cpp
-	uaecptr execbase = get_long_debug(EXEC_BASE);
-	uaecptr activetask = get_long_debug(execbase + ExecBase::ThisTask);
+	// This code is adapted from debug() in debug.cpp
+	const uaecptr process = current_process();
+	if (!process)
+		return make_response(true, responses);
 
-	if (get_byte_debug(activetask + Node::ln_Type) == NodeType::NT_PROCESS) {
-		uaecptr seglist = 0;
+	uaecptr cli, seglist = 0;
+	if (!read_bptr(process + Process::pr_CLI, CommandLineInterface::cli_Module + 4, cli))
+		return make_response(false, {"Invalid CLI pointer"});
+	if (cli) {
+		// If the current task was launched from the CLI then the process is the CLI itself.
+		// Therefore we get to the segment list of the launched program by reading cli_Module
+		// In this case, pr_SegList below relates to the CLI itself and not the launched program.
+		if (!read_bptr(cli + CommandLineInterface::cli_Module, 4, seglist))
+			return make_response(false, {"Invalid segment list"});
+	} else {
+		// Otherwise this is a process created directly via CreateProc()/CreateNewProc()
+		// (launched from Workbench or by another program, with no CLI involved)
+		uaecptr array_of_seglists;
+		if (!read_bptr(process + Process::pr_SegList, ArrayOfSegLists::asl_Prog_SegList + 4, array_of_seglists)
+			|| (array_of_seglists
+				&& !read_bptr(array_of_seglists + ArrayOfSegLists::asl_Prog_SegList, 4, seglist)))
+			return make_response(false, {"Invalid segment list"});
+	}
 
-		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
-		if (cli) {
-            // If the current task was launched from the CLI then the process is the CLI itself.
-            // Therefore we get to the segment list of the launched program by reading cli_Module
-			// In this case, pr_SegList below relates to the CLI itself and not the launched program.
-			seglist = BPTR2APTR(get_long_debug(cli + CommandLineInterface::cli_Module));
-		} else {
-            // Otherwise this is a process created directly via CreateProc()/CreateNewProc()
-            // (launched from Workbench or by another program, with no CLI involved)
-			uaecptr array_of_seglists = BPTR2APTR(get_long_debug(activetask + Process::pr_SegList));
-			seglist = BPTR2APTR(get_long_debug(array_of_seglists + ArrayOfSegLists::asl_Prog_SegList));
-		}
+	std::unordered_set<uaecptr> visited;
+	char buf[32];
+	while (seglist) {
+		if (visited.size() == IPC_MAX_SEGMENTS || !visited.insert(seglist).second)
+			return make_response(false, {"Invalid segment list"});
 
-		char buf[32];
-		while (seglist) {
-			snprintf(buf, sizeof(buf), "%X", seglist + seg_Data);
-			responses.emplace_back(buf);
+		// The allocation holds its own size, the next-segment BPTR and the hunk.
+		const uaecptr allocation = seglist + Segment::seg_Size;
+		if (!guest_memory_readable(allocation, 4))
+			return make_response(false, {"Invalid segment list"});
+		const uae_u32 allocation_size = get_long(allocation);
+		if (allocation_size < 8 || !guest_memory_readable(allocation, allocation_size))
+			return make_response(false, {"Invalid segment list"});
 
-			snprintf(buf, sizeof(buf), "%d", get_long_debug(seglist + Segment::seg_Size) - 4);
-			responses.emplace_back(buf);
+		snprintf(buf, sizeof(buf), "%X", seglist + seg_Data);
+		responses.emplace_back(buf);
+		snprintf(buf, sizeof(buf), "%u", allocation_size - 8);
+		responses.emplace_back(buf);
 
-			seglist = BPTR2APTR(get_long_debug(seglist + Segment::seg_Next));
-		}
+		if (!read_bptr(seglist + Segment::seg_Next, 4, seglist))
+			return make_response(false, {"Invalid segment list"});
 	}
 
 	return make_response(true, responses);
@@ -3815,30 +3860,46 @@ static std::string HandleGetProcessHunks(const std::vector<std::string>& args)
 
 static std::string HandleGetProcessCommand(const std::vector<std::string>& args)
 {
-	auto BPTR2APTR = [](auto bptr) { return bptr << 2; };
-	auto BSTR2CPPSTR = [](auto bstr) { return std::string(reinterpret_cast<char*>(bstr) + 1, bstr[0]); };
-
+	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received GET_PROCESS_COMMAND" << std::endl;
 	}
 
-	std::vector<std::string> responses;
-
 	// This code is adapted from debug() in debug.cpp
-	uaecptr execbase = get_long_debug(EXEC_BASE);
-	uaecptr activetask = get_long_debug(execbase + ExecBase::ThisTask);
+	const uaecptr process = current_process();
+	if (!process)
+		return make_response(true);
 
-	if (get_byte_debug(activetask + Node::ln_Type) == NodeType::NT_PROCESS) {
-		uaecptr cli = BPTR2APTR(get_long_debug(activetask + Process::pr_CLI));
-		if (cli) {
-			auto command_name_ptr = BPTR2APTR(get_long_debug(cli +
-													  CommandLineInterface::cli_CommandName));
-			auto *command_name = (char*)get_real_address_debug(command_name_ptr);
-			responses.push_back(BSTR2CPPSTR(command_name));
+	uaecptr cli, name = 0;
+	if (!read_bptr(process + Process::pr_CLI, CommandLineInterface::cli_CommandName + 4, cli))
+		return make_response(false, {"Invalid CLI pointer"});
+	if (cli && !read_bptr(cli + CommandLineInterface::cli_CommandName, 1, name))
+		return make_response(false, {"Invalid command name pointer"});
+	if (!name)
+		return make_response(true);
+
+	const uae_u32 length = static_cast<uae_u8>(get_byte(name));
+	if (!length)
+		return make_response(true);
+	if (!guest_memory_readable(name, length + 1))
+		return make_response(false, {"Invalid command name pointer"});
+
+	// The name is ISO-8859-1 guest text. Reply in UTF-8, with control
+	// characters (tab and newline would split the reply) replaced by '?'.
+	std::string command;
+	for (uae_u32 i = 1; i <= length; ++i) {
+		const auto c = static_cast<uae_u8>(get_byte(name + i));
+		if (c < 0x20 || (c >= 0x7f && c < 0xa0)) {
+			command += '?';
+		} else if (c < 0x80) {
+			command += static_cast<char>(c);
+		} else {
+			command += static_cast<char>(0xc0 | (c >> 6));
+			command += static_cast<char>(0x80 | (c & 0x3f));
 		}
 	}
 
-	return make_response(true, responses);
+	return make_response(true, {command});
 }
 
 static std::string HandleHelp(const std::vector<std::string>& args)
@@ -3892,7 +3953,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SEND_MOUSE_ABS_GUARDED <x> <y> <button_mask> <runtime_id> <geometry_revision> <monitor_id> <input_config_revision>");
 	commands.emplace_back("RELEASE_MOUSE_BUTTONS");
 	commands.emplace_back("READ_MEM <addr> <width>, WRITE_MEM <addr> <width> <val>");
-	commands.emplace_back("READ_MEM_BLOCK <addr> <size> <width> <modulo>, WRITE_MEM_BLOCK <addr> <hex values block> <width> <modulo> <mask>");
+	commands.emplace_back("READ_MEM_BLOCK <addr> <size> [<width> <modulo>], WRITE_MEM_BLOCK <addr> <hex> [<width> <modulo> [<mask>]]");
 	commands.emplace_back("SET_AUTOCROP <0|1>, GET_AUTOCROP");
 	commands.emplace_back("INSERT_WHDLOAD <path>, EJECT_WHDLOAD, GET_WHDLOAD");
 #ifdef DEBUGGER
