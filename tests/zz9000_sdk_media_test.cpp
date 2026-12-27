@@ -154,6 +154,12 @@ void run_ffmpeg_media(const char *path, uint32_t video_codec, uint32_t container
 				reply = mailbox.call(0x0b06, request, 16);
 				assert(mailbox.last_status == 0);
 			if (get32(reply + 4) == 3) {
+				// A YUV420P window has no packed bitmap to take the picture.
+				mailbox.sdk.set_overlay(0x03310000, pip_width, pip_height, pip_width, 8,
+					true, true, overlay_geometry);
+				mailbox.call(0x0b08, request, 16, 2); // BUSY
+				mailbox.sdk.set_overlay(0x03310000, pip_width, pip_height, pip_width * 2, 0,
+					true, true, overlay_geometry);
 				mailbox.call(0x0b08, request, 16);
 				before_eof = true;
 				// First profiling snapshot: one frame has been decoded,

@@ -5,8 +5,9 @@
  * 192-byte M2TS packets (a 4-byte timestamp before each); the packet size
  * is found from the sync bytes, and found again after damaged bytes. PAT
  * and PMT select the first program, its first MPEG video stream (stream
- * type 0x01 or 0x02) and its first MPEG audio stream (0x03 or 0x04). The
- * PES packets of those two PIDs are reassembled and written as a Program
+ * type 0x01 or 0x02) and its first MPEG audio stream (0x03 or 0x04). In an
+ * HDMV M2TS a private PES (0x06) starting with an MPEG header fills a
+ * missing one. The PES packets of those two PIDs are reassembled and written as a Program
  * Stream, which the Program Stream decoders (pl_mpeg for MPEG-1, FFmpeg's
  * mpeg demuxer for MPEG-2) read as they read container 1.
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -81,6 +82,9 @@ private:
 	void emit_pes(const std::vector<uint8_t> &pes, bool video,
 	              std::vector<uint8_t> &out);
 	void emit_headers(std::vector<uint8_t> &out);
+	bool holding() const;
+	void release(std::vector<uint8_t> &out);
+	Stream *private_stream(uint16_t pid, const uint8_t *pes, size_t length);
 	void psi_packet(bool pusi, const uint8_t *payload, size_t length);
 	void section_feed(const uint8_t *data, size_t length);
 	void section_done(size_t total);
@@ -98,6 +102,9 @@ private:
 	bool headers_written_ = false;
 	Stream video_, audio_;
 	bool have_pmt_ = false;
+	// HDMV private PIDs that may carry a track, and output waiting for one.
+	std::vector<uint16_t> private_pids_;
+	std::vector<uint8_t> held_;
 	uint16_t pmt_pid_ = no_pid;
 	uint16_t program_ = 0;
 	bool section_open_ = false;

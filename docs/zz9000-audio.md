@@ -50,7 +50,8 @@ drivers use `INTB_PORTS` (bit 3, level 2).
 Use WHDLoad 21 or later with a `WHDLoad.Audio` plugin that includes the
 ZZ9000AX driver, `zz9k.library` 2.44 or later, and a Zorro III ZZ9000.
 Enable INT2 in both the Amiberry configuration and the guest. The card's
-vblank interrupt continues while the game uses the native chipset display.
+vblank interrupt runs at 50 Hz and continues while the game uses the native
+chipset display.
 Point WHDLoad's `Audio` option at a directory with tracks numbered `track01`
 through `track99`. Builds with mpg123 and FFmpeg accept FLAC, 44.1 kHz PCM
 WAV, MP3 and Ogg Vorbis. When files share a track number, the plugin picks
