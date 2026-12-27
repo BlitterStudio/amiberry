@@ -1134,6 +1134,20 @@ static void test_dwell_longer_than_the_wait_is_followed()
 	}
 }
 
+// A smaller window that ends the alternation has been steady for the whole wait,
+// so going back to the larger one afterwards is not alternation.
+static void test_followed_window_counts_as_steady()
+{
+	static constexpr AmiberryAutoCropRect base_inner = { 74, 100, 640, 100 };
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_tall, 60);
+	amiberry_auto_crop_hold_base(hold, base_short, 50);
+	amiberry_auto_crop_hold_base(hold, base_tall, 50);
+	keep_base(hold, base_short, 60);
+	expect_base(hold, base_tall, base_tall, "The way back is followed");
+	expect_base(hold, base_inner, base_inner, "The next change is followed at once");
+}
+
 // While alternating, a screen transition can make the shrink take two steps.
 static void test_transition_while_alternating_shrinks_in_two_steps()
 {
@@ -1312,6 +1326,7 @@ int main()
 	test_alternation_inside_a_larger_base_settles();
 	test_slow_alternation_stays_covered();
 	test_dwell_longer_than_the_wait_is_followed();
+	test_followed_window_counts_as_steady();
 	test_transition_while_alternating_shrinks_in_two_steps();
 	test_frames_without_a_window_and_resets();
 	return failures == 0 ? 0 : 1;

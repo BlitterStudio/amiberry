@@ -1108,9 +1108,11 @@ static inline AmiberryAutoCropRect amiberry_auto_crop_hold_base(
 			hold.previous = hold.held;
 			hold.held = hold.smaller;
 		}
-		// One lasting window ends the alternation; smaller ones taking turns do not.
+		// One lasting window has been steady for the whole wait and ends the
+		// alternation; smaller ones taking turns do neither.
 		if (!hold.smaller_mixed) {
 			hold.alternating = false;
+			hold.unsteady_frames = 0;
 		}
 	}
 	return hold.held;
