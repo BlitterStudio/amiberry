@@ -67,6 +67,13 @@
         </screenshot>
     </screenshots>
     <releases>
+        <release version="8.6.1" date="2026-12-27">
+            <description>
+                <p>Bugfix release with faster emulation: the x86-64 JIT compiles Kickstart ROM code, the ARM64 JIT is faster, AGA with lores output and Android run faster, and an idle Amiga uses much less host CPU. WHDLoad games no longer pause for 3 seconds after every save.</p>
+                <p>Fixes cover vertical centering, auto crop, DblPAL flicker, the CPU speed slider, 68040 FPU exception handling, FPU registers and rounding mode with the JIT and CPU thread, custom controls in analog joystick mode, the master volume shortcuts, print to file, hangs on quit during network calls, and usability on Android TV, iPhone and iPad. There is now a default master volume in Global Settings. The game database's custom controls now apply when a game is started from the Play view or the WHDLoad panel.</p>
+                <p>Includes the latest WinUAE updates, with directory hard drive fixes, QEMU-UAE 11.2.0 for PPC, current ZZ9000 firmware behaviour, an updated game controller database and a bundled game database with 11445 entries.</p>
+            </description>
+        </release>
         <release version="8.6.0" date="2026-12-18">
             <description>
                 <p>On multi-core hosts, 68020 to 68060 configurations set to the fastest CPU speed run the CPU on its own thread. A new Exact FPU core emulates 80-bit precision and works with the ARM64 JIT, 68020 cycle-exact timing matches a real A1200, and FPU instructions take their real time in cycle-exact mode. The interpreter, the x86-64 JIT and cycle-exact AGA rendering are faster.</p>

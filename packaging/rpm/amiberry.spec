@@ -6,7 +6,7 @@
 %global sdl3_image_version 3.2.0
 
 Name:           amiberry
-Version:        %{?amiberry_version}%{!?amiberry_version:8.6.0}
+Version:        %{?amiberry_version}%{!?amiberry_version:8.6.1}
 Release:        %{?amiberry_release}%{!?amiberry_release:1}%{?dist}
 Summary:        Optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms
 
@@ -116,6 +116,15 @@ cmake --install "_static_deps/build-sdl3-image"
 %{_mandir}/man1/amiberry.1*
 
 %changelog
+* Sun Dec 27 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.1-1
+- Bugfix release v8.6.1
+- Faster x86-64 and ARM64 JIT, faster AGA lores output, much lower host CPU use for an idle Amiga
+- WHDBooter: no 3 second wait after WHDLoad writes, Filtered low resolution from the game database, fixed crop kept when starting from Play, database custom controls applied from the Play view and WHDLoad panel
+- Fixed vertical centering, auto crop, DblPAL flicker, the CPU speed slider, 68040 FPU frames, FPU registers and rounding mode
+- Fixed custom controls in analog joystick and lightpen modes, master volume shortcuts, print to file, hangs on quit during network calls and the system file window on Linux
+- Default master volume in Global Settings
+- Merged WinUAE updates, with directory hard drive fixes; QEMU-UAE 11.2.0; current ZZ9000 firmware behaviour; updated game controller database
+
 * Fri Dec 18 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.0-1
 - Release v8.6.0
 - The CPU runs on its own thread on multi-core hosts for 68020-68060 configurations at the fastest speed
