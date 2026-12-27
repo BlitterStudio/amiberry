@@ -53,11 +53,15 @@ static constexpr uae_u16 ZZ_CONFIG_GAMMA = 35;
 static constexpr uae_u16 ZZ_CONFIG_GAMMA_BOOT = 40;
 // Runtime keys 42-44 hold the firmware build id as three words, most
 // significant first; key 45 is 1 for a build from a modified tree. Report
-// the v3.0.0-rc2 build (3712cca5d9d7) whose register ABI Amiberry follows.
-// ZZTop treats a 3.0.0 card without a build id as a pre-release build.
+// the firmware master commit (5e6d867e28bd) whose register ABI Amiberry
+// follows. ZZTop treats a 3.0.0 card without a build id as a pre-release build.
 static constexpr uae_u16 ZZ_CONFIG_BUILD_ID_HI = 42;
 static constexpr uae_u16 ZZ_CONFIG_BUILD_DIRTY = 45;
-static constexpr uae_u16 ZZ_FIRMWARE_BUILD_ID[] = {0x3712, 0xcca5, 0xd9d7};
+static constexpr uae_u16 ZZ_FIRMWARE_BUILD_ID[] = {0x5e6d, 0x867e, 0x28bd};
+static constexpr uae_u16 ZZ_CONFIG_P2D_MASK = 41;
+static constexpr uae_u16 ZZ_CONFIG_TRANSPARENT_BLIT = 49;
+// Overlay source layout 8: Y, U and V planes instead of packed 4:2:2.
+static constexpr uae_u8 ZZ_OVERLAY_SOURCE_YUV420P = 8;
 static constexpr auto ZZ_VBLANK_PERIOD = std::chrono::milliseconds(20);
 
 enum zz9000_color_mode {
@@ -112,6 +116,12 @@ enum zz9000_register {
 	ZZ_REG_SET_FEATURE = 0x60,
 	ZZ_REG_GAMMA = 0x64,
 	ZZ_REG_SCANOUT_FORMAT = 0x66,
+	// 0xfe (debug timer diagnostics) and 0x130-0x146 (the AAR, RasterIX
+	// clock, ARM clock and blit queue registers) belong to hardware that is
+	// not emulated.
+	ZZ_REG_DEBUG_TIMER = 0xfe,
+	ZZ_REG_UNIMPLEMENTED_BEGIN = 0x130,
+	ZZ_REG_UNIMPLEMENTED_END = 0x148,
 	ZZ_REG_ETH_TX = 0x80,
 	ZZ_REG_ETH_RX = 0x82,
 	ZZ_REG_ETH_MAC_HI = 0x84,
@@ -160,7 +170,8 @@ enum zz9000_dma_op {
 	ZZ_OP_SET_PALETTE,
 	ZZ_OP_WRITE_YUV,
 	ZZ_OP_VIDEO_OVERLAY,
-	ZZ_OP_P2D_MASK
+	ZZ_OP_P2D_MASK,
+	ZZ_OP_COPYRECT_TRANSPARENT
 };
 
 enum zz9000_acc_op {
@@ -209,6 +220,10 @@ struct zz9000_overlay {
 	uae_u16 source_pitch;
 	uae_u16 source_width;
 	uae_u16 source_height;
+	// YUV420P only: source_offset/source_pitch describe the Y plane, these
+	// the U and V planes, whose pitch is half of source_pitch.
+	uae_u32 u_offset;
+	uae_u32 v_offset;
 	int destination_x;
 	int destination_y;
 	int destination_width;
@@ -715,6 +730,64 @@ static void zz_copy_rect(zz9000_state *data,
 	xfree(temporary);
 }
 
+// OP_COPYRECT_TRANSPARENT: a copy between two bitmaps of one format that
+// leaves the destination where the source pixel equals `key`, a pen in the
+// layout of the fill colour. As the card's copy_rect_transparent(), the width
+// is clipped to the destination row and a source rectangle outside the card
+// memory refuses the whole blit.
+static void zz_copy_rect_transparent(zz9000_state *data,
+	uae_u32 source, uae_u32 source_pitch, int source_x, int source_y,
+	uae_u32 destination, uae_u32 destination_pitch, int destination_x, int destination_y,
+	int width, int height, int color_mode, uae_u32 key)
+{
+	const int bpp = zz_bytes_per_pixel(color_mode);
+	if (!bpp || width <= 0 || height <= 0)
+		return;
+	width = std::min(width, static_cast<int>(destination_pitch / bpp) - destination_x);
+	if (width <= 0)
+		return;
+	const uae_u64 row_bytes = static_cast<uae_u64>(width) * bpp;
+	const uae_u64 memory_size = data->card_size - ZZ9000_MEMORY_BASE;
+	const uae_u64 destination_first = destination +
+		static_cast<uae_u64>(destination_y) * destination_pitch +
+		static_cast<uae_u64>(destination_x) * bpp;
+	if (destination_first > memory_size || row_bytes > memory_size - destination_first)
+		return;
+	// Rows that do not fit below the end of the card memory are not drawn.
+	height = static_cast<int>(std::min<uae_u64>(height,
+		(memory_size - destination_first - row_bytes) / destination_pitch + 1));
+	const uae_u64 source_first = source + static_cast<uae_u64>(source_y) * source_pitch +
+		static_cast<uae_u64>(source_x) * bpp;
+	const uae_u64 source_span = static_cast<uae_u64>(height - 1) * source_pitch + row_bytes;
+	if (source_first > memory_size || source_span > memory_size - source_first)
+		return;
+
+	if (bpp == 1)
+		key >>= 24;
+	else if (bpp == 2)
+		key &= 0xffff;
+	// Overlapping rectangles copy as if the source was read first: run
+	// against the direction of the move.
+	const bool backwards = destination_first > source_first;
+	const uae_u8 *source_base = data->memory + source_first;
+	uae_u8 *destination_base = data->memory + destination_first;
+	for (int i = 0; i < height; ++i) {
+		const int row = backwards ? height - 1 - i : i;
+		const uae_u8 *source_row = source_base + static_cast<size_t>(row) * source_pitch;
+		uae_u8 *destination_row = destination_base +
+			static_cast<size_t>(row) * destination_pitch;
+		for (int j = 0; j < width; ++j) {
+			const int column = backwards ? width - 1 - j : j;
+			const uae_u8 *from = source_row + column * bpp;
+			const uae_u32 value = bpp == 1 ? from[0] : bpp == 2
+				? static_cast<uae_u32>(from[0] | (from[1] << 8)) : zz_read_le32(from);
+			if (value != key)
+				memmove(destination_row + column * bpp, from, bpp);
+		}
+	}
+	data->modified = true;
+}
+
 static void zz_template_rect(zz9000_state *data, uae_u32 source, uae_u32 source_pitch,
 	uae_u32 destination, uae_u32 destination_pitch, int x, int y, int width, int height,
 	int source_x, int pattern_y, int loop_rows, int color_mode, int draw_mode,
@@ -870,12 +943,18 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 		const uae_u8 *entry = bitmap + pen * 4;
 		return bpp == 2 ? static_cast<uae_u32>(entry[0] | (entry[1] << 8)) : zz_read_le32(entry);
 	};
-	// Legacy P2D applies ColorMask to all writes. In the masked DMA ABI,
-	// rgb[0] only applies to INVERT.
-	const uae_u32 pixel_mask = bpp == 2 ? 0xffffu : ~0u;
-	const bool preserve_color_bits = !masked && (color_mask & pixel_mask) != pixel_mask;
-	const bool needs_destination = preserve_color_bits || (minterm != ZZ_MINTERM_SRC &&
-		minterm != ZZ_MINTERM_NOTSRC && minterm != ZZ_MINTERM_FALSE && minterm != ZZ_MINTERM_TRUE);
+	// The index of a destination pixel: the first colour table entry of the
+	// source's depth that holds it, 0 when none does.
+	const auto palette_index = [&palette_color, color_count](uae_u32 color) -> uae_u8 {
+		for (int pen = 0; pen < color_count; ++pen) {
+			if (palette_color(static_cast<uae_u8>(pen)) == color)
+				return static_cast<uae_u8>(pen);
+		}
+		return 0;
+	};
+	// A picture uses few colours in runs; remember the last one looked up.
+	uae_u32 looked_up = 0;
+	int looked_up_index = -1;
 	uae_u8 *target = zz_memory_ptr(data, destination + static_cast<uae_u32>(first_pixel));
 	bool wrote = false;
 	for (int row = 0; row < draw_height; ++row) {
@@ -907,28 +986,35 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 					(zz_apply_minterm(pen, *pixel, minterm) & mask));
 				continue;
 			}
-			const uae_u32 old = !needs_destination ? 0 : bpp == 2
-				? static_cast<uae_u32>(pixel[0] | (pixel[1] << 8)) : zz_read_le32(pixel);
-			uae_u32 color;
-			switch (minterm) {
-				case ZZ_MINTERM_SRC: color = palette_color(pen); break;
-				case ZZ_MINTERM_NOTSRC:
-					color = palette_color(masked ? pen ^ plane_mask : static_cast<uae_u8>(~pen));
-					break;
-				case ZZ_MINTERM_FALSE: color = masked ? palette_color(0) : 0; break;
-				case ZZ_MINTERM_TRUE: color = masked ? palette_color(color_count - 1) : ~0u; break;
-				case ZZ_MINTERM_ONLYDST:
-					color = (masked ? palette_color(pen ^ plane_mask) : ~palette_color(pen)) & old;
-					break;
-				case ZZ_MINTERM_NOTONLYSRC:
-					color = (masked ? palette_color(pen ^ plane_mask) : ~palette_color(pen)) | old;
-					break;
-				default:
-					color = zz_apply_minterm(palette_color(pen), old, minterm);
-					break;
+			// As the card's p2d_rect_common(): the logic minterms combine
+			// colour table indexes, not pixel values. NOTSRC and the other
+			// inverted sources invert the enabled planes only.
+			uae_u8 index;
+			if (minterm == ZZ_MINTERM_SRC) {
+				index = pen;
+			} else if (minterm == ZZ_MINTERM_NOTSRC) {
+				index = pen ^ plane_mask;
+			} else if (minterm == ZZ_MINTERM_FALSE) {
+				index = 0;
+			} else if (minterm == ZZ_MINTERM_TRUE) {
+				index = static_cast<uae_u8>(color_count - 1);
+			} else {
+				const uae_u32 old = bpp == 2
+					? static_cast<uae_u32>(pixel[0] | (pixel[1] << 8)) : zz_read_le32(pixel);
+				if (looked_up_index < 0 || old != looked_up) {
+					looked_up = old;
+					looked_up_index = palette_index(old);
+				}
+				const uae_u32 source_index =
+					minterm == ZZ_MINTERM_ONLYDST || minterm == ZZ_MINTERM_NOTONLYSRC
+						? pen ^ plane_mask : pen;
+				// ONLYDST and NOTONLYSRC take the source already inverted.
+				const int operation = minterm == ZZ_MINTERM_ONLYDST ? ZZ_MINTERM_AND :
+					minterm == ZZ_MINTERM_NOTONLYSRC ? ZZ_MINTERM_OR : minterm;
+				index = static_cast<uae_u8>(zz_apply_minterm(source_index,
+					static_cast<uae_u32>(looked_up_index), operation) & (color_count - 1));
 			}
-			if (preserve_color_bits)
-				color = (old & ~color_mask) | (color & color_mask);
+			const uae_u32 color = palette_color(index);
 			if (bpp == 2) {
 				pixel[0] = static_cast<uae_u8>(color);
 				pixel[1] = static_cast<uae_u8>(color >> 8);
@@ -952,16 +1038,23 @@ static constexpr zz_yuv_layout zz_yuv_layouts[5] = {
 	{ 3, 2, 1, 0 }
 };
 
+// CCIR601 studio range; the channels are not clamped.
+static void zz_ycbcr_to_rgb(int luma, int cb, int cr, int *red, int *green, int *blue)
+{
+	const int y = luma - 16;
+	const int u = cb - 128;
+	const int v = cr - 128;
+	*red = (298 * y + 409 * v + 128) >> 8;
+	*green = (298 * y - 100 * u - 208 * v + 128) >> 8;
+	*blue = (298 * y + 516 * u + 128) >> 8;
+}
+
 static void zz_yuv_to_rgb(const uae_u8 *macropixel, int variant, bool second,
 	int *red, int *green, int *blue)
 {
 	const auto &layout = zz_yuv_layouts[variant];
-	const int y = macropixel[second ? layout.y1 : layout.y0] - 16;
-	const int u = macropixel[layout.u] - 128;
-	const int v = macropixel[layout.v] - 128;
-	*red = (298 * y + 409 * v + 128) >> 8;
-	*green = (298 * y - 100 * u - 208 * v + 128) >> 8;
-	*blue = (298 * y + 516 * u + 128) >> 8;
+	zz_ycbcr_to_rgb(macropixel[second ? layout.y1 : layout.y0],
+		macropixel[layout.u], macropixel[layout.v], red, green, blue);
 }
 
 static void zz_yuv_rect(zz9000_state *data, uae_u32 source, uae_u32 source_pitch,
@@ -1226,7 +1319,7 @@ static void zz_handle_overlay(zz9000_state *data)
 	// On Zorro II this is the only DMA opcode that uses GFXData.
 	const uae_u32 gfx_offset = data->z3 ? ZZ9000_GFXDATA :
 		zz9000_sdk::z2_template_begin - ZZ9000_MEMORY_BASE;
-	auto *gfx = zz_memory_ptr(data, gfx_offset, 68);
+	auto *gfx = zz_memory_ptr(data, gfx_offset, 76);
 	if (!gfx)
 		return;
 	// The driver installs GFXData before asking to activate the layout.
@@ -1266,16 +1359,34 @@ static void zz_handle_overlay(zz9000_state *data)
 	// GFXData source offsets are relative to VRAM, not to the board.
 	const uae_u32 source_begin = data->z3 ? 0 : zz9000_sdk::z2_pip_begin - ZZ9000_MEMORY_BASE;
 	const uae_u32 source_end = data->z3 ? ZZ9000_SURFACE_HEAP_END : gfx_offset;
-	const uae_u32 source_size = static_cast<uae_u32>(overlay.source_pitch) * overlay.source_height;
+	const auto in_source_memory = [source_begin, source_end](uae_u32 offset, uae_u32 size) {
+		return offset >= source_begin && offset < source_end && size <= source_end - offset;
+	};
+	const bool planar = overlay.variant == ZZ_OVERLAY_SOURCE_YUV420P;
+	bool source_ok;
+	if (planar) {
+		// P96 only makes 4:2:0 bitmaps of even width and height.
+		overlay.u_offset = zz_read_be32(gfx + 68);
+		overlay.v_offset = zz_read_be32(gfx + 72);
+		const uae_u32 chroma_size =
+			static_cast<uae_u32>(overlay.source_pitch / 2) * (overlay.source_height / 2);
+		source_ok = !((overlay.source_width | overlay.source_height |
+				overlay.source_pitch) & 1) &&
+			overlay.source_pitch >= overlay.source_width &&
+			overlay.source_width <= 4096 && overlay.source_height <= 4096 &&
+			in_source_memory(overlay.u_offset, chroma_size) &&
+			in_source_memory(overlay.v_offset, chroma_size);
+	} else {
+		source_ok = overlay.variant < 5 &&
+			overlay.source_pitch >= ((overlay.source_width + 1) / 2) * 4;
+	}
 	if (!overlay.source_width || !overlay.source_height ||
 		(overlay.active && (overlay.destination_width < 1 || overlay.destination_height < 1)) ||
-		overlay.variant >= 5 ||
 		!data->width || !data->height || !data->pan_width ||
 		data->scale_mode != 0 || data->color_mode == ZZ_COLOR_CLUT ||
 		(!data->z3 && (zz_split_line(data) != 0 || data->scanout_rgb4444)) ||
-		overlay.source_pitch < ((overlay.source_width + 1) / 2) * 4 ||
-		overlay.source_offset < source_begin || overlay.source_offset >= source_end ||
-		source_size > source_end - overlay.source_offset) {
+		!source_ok || !in_source_memory(overlay.source_offset,
+			static_cast<uae_u32>(overlay.source_pitch) * overlay.source_height)) {
 		// Keep Zorro III's existing failure behavior. A refused Zorro II SET
 		// leaves the current, valid overlay in place, as on the card.
 		if (data->z3) {
@@ -1341,6 +1452,14 @@ static void zz_handle_dma(zz9000_state *data, int operation)
 			zz_copy_rect(data, source, source_pitch * 4, x2, y2,
 				destination, destination_pitch * 4, x0, y0, x1, y1,
 				color_mode, 0xff, minterm);
+			break;
+		case ZZ_OP_COPYRECT_TRANSPARENT:
+			// The card reads the coordinates as unsigned words.
+			zz_copy_rect_transparent(data, source, source_pitch * 4,
+				zz_gd_u16(data, 20), zz_gd_u16(data, 28),
+				destination, destination_pitch * 4,
+				zz_gd_u16(data, 16), zz_gd_u16(data, 24),
+				zz_gd_u16(data, 18), zz_gd_u16(data, 26), color_mode, foreground);
 			break;
 		case ZZ_OP_RECT_TEMPLATE:
 		case ZZ_OP_RECT_PATTERN:
@@ -2100,8 +2219,16 @@ static void zz_set_gamma(zz9000_state *data, uae_u16 value)
 	data->modified = true;
 }
 
+static bool zz_register_unimplemented(uae_u32 offset)
+{
+	return offset == ZZ_REG_DEBUG_TIMER ||
+		(offset >= ZZ_REG_UNIMPLEMENTED_BEGIN && offset < ZZ_REG_UNIMPLEMENTED_END);
+}
+
 static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 {
+	if (zz_register_unimplemented(offset))
+		return;
 	if (data->sdk && ((offset >= 0x100 && offset <= 0x10c) ||
 	                  (offset >= 0x1108 && offset <= 0x110c) ||
 	                  (offset >= 0x111c && offset <= 0x111e))) {
@@ -2412,8 +2539,15 @@ static void zz_write_register(zz9000_state *data, uae_u32 offset, uae_u16 value)
 			} else if (value & 128) {
 				// Vblank-only mode leaves Ethernet and AX unchanged.
 				const bool enabled = (value & 2) != 0;
-				if (enabled && !data->vblank_intreq_enabled)
-					data->next_vblank = std::chrono::steady_clock::now() + ZZ_VBLANK_PERIOD;
+				if (enabled && !data->vblank_intreq_enabled) {
+					// The card's vblank runs whether or not anyone listens.
+					// Keep the phase, so that a driver that arms one shot
+					// at a time waits for the next vblank, not a period.
+					const auto now = std::chrono::steady_clock::now();
+					if (data->next_vblank <= now)
+						data->next_vblank += ((now - data->next_vblank) / ZZ_VBLANK_PERIOD + 1) *
+							ZZ_VBLANK_PERIOD;
+				}
 				if (!enabled)
 					data->vblank_intreq_pending = false;
 				data->vblank_intreq_enabled = enabled;
@@ -2433,6 +2567,10 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 	if (data->sdk && ((offset >= 0x100 && offset <= 0x10c) ||
 	                  (offset >= 0x111c && offset <= 0x111e)))
 		return data->sdk->read_register(offset >= 0x1000 ? offset - 0x1000 : offset);
+	// Reads as absent: the drivers treat 0 as "no beam countdown" (0x130)
+	// and "no blit queue" (0x144).
+	if (zz_register_unimplemented(offset))
+		return 0;
 	switch (offset) {
 		case ZZ_REG_FW_VERSION:
 			return 0x0300;
@@ -2480,11 +2618,14 @@ static uae_u16 zz_read_register(zz9000_state *data, uae_u32 offset)
 			if (data->config_key == ZZ_CONFIG_GAMMA || data->config_key == ZZ_CONFIG_GAMMA_BOOT ||
 				(data->config_key >= ZZ_CONFIG_BUILD_ID_HI && data->config_key <= ZZ_CONFIG_BUILD_DIRTY))
 				return 1;
-			// Bit 0 of key 39 is RGB 4-4-4-4. Key 41 reports masked
-			// planar blits (ABI 1); only Zorro III maps the DMA mailbox.
+			// Bit 0 of key 39 is RGB 4-4-4-4. Keys 41 and 49 report masked
+			// planar and transparent blits (ABI 1); only Zorro III maps the
+			// DMA mailbox they use.
 			return (data->config_key == 5 && data->int2) ||
 				data->config_key == 9 || data->config_key == ZZ_CONFIG_VIDEO_OVERLAY ||
-				data->config_key == 39 || (data->config_key == 41 && data->z3) ? 1 : 0;
+				data->config_key == 39 ||
+				((data->config_key == ZZ_CONFIG_P2D_MASK ||
+				  data->config_key == ZZ_CONFIG_TRANSPARENT_BLIT) && data->z3) ? 1 : 0;
 		case ZZ_REG_CONFIG_FILE:
 			return data->config_file_status;
 		case ZZ_REG_CONFIG_FILE_LEN:
@@ -2668,13 +2809,24 @@ static void zz_composite_overlay_row(zz9000_state *data, uae_u8 *row, int screen
 			source_step_x) >> 8;
 		if (source_x >= overlay.source_width)
 			source_x = overlay.source_width - 1;
-		const uae_u8 *macropixel = zz_memory_ptr(data, overlay.source_offset +
-			source_y * overlay.source_pitch + (source_x / 2) * 4, 4);
-		if (!macropixel)
-			continue;
 		int red, green, blue;
-		zz_yuv_to_rgb(macropixel, overlay.variant, (source_x & 1) != 0,
-			&red, &green, &blue);
+		if (overlay.variant == ZZ_OVERLAY_SOURCE_YUV420P) {
+			const uae_u32 chroma = (source_y / 2) * (overlay.source_pitch / 2) + source_x / 2;
+			const uae_u8 *luma = zz_memory_ptr(data, overlay.source_offset +
+				source_y * overlay.source_pitch + source_x);
+			const uae_u8 *cb = zz_memory_ptr(data, overlay.u_offset + chroma);
+			const uae_u8 *cr = zz_memory_ptr(data, overlay.v_offset + chroma);
+			if (!luma || !cb || !cr)
+				continue;
+			zz_ycbcr_to_rgb(*luma, *cb, *cr, &red, &green, &blue);
+		} else {
+			const uae_u8 *macropixel = zz_memory_ptr(data, overlay.source_offset +
+				source_y * overlay.source_pitch + (source_x / 2) * 4, 4);
+			if (!macropixel)
+				continue;
+			zz_yuv_to_rgb(macropixel, overlay.variant, (source_x & 1) != 0,
+				&red, &green, &blue);
+		}
 		zz_write_native_pixel(destination, data->color_mode, red, green, blue);
 	}
 }

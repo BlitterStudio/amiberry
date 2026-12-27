@@ -449,6 +449,8 @@ struct Engine::Image {
 	bool animation_presented = false;
 	bool animation_ended = false;
 	bool input_eof = false;
+	// WebP: COMPLETE has been reported.
+	bool complete = false;
 	std::vector<uint8_t> compressed;
 	std::vector<uint8_t> rgba;
 	std::unique_ptr<WebpDecoder> webp;
@@ -2037,7 +2039,10 @@ uint16_t Engine::dispatch_media(uint16_t opcode, const uint8_t *request,
 		uint64_t blend_us = 0;
 		bool shown = false;
 		if (present) {
-			if (!overlay_.active)
+			// A planar (YUV420P) P96 window has no packed bitmap to take
+			// the picture; the card stages sessions in its own buffers,
+			// which are not emulated for this case.
+			if (!overlay_.active || overlay_.variant >= 5)
 				return busy;
 			const bool half = overlay_.width < media_->width ||
 				overlay_.height < media_->height;
@@ -3027,7 +3032,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		    source_length > source->length - source_offset)
 			return bad_request;
 		uint32_t state = 1; // NEED_INPUT
-		uint32_t tile_y = 0, tile_height = 0, bytes_written = 0;
+		uint32_t tile_y = 0, tile_width = 0, tile_height = 0, bytes_written = 0;
 		uint32_t result_flags = 0;
 		if ((!image_->rgba.empty() || image_->input_eof) && source_length)
 			return bad_request;
@@ -3169,7 +3174,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				image_->next_row = image_->height;
 				state = 4; // COMPLETE
 				result_flags = 1 | ((out_width != width || out_height != image_->height) ? 4u : 0u);
-				put32(reply + 28, out_width);
+				tile_width = out_width;
 			} else if (image_->output_mode == 3) {
 				tile_y = image_->next_row;
 				tile_height = std::min(image_->tile_rows, image_->height - tile_y);
@@ -3199,10 +3204,24 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 				}
 				}
 				image_->next_row += tile_height;
+				tile_width = tile_height ? image_->width : 0;
 				state = tile_height ? 3 : 4; // TILE_READY or COMPLETE
 				bytes_written = width * tile_height * bpp;
 				result_flags = 1 | (image_->next_row < image_->height ? 2 : 0);
 			}
+		}
+		// As the card's WebP module, the first COMPLETE reports the whole
+		// canvas in every output mode; later feeds repeat only the state.
+		if (image_->codec == 4 && image_->complete) {
+			state = 4;
+			tile_y = tile_width = tile_height = bytes_written = result_flags = 0;
+		} else if (image_->codec == 4 && state == 4) {
+			image_->complete = true;
+			tile_y = 0;
+			tile_width = image_->width;
+			tile_height = image_->height;
+			bytes_written = image_->width * image_->height *
+				(image_->output_format == 8 ? 3 : 4);
 		}
 		put32(reply, image_->session);
 		put32(reply + 4, state);
@@ -3210,8 +3229,7 @@ uint16_t Engine::dispatch(uint16_t opcode, const uint8_t *request,
 		put32(reply + 12, image_->height);
 		put32(reply + 16, image_->output_format);
 		put32(reply + 24, tile_y);
-		if (image_->output_mode == 3)
-			put32(reply + 28, tile_height ? image_->width : 0);
+		put32(reply + 28, tile_width);
 		put32(reply + 32, tile_height);
 		put32(reply + 36, source_length);
 		put32(reply + 40, bytes_written);

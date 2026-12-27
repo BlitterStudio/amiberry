@@ -354,6 +354,20 @@ void check_surface_dirty_reports()
 }
 
 #ifdef AMIBERRY_WITH_WEBP
+// As the card's WebP module: the first COMPLETE reports the whole canvas,
+// later empty feeds only the state.
+void expect_webp_completion(Mailbox &mailbox, uint32_t session, uint32_t staging,
+                            const uint32_t *width_height_bytes)
+{
+	uint8_t request[48] = {};
+	put32(request, session); put32(request + 4, staging); put32(request + 16, 1);
+	const auto *reply = mailbox.call(0x0405, request, 48);
+	assert(get32(reply + 4) == 4 && get32(reply + 24) == 0);
+	assert(get32(reply + 28) == (width_height_bytes ? width_height_bytes[0] : 0));
+	assert(get32(reply + 32) == (width_height_bytes ? width_height_bytes[1] : 0));
+	assert(get32(reply + 40) == (width_height_bytes ? width_height_bytes[2] : 0));
+}
+
 std::vector<uint8_t> decode_webp_tile(Mailbox &mailbox,
                                       const std::vector<uint8_t> &image,
                                       uint32_t feed_size)
@@ -379,6 +393,9 @@ std::vector<uint8_t> decode_webp_tile(Mailbox &mailbox,
 		       get32(reply + 36) == length);
 		offset += length;
 	}
+	const uint32_t canvas[] = { 4, 3, 48 };
+	expect_webp_completion(mailbox, session, staging, canvas);
+	expect_webp_completion(mailbox, session, staging, nullptr);
 	const auto *pixels = mailbox.sdk.buffer_data(tile);
 	std::vector<uint8_t> result(pixels, pixels + 48);
 	std::fill(std::begin(request), std::end(request), 0);
@@ -415,7 +432,10 @@ void run_webp_alpha(Mailbox &mailbox, const std::vector<uint8_t> &image)
 	put32(request, session); put32(request + 4, staging);
 	put32(request + 12, static_cast<uint32_t>(image.size())); put32(request + 16, 1);
 	const auto *reply = mailbox.call(0x0405, request, 48);
-	assert(get32(reply + 4) == 4 && get32(reply + 40) == 48);
+	assert(get32(reply + 4) == 4 && get32(reply + 28) == 4 &&
+	       get32(reply + 32) == 3 && get32(reply + 40) == 48);
+	// The framebuffer decode completed at once; a later feed stays COMPLETE.
+	expect_webp_completion(mailbox, session, staging, nullptr);
 	const auto *pixels = mailbox.board.data() + 0x110000;
 	assert(pixels[0] == 0 && pixels[1] == 0 &&
 	       pixels[2] == 0 && pixels[3] == 0);
