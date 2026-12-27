@@ -1876,11 +1876,16 @@ jobs:
           }
           Write-Host "x64 (llvm-mingw) Amiberry.exe ran --jit-selftest successfully."
 
-          # The IPC test starts real emulator instances, which write settings
-          # into the portable tree, so it runs after the tree assertions.
+          # The IPC tests start real emulator instances, which write settings
+          # into the portable tree, so they run after the tree assertions.
           bash tests/test_ipc_transport.sh
           if ($LASTEXITCODE -ne 0) {
             throw "IPC transport behavioral test failed with exit code $LASTEXITCODE."
+          }
+
+          bash tests/test_ipc_memory.sh
+          if ($LASTEXITCODE -ne 0) {
+            throw "IPC memory behavioral test failed with exit code $LASTEXITCODE."
           }
 
       - name: Package (InnoSetup)
