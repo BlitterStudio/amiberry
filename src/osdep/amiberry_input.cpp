@@ -87,8 +87,10 @@ std::array<preserved_port_joystick_custom_mapping, MAX_JPORTS> preserved_port_jo
 // preserved mappings when the next configuration loads (cfgfile.cpp).
 std::array<std::vector<std::pair<std::string, std::string>>, MAX_JPORTS> pending_config_custom_options;
 // The custom controls a game database added to the joysticks' mappings
-// (amiberry_begin/end_content_custom_controls): what each changed joystick
-// had before and after, so that the next content does not inherit them.
+// (amiberry_begin/end_content_custom_controls): what each joystick had before
+// and after, so that the next content does not inherit them. It has every
+// joystick of that moment, changed or not, so that a reconnected one is told
+// apart from its twins as the mapping restore does.
 struct content_custom_mapping {
 	cached_joystick_custom_mapping before;
 	cached_joystick_custom_mapping after;
@@ -119,23 +121,11 @@ amiberry_joystick_identity get_joystick_identity(const didata& did)
 int find_cached_joystick_mapping(const amiberry_joystick_identity& identity,
 	const std::array<bool, MAX_INPUT_DEVICES>& used)
 {
-	int best_index = -1;
-	int best_score = -1;
-	bool ambiguous = false;
-	for (int i = 0; i < cached_joystick_custom_mapping_count; ++i) {
-		if (used[i])
-			continue;
-		const int score = amiberry_joystick_identity_score(
-			cached_joystick_custom_mappings[i].identity, identity);
-		if (score > best_score) {
-			best_index = i;
-			best_score = score;
-			ambiguous = false;
-		} else if (score >= 0 && score == best_score) {
-			ambiguous = true;
-		}
-	}
-	return ambiguous ? -1 : best_index;
+	return amiberry_joystick_identity_find(identity, cached_joystick_custom_mapping_count,
+		[](const int i) -> const amiberry_joystick_identity& {
+			return cached_joystick_custom_mappings[i].identity;
+		},
+		[&used](const int i) { return used[i]; });
 }
 
 void copy_custom_mapping_to_cache(const controller_mapping& source,
@@ -164,18 +154,6 @@ void copy_custom_mapping(const controller_mapping& source,
 	destination.amiberry_custom_axis_none = source.amiberry_custom_axis_none;
 	destination.amiberry_custom_axis_hotkey = source.amiberry_custom_axis_hotkey;
 }
-
-// Gives [current] back what [before] held wherever it still holds what
-// [after] put there, so that a change made since then stays.
-template <size_t N>
-void revert_custom_slots(std::array<int, N>& current,
-	const std::array<int, N>& before, const std::array<int, N>& after)
-{
-	for (size_t n = 0; n < N; ++n) {
-		if (before[n] != after[n] && current[n] == after[n])
-			current[n] = before[n];
-	}
-}
 }
 
 void amiberry_begin_content_custom_controls()
@@ -191,19 +169,26 @@ void amiberry_begin_content_custom_controls()
 
 void amiberry_end_content_custom_controls()
 {
+	// Same call as begin, with no event handling in between: the indexes
+	// still name the same joysticks.
+	std::vector<content_custom_mapping> records;
+	bool changed = false;
 	for (size_t i = 0; i < content_custom_baseline.size() && i < static_cast<size_t>(num_joystick); ++i) {
 		const auto& before = content_custom_baseline[i];
 		cached_joystick_custom_mapping after;
 		after.identity = before.identity;
 		copy_custom_mapping_to_cache(di_joystick[i].mapping, after);
+		records.push_back({ before, after });
 		if (after.buttons == before.buttons && after.hotkey_buttons == before.hotkey_buttons
 			&& after.axes == before.axes && after.hotkey_axes == before.hotkey_axes)
 			continue;
-		content_custom_mappings.push_back({ before, after });
+		changed = true;
 		write_log("Custom controls of the game applied to JOY%d (%s)\n",
 			static_cast<int>(i), di_joystick[i].name.c_str());
 	}
 	content_custom_baseline.clear();
+	if (changed)
+		content_custom_mappings = std::move(records);
 	for (int i = 0; i < MAX_JPORTS; ++i) {
 		if (pending_config_custom_options[i].size() > content_custom_pending_baseline[i]) {
 			content_custom_pending = true;
@@ -226,26 +211,33 @@ void amiberry_revert_content_custom_controls()
 	}
 	if (content_custom_mappings.empty())
 		return;
-	const auto revert = [](const content_custom_mapping& record, auto& buttons,
+	// A controller that reconnected since, on another path, has the game's
+	// lines from the mapping restore: find it the way the restore does.
+	const auto revert = [](const amiberry_joystick_identity& identity, auto& buttons,
 		auto& hotkey_buttons, auto& axes, auto& hotkey_axes) {
-		revert_custom_slots(buttons, record.before.buttons, record.after.buttons);
-		revert_custom_slots(hotkey_buttons, record.before.hotkey_buttons, record.after.hotkey_buttons);
-		revert_custom_slots(axes, record.before.axes, record.after.axes);
-		revert_custom_slots(hotkey_axes, record.before.hotkey_axes, record.after.hotkey_axes);
+		const int index = amiberry_joystick_identity_locate(identity,
+			static_cast<int>(content_custom_mappings.size()),
+			[](const int i) -> const amiberry_joystick_identity& {
+				return content_custom_mappings[i].before.identity;
+			});
+		if (index < 0)
+			return;
+		const auto& record = content_custom_mappings[index];
+		amiberry_revert_custom_slots(buttons, record.before.buttons, record.after.buttons);
+		amiberry_revert_custom_slots(hotkey_buttons, record.before.hotkey_buttons, record.after.hotkey_buttons);
+		amiberry_revert_custom_slots(axes, record.before.axes, record.after.axes);
+		amiberry_revert_custom_slots(hotkey_axes, record.before.hotkey_axes, record.after.hotkey_axes);
 	};
-	for (const auto& record : content_custom_mappings) {
-		for (int i = 0; i < num_joystick; ++i) {
-			auto& mapping = di_joystick[i].mapping;
-			if (amiberry_joystick_identity_equal(record.before.identity, get_joystick_identity(di_joystick[i])))
-				revert(record, mapping.amiberry_custom_none, mapping.amiberry_custom_hotkey,
-					mapping.amiberry_custom_axis_none, mapping.amiberry_custom_axis_hotkey);
-		}
-		// A joystick unplugged since then gets its mapping back from here.
-		for (int i = 0; i < cached_joystick_custom_mapping_count; ++i) {
-			auto& cached = cached_joystick_custom_mappings[i];
-			if (amiberry_joystick_identity_equal(record.before.identity, cached.identity))
-				revert(record, cached.buttons, cached.hotkey_buttons, cached.axes, cached.hotkey_axes);
-		}
+	for (int i = 0; i < num_joystick; ++i) {
+		auto& mapping = di_joystick[i].mapping;
+		revert(get_joystick_identity(di_joystick[i]), mapping.amiberry_custom_none,
+			mapping.amiberry_custom_hotkey, mapping.amiberry_custom_axis_none,
+			mapping.amiberry_custom_axis_hotkey);
+	}
+	// A joystick unplugged since then gets its mapping back from here.
+	for (int i = 0; i < cached_joystick_custom_mapping_count; ++i) {
+		auto& cached = cached_joystick_custom_mappings[i];
+		revert(cached.identity, cached.buttons, cached.hotkey_buttons, cached.axes, cached.hotkey_axes);
 	}
 	content_custom_mappings.clear();
 	preserved_port_joystick_custom_mappings = {};

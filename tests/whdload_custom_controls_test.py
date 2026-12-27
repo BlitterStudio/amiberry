@@ -4,7 +4,8 @@
 A headless emulator with one gamepad (tests/virtual_pad_preload.c) plays a
 game whose database entry maps the pad, on a port that held the mouse
 before: the mapping must reach the pad, the ports must keep it across a
-reset, and the next game must not inherit it.
+reset and a replug on another device path, and the next game must not inherit
+it.
 
 Usage: whdload_custom_controls_test.py <path-to-amiberry> <virtual-pad.so>
 """
@@ -64,6 +65,7 @@ def main():
             out.write(b"not-really-a-slave")
 
     env["LD_PRELOAD"] = preload
+    replug = env["VIRTUAL_PAD_REPLUG"] = os.path.join(work, "replug")
     emu = Emulator(binary, env, options=("joyport0=none", "joyport1=mouse"))
     try:
         control = Connection(emu.endpoint, 30)
@@ -86,6 +88,10 @@ def main():
         control.request("RESET\tHARD")
         time.sleep(3)
         expect("after a reset", "Space")
+        open(replug, "w").close()
+        time.sleep(3)
+        check("the pad was replugged", "REMOVED" in emu.text() and not os.path.exists(replug))
+        expect("after a replug", "Space")
         play("PadPlain")
         expect("next game", "")
         control.close()
