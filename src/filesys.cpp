@@ -287,6 +287,8 @@ static struct uaedev_mount_info mountinfo;
 /* result codes */
 #define DOS_TRUE ((uae_u32)-1L)
 #define DOS_FALSE (0L)
+/* DOSTRUE in the 64-bit result of an OS4 style packet */
+#define DOS_TRUE64 ((uae_s64)-1)
 
 /* DirEntryTypes */
 #define ST_PIPEFILE -5
@@ -1534,7 +1536,7 @@ static uae_u32 a_uniq, key_uniq;
 #define GET_PCK_ARG5(p) ((uae_s32)(get_long_host((p)->packet_data + dp_Arg5)))
 
 #define PUT_PCK64_RES0(p,v) do { put_long_host((p)->packet_data + dp64_Res0, (v)); } while (0)
-#define PUT_PCK64_RES1(p,v) do { put_long_host((p)->packet_data + dp64_Res1, (((uae_u64)v) >> 32)); put_long_host((p)->packet_data + dp64_Res1 + 4, ((uae_u32)v)); } while (0)
+#define PUT_PCK64_RES1(p,v) do { put_long_host((p)->packet_data + dp64_Res1, (((uae_u64)(v)) >> 32)); put_long_host((p)->packet_data + dp64_Res1 + 4, ((uae_u32)(v))); } while (0)
 #define PUT_PCK64_RES2(p,v) do { put_long_host((p)->packet_data + dp64_Res2, (v)); } while (0)
 
 #define GET_PCK64_TYPE(p) ((uae_s32)(get_long_host((p)->packet_data + dp64_Type)))
@@ -6761,8 +6763,7 @@ static void action_change_file_position64(TrapContext *ctx, Unit *unit, dpacket 
 		if (whence == SEEK_END)
 			temppos = filesize + pos;
 		if (filesize < temppos) {
-			res = -1;
-			PUT_PCK64_RES1 (packet, res);
+			PUT_PCK64_RES1 (packet, DOS_FALSE);
 			PUT_PCK64_RES2 (packet, ERROR_SEEK_ERROR);
 			return;
 		}
@@ -6773,7 +6774,7 @@ static void action_change_file_position64(TrapContext *ctx, Unit *unit, dpacket 
 		PUT_PCK64_RES1 (packet, DOS_FALSE);
 		PUT_PCK64_RES2 (packet, ERROR_SEEK_ERROR);
 	} else {
-		PUT_PCK64_RES1 (packet, TRUE);
+		PUT_PCK64_RES1 (packet, DOS_TRUE64);
 		PUT_PCK64_RES2 (packet, 0);
 		k->file_pos = key_seek(k, 0, SEEK_CUR);
 	}
@@ -6796,28 +6797,23 @@ static void action_get_file_position64(TrapContext *ctx, Unit *unit, dpacket *pa
 	PUT_PCK64_RES2 (packet, 0);
 }
 
-static void action_change_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet)
+/* Resizes a file for the two 64-bit size packets. Both report a boolean status,
+ * each in its own layout, so this returns the AmigaDOS error code, or 0 and the
+ * new size. */
+static int key_set_size64(Unit *unit, Key *k, uae_s64 offset, int mode, uae_s64 *newsize)
 {
-	Key *k, *k1;
-	uae_s64 offset = GET_PCK64_ARG2 (packet);
-	int mode = (uae_s32)GET_PCK64_ARG3 (packet);
-	int whence = SEEK_CUR;
+	Key *k1;
 
-	PUT_PCK64_RES0 (packet, DP64_INIT);
+	if (is_writeprotected(unit) || k->aino->vfso)
+		return ERROR_DISK_WRITE_PROTECTED;
 
-	if (mode > 0)
-		whence = SEEK_END;
-	if (mode < 0)
-		whence = SEEK_SET;
-
-	TRACE((_T("ACTION_CHANGE_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK64_ARG1 (packet), offset, mode));
-
-	k = lookup_key (unit, GET_PCK64_ARG1 (packet));
-	if (k == 0) {
-		PUT_PCK64_RES1 (packet, DOS_FALSE);
-		PUT_PCK64_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
-		return;
-	}
+	uae_s64 pos = offset;
+	if (mode == 0)
+		pos += k->file_pos;
+	else if (mode > 0)
+		pos += key_filesize(k);
+	if (pos < 0)
+		return ERROR_BAD_NUMBER;
 
 	gui_flicker_led (UNIT_LED(unit), unit->unit, 1);
 	k->notifyactive = 1;
@@ -6825,27 +6821,38 @@ static void action_change_file_size64(TrapContext *ctx, Unit *unit, dpacket *pac
 	* so far that these pointers do not become invalid.  */
 	for (k1 = unit->keys; k1; k1 = k1->next) {
 		if (k != k1 && k->aino == k1->aino) {
-			if (k1->file_pos > offset)
-				offset = k1->file_pos;
+			if ((uae_s64)k1->file_pos > pos)
+				pos = k1->file_pos;
 		}
 	}
 
 	/* Write one then truncate: that should give the right size in all cases.  */
-	fs_lseek (k->fd, offset, whence);
-	offset = key_seek(k, offset, whence);
+	key_seek(k, pos, SEEK_SET);
 	fs_write (k->fd, /* whatever */(uae_u8*)&k1, 1);
-	if (k->file_pos > offset)
-		k->file_pos = offset;
+	if ((uae_s64)k->file_pos > pos)
+		k->file_pos = pos;
 	key_seek(k, k->file_pos, SEEK_SET);
 
-	if (my_truncate (k->aino->nname, offset) == -1) {
-		PUT_PCK64_RES1 (packet, DOS_FALSE);
-		PUT_PCK64_RES2 (packet, dos_errno ());
-		return;
-	}
+	if (my_truncate (k->aino->nname, pos) == -1)
+		return dos_errno ();
+	*newsize = pos;
+	return 0;
+}
 
-	PUT_PCK64_RES1 (packet, DOS_TRUE);
-	PUT_PCK64_RES2 (packet, 0);
+static void action_change_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet)
+{
+	uae_s64 offset = GET_PCK64_ARG2 (packet);
+	int mode = (uae_s32)GET_PCK64_ARG3 (packet);
+	uae_s64 size;
+
+	PUT_PCK64_RES0 (packet, DP64_INIT);
+
+	TRACE((_T("ACTION_CHANGE_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK64_ARG1 (packet), offset, mode));
+
+	Key *k = lookup_key (unit, GET_PCK64_ARG1 (packet));
+	const int err = k ? key_set_size64(unit, k, offset, mode, &size) : ERROR_OBJECT_NOT_AROUND;
+	PUT_PCK64_RES1 (packet, err ? DOS_FALSE : DOS_TRUE64);
+	PUT_PCK64_RES2 (packet, err);
 }
 
 static void action_get_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet)
@@ -6893,84 +6900,33 @@ static void action_examine_object64(TrapContext *ctx, Unit *unit, dpacket *packe
 
 static void action_set_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet)
 {
-	Key *k, *k1;
-	uae_s64 pos = get_quadp(ctx, GET_PCK_ARG2 (packet));
+	uae_s64 offset = get_quadp(ctx, GET_PCK_ARG2 (packet));
 	int mode = (uae_s32)GET_PCK_ARG3 (packet);
-	int whence = SEEK_CUR;
+	uae_s64 size;
 
-	if (mode > 0)
-		whence = SEEK_END;
-	if (mode < 0)
-		whence = SEEK_SET;
+	TRACE((_T("ACTION_SET_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK_ARG1 (packet), offset, mode));
 
-	TRACE((_T("ACTION_SET_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK_ARG1 (packet), pos, mode));
-
-	k = lookup_key (unit, GET_PCK_ARG1 (packet));
-	if (k == 0) {
-		PUT_PCK_RES1 (packet, -1);
-		PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
+	Key *k = lookup_key (unit, GET_PCK_ARG1 (packet));
+	const int err = k ? key_set_size64(unit, k, offset, mode, &size) : ERROR_OBJECT_NOT_AROUND;
+	if (err) {
+		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES2 (packet, err);
 		return;
 	}
-	if (is_writeprotected(unit) || k->aino->vfso) {
-		PUT_PCK_RES1 (packet, -1);
-		PUT_PCK_RES2 (packet, ERROR_DISK_WRITE_PROTECTED);
-		return;
-	}
-
-	uae_s64 filesize = key_filesize(k);
-	uae_s64 cur = k->file_pos;
-	uae_s64 temppos = 0;
-	if (whence == SEEK_CUR)
-		temppos = cur + pos;
-	if (whence == SEEK_SET)
-		temppos = pos;
-	if (whence == SEEK_END)
-		temppos = filesize + pos;
-	if (temppos < 0) {
-		PUT_PCK_RES1 (packet, -1);
-		PUT_PCK_RES2 (packet, ERROR_BAD_NUMBER);
-		return;
-	}
-	pos = temppos;
-
-	gui_flicker_led (UNIT_LED(unit), unit->unit, 1);
-	k->notifyactive = 1;
-	/* If any open files have file pointers beyond this size, truncate only
-	* so far that these pointers do not become invalid.  */
-	for (k1 = unit->keys; k1; k1 = k1->next) {
-		if (k != k1 && k->aino == k1->aino) {
-			if ((uae_s64)k1->file_pos > pos)
-				pos = k1->file_pos;
-		}
-	}
-
-	/* Write one then truncate: that should give the right size in all cases.  */
-	key_seek(k, pos, SEEK_SET);
-	fs_write (k->fd, /* whatever */(uae_u8*)&k1, 1);
-	if ((uae_s64)k->file_pos > pos)
-		k->file_pos = pos;
-	key_seek(k, k->file_pos, SEEK_SET);
-
-	if (my_truncate (k->aino->nname, pos) == -1) {
-		PUT_PCK_RES1 (packet, -1);
-		PUT_PCK_RES2 (packet, dos_errno ());
-		return;
-	}
-
 	PUT_PCK_RES1 (packet, DOS_TRUE);
-	set_quadp(ctx, GET_PCK_ARG4(packet), pos);
+	set_quadp(ctx, GET_PCK_ARG4(packet), size);
 }
 
 static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 {
 	Key *k = lookup_key(unit, GET_PCK_ARG1(packet));
-	uae_s64 pos = get_quadp(ctx, GET_PCK64_ARG2(packet));
+	uae_s64 pos = get_quadp(ctx, GET_PCK_ARG2(packet));
 	int mode = GET_PCK_ARG3(packet);
 	long whence = SEEK_CUR;
 	uae_s64 res, cur;
 
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, -1);
+		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
 		return;
 	}
@@ -6995,7 +6951,7 @@ static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 		if (whence == SEEK_END)
 			temppos = filesize + pos;
 		if (filesize < temppos) {
-			PUT_PCK_RES1 (packet, -1);
+			PUT_PCK_RES1 (packet, DOS_FALSE);
 			PUT_PCK_RES2 (packet, ERROR_SEEK_ERROR);
 			return;
 		}
@@ -7003,11 +6959,11 @@ static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 	res = key_seek(k, pos, whence);
 
 	if (-1 == res) {
-		PUT_PCK_RES1 (packet, -1);
+		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_SEEK_ERROR);
 	} else {
-		PUT_PCK_RES1 (packet, TRUE);
-		set_quadp(ctx, GET_PCK_ARG3(packet), cur);
+		PUT_PCK_RES1 (packet, DOS_TRUE);
+		set_quadp(ctx, GET_PCK_ARG4(packet), cur);
 		k->file_pos = key_seek(k, 0, SEEK_CUR);
 	}
 	TRACE((_T("= oldpos %lld newpos %lld\n"), cur, k->file_pos));
@@ -7249,6 +7205,22 @@ end:
 	return 0;
 }
 
+// Fails a packet its handler will not see. The OS4 style 64-bit packets keep
+// their results elsewhere.
+static void fail_packet(dpacket *pck, uae_s32 type, uae_u32 err)
+{
+	if (type >= ACTION_CHANGE_FILE_POSITION64 && type <= ACTION_GET_FILE_SIZE64) {
+		// the position and size queries return a value, the other two a boolean
+		const bool query = type == ACTION_GET_FILE_POSITION64 || type == ACTION_GET_FILE_SIZE64;
+		PUT_PCK64_RES0 (pck, DP64_INIT);
+		PUT_PCK64_RES1 (pck, query ? -1 : DOS_FALSE);
+		PUT_PCK64_RES2 (pck, err);
+	} else {
+		PUT_PCK_RES1 (pck, DOS_FALSE);
+		PUT_PCK_RES2 (pck, err);
+	}
+}
+
 static int handle_packet(TrapContext *ctx, Unit *unit, dpacket *pck, uae_u32 msg, int isvolume)
 {
 	bool noidle = false;
@@ -7260,16 +7232,14 @@ static int handle_packet(TrapContext *ctx, Unit *unit, dpacket *pck, uae_u32 msg
 	if (unit->inhibited && isvolume
 		&& type != ACTION_INHIBIT && type != ACTION_MORE_CACHE
 		&& type != ACTION_DISK_INFO) {
-			PUT_PCK_RES1 (pck, DOS_FALSE);
-			PUT_PCK_RES2 (pck, ERROR_NOT_A_DOS_DISK);
+			fail_packet (pck, type, ERROR_NOT_A_DOS_DISK);
 			return 1;
 	}
 	if (type != ACTION_INHIBIT && type != ACTION_CURRENT_VOLUME
 		&& type != ACTION_IS_FILESYSTEM && type != ACTION_MORE_CACHE
 		&& type != ACTION_WRITE_PROTECT && type != ACTION_DISK_INFO
 		&& !isvolume) {
-			PUT_PCK_RES1 (pck, DOS_FALSE);
-			PUT_PCK_RES2 (pck, unit->ui.unknown_media ? ERROR_NOT_A_DOS_DISK : ERROR_NO_DISK);
+			fail_packet (pck, type, unit->ui.unknown_media ? ERROR_NOT_A_DOS_DISK : ERROR_NO_DISK);
 			return 1;
 	}
 
