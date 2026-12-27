@@ -262,7 +262,7 @@ static struct {
 	vline_range smaller;
 	int unsteady_frames; // left until the held range counts as steady
 	int smaller_frames;
-	bool smaller_mixed; // the second half of the wait saw more than one range
+	bool smaller_mixed; // the wait saw more than one range
 	bool alternating;
 } vcenter_hold = { unset_vlines, unset_vlines };
 // About a second.
@@ -4639,9 +4639,10 @@ static vline_range cover_vlines(vline_range a, vline_range b)
 // must not move the picture every time. While it alternates, the range grows to
 // cover every picture at once, and gives way to a smaller one only after the
 // picture has stayed inside it for VCENTER_HOLD_FRAMES. That replacement covers
-// the pictures of the second half of the wait, leaving out the frames of a screen
-// transition. Three or more ranges that never return to the previous one are all
-// followed.
+// every picture of the wait, and ends the alternation only if they were all the
+// same: pictures still taking turns stay covered. A screen transition seen while
+// alternating can make the shrink take two steps. Three or more ranges that never
+// return to the previous one are all followed.
 static vline_range hold_vertical_picture_range(vline_range picture)
 {
 	auto& hold = vcenter_hold;
@@ -4668,10 +4669,7 @@ static vline_range hold_vertical_picture_range(vline_range picture)
 		hold.smaller_frames = 0;
 		return hold.held;
 	}
-	if (++hold.smaller_frames <= VCENTER_HOLD_FRAMES / 2) {
-		return hold.held;
-	}
-	if (hold.smaller_frames == VCENTER_HOLD_FRAMES / 2 + 1) {
+	if (++hold.smaller_frames == 1) {
 		hold.smaller = picture;
 		hold.smaller_mixed = false;
 	} else if (!same_vlines(hold.smaller, picture)) {

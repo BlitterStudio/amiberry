@@ -1617,18 +1617,49 @@ int main() {
             assert(row(lower) == tall.row);
         }
 
-        // Frames of a screen transition do not make a smaller picture wait again.
-        restart(tall);
-        row(title);
-        row(tall);
+        // Pictures taking turns slowly stay covered, even when half a wait sees only one.
+        restart(shorter);
+        for (int frame = 0; frame < 40; frame++) {
+            assert(row(lower) == lower.row);
+        }
+        for (int dwell = 0; dwell < 10; dwell++) {
+            for (int frame = 0; frame < 40; frame++) {
+                assert(row(dwell & 1 ? lower : shorter) == tall.row);
+            }
+        }
+
+        // A picture that stays longer than the wait is followed, as are the changes after it.
+        restart(shorter);
+        row(lower);
+        // The frame that starts the union, then 49 of the wait.
+        for (int frame = 0; frame < 50; frame++) {
+            assert(row(shorter) == tall.row);
+        }
+        for (int frame = 50; frame < 60; frame++) {
+            assert(row(shorter) == shorter.row);
+        }
+        for (int frame = 0; frame < 60; frame++) {
+            assert(row(lower) == lower.row);
+        }
+        for (int frame = 0; frame < 60; frame++) {
+            assert(row(shorter) == shorter.row);
+        }
+
+        // While alternating, a screen transition can make the shrink take two steps.
+        restart(title);
+        row(shorter);
         row(title);
         for (int frame = 0; frame < 4; frame++) {
-            assert(row(transition) == title.row);
+            assert(row(lower) == title.row);
         }
-        for (int frame = 4; frame < 49; frame++) {
-            assert(row(tall) == title.row);
+        for (int frame = 0; frame < 45; frame++) {
+            assert(row(shorter) == title.row);
         }
-        assert(row(tall) == tall.row);
+        assert(row(shorter) == tall.row);
+        for (int frame = 0; frame < 49; frame++) {
+            assert(row(shorter) == tall.row);
+        }
+        assert(row(shorter) == shorter.row);
 
         // A reset or another centering mode drops the held picture.
         restart(tall);
