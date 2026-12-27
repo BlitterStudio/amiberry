@@ -138,6 +138,13 @@ void copy_shader_name(char* destination, const size_t destination_size, const ch
 	destination[destination_size - 1] = '\0';
 }
 
+// A WHDLoad game with a fixed crop keeps it, as long as that crop is still on:
+// AutoCrop would replace it and follow every change of the game's picture height.
+bool game_crop_in_force()
+{
+	return whdload_prefs.manual_crop && changed_prefs.gfx_manual_crop;
+}
+
 void apply_display_defaults_to_changed_prefs()
 {
 	initialize_display_defaults();
@@ -147,7 +154,7 @@ void apply_display_defaults_to_changed_prefs()
 	changed_prefs.gfx_apmode[APMODE_RTG].gfx_fullscreen = prefs.rtg_fullscreen;
 	changed_prefs.scaling_method = prefs.scaling_method;
 	changed_prefs.gfx_autoresolution = prefs.gfx_autoresolution;
-	changed_prefs.gfx_auto_crop = prefs.gfx_auto_crop;
+	changed_prefs.gfx_auto_crop = prefs.gfx_auto_crop && !game_crop_in_force();
 	if (changed_prefs.gfx_auto_crop)
 		changed_prefs.gfx_manual_crop = false;
 
@@ -586,6 +593,9 @@ bool apply_cd_content()
 
 bool apply_selected_content(const PlayContentType type)
 {
+	// Only the content applied now can ask for a fixed crop.
+	whdload_prefs.manual_crop = false;
+
 	switch (type) {
 	case PlayContentType::Configuration:
 		return apply_configuration_content();
@@ -798,6 +808,8 @@ void render_display_defaults()
 	if (AmigaCheckbox("##AutoCrop", &display_defaults.auto_crop))
 		apply_display_defaults_to_changed_prefs();
 	ShowHelpMarker("Automatically crop black borders from the display.");
+	if (display_defaults.auto_crop && game_crop_in_force())
+		ImGui::TextWrapped("This WHDLoad game has its own fixed screen crop, which is used instead of AutoCrop.");
 
 	if (render_shader_combo(display_defaults.shader, shader_items)) {
 		apply_display_defaults_to_changed_prefs();

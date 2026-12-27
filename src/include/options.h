@@ -633,6 +633,8 @@ struct whdload_options
 	std::string slave_default;
 	bool slave_libraries;
 	bool exp_chip;
+	// The last boot set a fixed screen crop, from the database or the game's own .uae.
+	bool manual_crop;
 	std::vector<whdload_slave> slaves;
 	whdload_slave selected_slave;
 	std::string custom;
