@@ -2,7 +2,7 @@
 
 The emulated ZZ9000 exposes the SDK v2 mailbox discovery registers and a
 polling completion ring. Amiberry targets the
-[v3.0.0-rc2 SDK](https://github.com/BlitterStudio/zz9000-firmware/tree/v3.0.0-rc2/sdk)
+[SDK of firmware commit 5e6d867e28bd](https://github.com/BlitterStudio/zz9000-firmware/tree/5e6d867e28bd/sdk)
 and advertises only the services it implements. Guest clients that support
 older firmware can use their existing fallback paths.
 
@@ -346,7 +346,10 @@ for the picture DataTypes and SDK viewers. WebP inputs follow the firmware
 limits: 8 MiB of input, 8192 pixels per side, 6 megapixels per canvas, and
 for animations 256 frames. Animated WebP sessions step frames with next,
 present, retire and restart, report frame durations and loop counts, and
-present YUV422CGX frames to the Picasso96 video window.
+present YUV422CGX frames to the Picasso96 video window. When a still WebP
+session completes, the reply carries the decoded canvas as its tile size and
+byte count, in every output mode; later empty feeds answer `COMPLETE` with
+no tile.
 
 ## Media sessions
 
@@ -372,7 +375,9 @@ and EOF have arrived, DECODE answers BUSY rather than NEED_INPUT until the
 worker has caught up.
 Decoded frames are packed to YUY2 for the Picasso96 video window. Interlaced
 frames are blended, and frames too large for the window are packed at half
-size. Audio goes to the session's S16BE PCM ring. Card-local AX media binding
+size. A window with a planar YUV420P source cannot take them: PRESENT answers
+`BUSY` (the card stages such pictures in its own buffers). Audio goes to the
+session's S16BE PCM ring. Card-local AX media binding
 is not advertised, so ZZPlay plays the sound through guest AHI. Zorro II video
 sessions remain unadvertised because its video window aperture is not mapped
 for this path.
@@ -420,6 +425,11 @@ M2TS packets (a 4-byte timestamp before each); the packet size is found from
 three sync bytes one packet apart, and found again after damaged bytes. The
 first program of the PAT is followed, and in its PMT the first video stream
 of type `0x01` or `0x02` and the first audio stream of type `0x03` or `0x04`.
+FFmpeg's `-mpegts_m2ts_mode 1` lists MPEG-1 video and MP2 as private data
+(`0x06`). In 192-byte packets of a program with an `HDMV` registration, a
+private PES that starts with an MPEG video sequence or audio frame header
+fills a video or audio track the PMT types leave empty. The output waits for
+that track, at most 1 MiB, so that the system header counts it.
 Packets with the transport error flag, scrambled packets, packets without
 payload and other streams are skipped, a repeated packet is ignored, and a
 gap in the continuity counter of a followed stream drops the PES being
@@ -558,7 +568,11 @@ compressed data.
 `tests/test_zz9000_sdk_image.sh`, `tests/test_zz9000_sdk_media.sh` and
 `tests/test_zz9000_sdk_console.sh` build the SDK against whichever optional
 libraries `pkg-config` finds and generate their fixtures with the `ffmpeg`
-command-line tool. `tests/test_zz9000_sdk_media_output.sh` and
+command-line tool. `tests/test_zz9000_rtg.sh` drives the emulated board
+through its registers: config keys and absent registers, transparent and
+minterm copies, planar blits, narrow templates, the planar video window and
+the vblank interrupt, with the pixel cases of the firmware's RTG tests.
+`tests/test_zz9000_sdk_media_output.sh` and
 `tests/test_zz9000_sdk_ts.sh` build the shared-buffer converter and the
 Transport Stream front end alone. They cover mailbox completion, allocation, reset and
 preload buffers; codec one-shot and streaming decode, test-only decode, LHA

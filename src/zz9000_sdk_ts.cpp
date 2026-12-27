@@ -24,6 +24,8 @@ constexpr size_t pes_header_bytes = 9;
 // An unbounded PES goes out in packets of at most this size, so its length
 // field always fits.
 constexpr size_t pes_chunk_bytes = 32768;
+// How much output waits for a private track to show what it carries.
+constexpr size_t held_max = 1024 * 1024;
 
 uint16_t be16(const uint8_t *p)
 {
@@ -45,6 +47,47 @@ uint32_t crc32_mpeg(const uint8_t *p, size_t length)
 bool stream_id_ok(bool video, uint8_t sid)
 {
 	return video ? sid >= 0xe0 && sid <= 0xef : sid >= 0xc0 && sid <= 0xdf;
+}
+
+// Does the program carry an "HDMV" registration descriptor?
+bool is_hdmv(const uint8_t *p, size_t length)
+{
+	while (length >= 2 && 2u + p[1] <= length) {
+		const size_t bytes = 2u + p[1];
+		if (p[0] == 0x05 && p[1] >= 4 && std::memcmp(p + 2, "HDMV", 4) == 0)
+			return true;
+		p += bytes;
+		length -= bytes;
+	}
+	return false;
+}
+
+// What a private PES carries, as the card's mpeg_ts_private(): the matching
+// stream id and a complete MPEG video sequence or audio frame header at the
+// start of the PES. 1 video, 2 audio, 0 neither.
+int private_pes_kind(const uint8_t *pes, size_t length)
+{
+	if (length < pes_header_bytes || pes[0] || pes[1] || pes[2] != 1 ||
+	    (pes[6] & 0xf0) != 0x80)
+		return 0;
+	const size_t header = pes_header_bytes + pes[8];
+	const size_t size = be16(pes + 4);
+	if (size && length > size + 6)
+		length = size + 6;
+	if (length < header + 4)
+		return 0;
+	const uint8_t *es = pes + header;
+	if ((pes[3] & 0xf0) == 0xe0 && length >= header + 12 &&
+	    es[0] == 0 && es[1] == 0 && es[2] == 1 && es[3] == 0xb3 &&
+	    (be16(es + 4) >> 4) && (be16(es + 5) & 0xfff) &&
+	    (es[7] & 15) >= 1 && (es[7] & 15) <= 8 && (es[10] & 0x20))
+		return 1;
+	// ADTS also starts with sync bits, but its layer bits are zero.
+	if ((pes[3] & 0xe0) == 0xc0 && es[0] == 0xff &&
+	    (es[1] & 0xe0) == 0xe0 && (es[1] & 0x18) != 0x08 &&
+	    (es[1] & 0x06) && (es[2] & 0xf0) != 0xf0 && (es[2] & 0x0c) != 0x0c)
+		return 2;
+	return 0;
 }
 
 // Do lock_confirm sync bytes one packet apart start at i? 1 yes, 0 no, -1
@@ -95,6 +138,39 @@ TsDemux::Stream *TsDemux::stream_for_pid(uint16_t pid)
 	return nullptr;
 }
 
+// The system header counts the tracks, so output waits while a private one
+// may still turn up. A kind that never does ends the wait at held_max.
+bool TsDemux::holding() const
+{
+	return !headers_written_ && !private_pids_.empty() &&
+		(!video_.active || (audio_wanted_ && !audio_.active)) &&
+		held_.size() < held_max;
+}
+
+// Follows a private PID from its first PES that shows a missing track.
+TsDemux::Stream *TsDemux::private_stream(uint16_t pid, const uint8_t *pes,
+                                         size_t length)
+{
+	if (std::find(private_pids_.begin(), private_pids_.end(), pid) == private_pids_.end())
+		return nullptr;
+	const int kind = private_pes_kind(pes, length);
+	Stream *s = kind == 1 && !video_.active ? &video_ :
+		kind == 2 && audio_wanted_ && !audio_.active ? &audio_ : nullptr;
+	if (s) {
+		s->pid = pid;
+		s->active = true;
+	}
+	return s;
+}
+
+// The headers, then whatever waited for them.
+void TsDemux::release(std::vector<uint8_t> &out)
+{
+	emit_headers(out);
+	out.insert(out.end(), held_.begin(), held_.end());
+	std::vector<uint8_t>().swap(held_);
+}
+
 // The Program Stream headers: the pack header, and for pl_mpeg the system
 // header whose stream counts it reads.
 void TsDemux::emit_headers(std::vector<uint8_t> &out)
@@ -122,7 +198,7 @@ void TsDemux::emit_headers(std::vector<uint8_t> &out)
 // a length field that is not trusted here; continuation chunks carry a
 // synthetic header without timestamps.
 void TsDemux::emit_pes(const std::vector<uint8_t> &pes, bool video,
-                       std::vector<uint8_t> &out)
+                       std::vector<uint8_t> &sink)
 {
 	if (pes.size() < pes_header_bytes || (pes[6] & 0xc0) != 0x80)
 		return;
@@ -132,7 +208,10 @@ void TsDemux::emit_pes(const std::vector<uint8_t> &pes, bool video,
 	const size_t payload = pes.size() - header;
 	if (payload == 0)
 		return;
-	emit_headers(out);
+	const bool hold = holding();
+	if (!hold)
+		release(sink);
+	std::vector<uint8_t> &out = hold ? held_ : sink;
 	const uint8_t sid = video ? 0xe0 : 0xc0;
 	if (form_ == Form::mpeg2) {
 		const size_t length = pes.size() - 6;
@@ -304,6 +383,9 @@ void TsDemux::section_done(size_t total)
 		}
 	} else if (sec[0] == 0x02 && pmt_pid_ != no_pid && be16(sec + 3) == program_) {
 		const size_t info = be16(sec + 10) & 0x0fff;
+		// Blu-ray M2TS may carry MPEG tracks as private data.
+		const bool hdmv = packet_bytes_ == ts_m2ts_packet && 12 + info <= end &&
+			is_hdmv(sec + 12, info);
 		for (size_t at = 12 + info; at + 5 <= end;) {
 			const uint8_t type = sec[at];
 			const uint16_t pid = be16(sec + at + 1) & 0x1fff;
@@ -319,9 +401,11 @@ void TsDemux::section_done(size_t total)
 			} else if (audio_wanted_ && !audio_.active && (type == 0x03 || type == 0x04)) {
 				audio_.pid = pid;
 				audio_.active = true;
+			} else if (hdmv && type == 0x06) {
+				private_pids_.push_back(pid);
 			}
 		}
-		have_pmt_ = video_.active || audio_.active;
+		have_pmt_ = video_.active || audio_.active || !private_pids_.empty();
 	}
 }
 
@@ -329,7 +413,7 @@ void TsDemux::section_done(size_t total)
 // chosen, then its PMT). Sections may span packets and share a packet.
 void TsDemux::section_feed(const uint8_t *data, size_t length)
 {
-	while (length != 0) {
+	while (length != 0 && !have_pmt_) {
 		if (!section_open_) {
 			if (data[0] == 0xff)
 				return;
@@ -357,8 +441,6 @@ void TsDemux::section_feed(const uint8_t *data, size_t length)
 		if (section_fill_ == total) {
 			section_open_ = false;
 			section_done(total);
-			if (have_pmt_)
-				return;
 		}
 	}
 }
@@ -418,6 +500,8 @@ void TsDemux::packet(const uint8_t *t, std::vector<uint8_t> &out)
 			psi_packet(pusi, t + at, ts_packet - at);
 		return;
 	}
+	if (!s && pusi && (!video_.active || !audio_.active))
+		s = private_stream(pid, t + at, ts_packet - at);
 	if (!s)
 		return;
 	const uint8_t cc = t[3] & 0x0f;
@@ -514,12 +598,14 @@ void TsDemux::feed(const uint8_t *data, size_t length, std::vector<uint8_t> &out
 void TsDemux::finish(std::vector<uint8_t> &out)
 {
 	run(out, true);
+	// No private track can turn up any more.
+	private_pids_.clear();
 	stream_end(video_, true, out);
 	stream_end(audio_, false, out);
 	// Bytes short of a packet at the end of input are dropped.
 	staging_.clear();
 	head_ = 0;
-	emit_headers(out);
+	release(out);
 }
 
 } // namespace zz9000_sdk
