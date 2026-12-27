@@ -10,6 +10,7 @@
 #include "target.h"
 #include "options.h"
 #include "gui/gui_handling.h"
+#include "whdboot_db_time.h"
 #include "uae.h"
 #include "imgui_panels.h"
 #include "fsdb.h"
@@ -116,8 +117,8 @@ static void start_whdboot_download()
 			std::lock_guard<std::mutex> lock(s_whdboot_mutex);
 			if (result.outcome == whdboot_download_outcome::success)
 			{
-				s_whdboot_result_msg = "WHDBooter files updated.\n\nDB previous: "
-					+ result.previous_db_timestamp + "\nDB new: " + result.current_db_timestamp;
+				s_whdboot_result_msg = whdboot_updated_message(
+					result.previous_db_timestamp, result.current_db_timestamp);
 			}
 			else if (result.outcome == whdboot_download_outcome::partial_failure)
 			{

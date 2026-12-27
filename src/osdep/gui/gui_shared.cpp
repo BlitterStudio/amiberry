@@ -10,6 +10,7 @@
 #include "gui/gui_handling.h"
 #include "host_fs.h"
 #include "tinyxml2.h"
+#include "whdboot_db_time.h"
 
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -45,11 +46,12 @@ std::string get_json_timestamp(const std::string& json_filename)
 		if (doc.is_discarded())
 			return "";
 
-		// Prefer upstream_timestamp, fall back to generated
-		if (doc.contains("upstream_timestamp") && doc["upstream_timestamp"].is_string())
-			return doc["upstream_timestamp"].get<std::string>();
-		if (doc.contains("generated") && doc["generated"].is_string())
-			return doc["generated"].get<std::string>();
+		const auto text = [&doc](const char* key)
+		{
+			return doc.contains(key) && doc[key].is_string()
+				? doc[key].get<std::string>() : std::string();
+		};
+		return whdboot_db_time(text("generated"), text("upstream_timestamp"));
 	}
 	catch (...)
 	{
