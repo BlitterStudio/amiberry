@@ -6,13 +6,14 @@ possible", the CPU is a 68020 or later and the host has at least two logical
 CPUs. The choice is made automatically and re-checked every frame, so a
 configuration change takes effect on the next frame without a restart.
 
-Threaded: 68020 to 68060 at the fastest speed, with the JIT or the
-interpreter, More compatible, MMU and any FPU.
+Threaded: 68020 to 68060 at the fastest speed with the CPU Speed slider at
+0%, with the JIT or the interpreter, More compatible, MMU and any FPU.
 
 Emulation stays on the main thread (single-threaded, as before) when:
 
 - the CPU is a 68000 or 68010;
-- the CPU speed is not "fastest possible" (real or another approximate speed);
+- the CPU speed is not "fastest possible" (real or another approximate speed),
+  or the CPU Speed slider is below 0%;
 - cycle-exact or memory cycle-exact CPU emulation is selected;
 - beam racing ("low latency vsync") is active;
 - PPC emulation is enabled;
