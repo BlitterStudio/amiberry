@@ -153,6 +153,7 @@ struct audio_channel_data
 	bool ptx_written;
 	bool ptx_tofetch;
 	evt_t ptx_cycle;
+	bool ptx_cycle_copper;
 	int dmaofftime_active;
 	int dmaofftime_cpu_cnt;
 	uaecptr dmaofftime_pc;
@@ -2673,13 +2674,16 @@ uaecptr *audio_getpt(int nr)
 uaecptr audio_getloadpt(int nr, bool dmacheck)
 {
 	struct audio_channel_data *cdp = audio_channel + nr;
-	if (dmacheck && currprefs.cpu_model < 68020 && currprefs.cpu_compatible) {
-		// if AUDxPT was updated in previous cycle before DMA transfer, it gets ignored.
+	uaecptr lc = cdp->lc;
+	if (dmacheck && (cdp->ptx_cycle_copper || (currprefs.cpu_model < 68020 && currprefs.cpu_compatible))) {
+		// if AUDxLC was updated in previous cycle before DMA transfer, this transfer still uses old location.
+		// Only backup register to internal pointer register copy is affected. Following sample repeat will use
+		// new address.
 		if (cdp->ptx_cycle + 1 == get_cck_cycles()) {
-			cdp->lc = cdp->ptx_lc_old;
+			lc = cdp->ptx_lc_old;
 		}
 	}
-	return cdp->lc;
+	return lc;
 }
 
 static void AUDxLCx(int nr, uae_u16 v, bool lcx)
@@ -2717,6 +2721,7 @@ static void AUDxLCx(int nr, uae_u16 v, bool lcx)
 #endif
 	}
 	cdp->ptx_cycle = get_cck_cycles();
+	cdp->ptx_cycle_copper = copper_access;
 }
 
 void AUDxLCL(int nr, uae_u16 v)
