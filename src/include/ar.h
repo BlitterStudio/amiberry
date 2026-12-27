@@ -37,6 +37,9 @@ extern int armodel;
 
 extern int is_ar_pc_in_rom(void);
 extern int is_ar_pc_in_ram(void);
+struct addrbank;
+/* Cartridge memory that is not flagged as ROM: Action Replay RAM and HRTMon. */
+extern bool action_replay_bank_is_cartridge(const struct addrbank *ab);
 extern void action_replay_enter (void);
 extern void action_replay_cia_access (bool write);
 extern void action_replay_hide (void);

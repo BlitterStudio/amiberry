@@ -309,7 +309,7 @@ void SDLRenderer::refresh_scaling_after_resize(const int monid)
 	if (currprefs.scaling_method != -1 || mon->screen_is_picasso)
 		return;
 
-	if (currprefs.gfx_auto_crop) {
+	if (amiberry_gfx_auto_crop_active()) {
 		force_auto_crop = true;
 		return;
 	}

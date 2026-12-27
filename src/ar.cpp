@@ -919,6 +919,10 @@ static addrbank arram_bank = {
 	ABFLAG_RAM, S_READ, S_WRITE
 };
 
+bool action_replay_bank_is_cartridge (const addrbank *ab)
+{
+	return ab == &arram_bank || ab == &hrtmem_bank || ab == &hrtmem2_bank || ab == &hrtmem3_bank;
+}
 
 static void action_replay_map_banks (void)
 {

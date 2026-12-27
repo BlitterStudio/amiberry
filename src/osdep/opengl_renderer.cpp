@@ -1258,7 +1258,7 @@ bool OpenGLRenderer::present_frame(int monid, int mode)
 
 	const int src_w = crop_window.w;
 	const int src_h = crop_window.h;
-	const bool native_auto_crop = !mon->screen_is_picasso && currprefs.gfx_auto_crop;
+	const bool native_auto_crop = !mon->screen_is_picasso && amiberry_gfx_auto_crop_active();
 	int display_w = src_w;
 	int display_h = src_w > 0
 		? std::max(1, static_cast<int>(static_cast<float>(src_w) / desired_aspect + 0.5f)) : 0;

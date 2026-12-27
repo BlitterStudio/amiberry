@@ -609,6 +609,15 @@ static void maprom_writeprotect(uae_u8 *addr, int size)
 		uae_vm_protect(addr, size, UAE_VM_READ);
 }
 
+bool cpuboard_bank_is_maprom(const addrbank *ab)
+{
+#ifdef WITH_CPUBOARD
+	return ab == &blizzardmaprom_bank || ab == &blizzardmaprom2_bank;
+#else
+	return false;
+#endif
+}
+
 #ifdef WITH_CPUBOARD
 MEMORY_BGET(blizzardmaprom2);
 MEMORY_WGET(blizzardmaprom2);

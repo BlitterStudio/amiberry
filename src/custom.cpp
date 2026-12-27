@@ -34,6 +34,7 @@
 #include "amiberry_cursor.h"
 #include "amiberry_frame_pacing.h"
 #include "amiberry_input_helpers.h"
+#include "amiberry_whd_splash.h"
 #endif
 #ifdef SERIAL_PORT
 #include "serial.h"
@@ -3178,6 +3179,11 @@ static void DMACON(int hpos, uae_u16 v)
 
 	changed = dmacon ^ oldcon;
 
+#ifdef AMIBERRY
+	if (v == 0x7fff && !copper_access)
+		amiberry_whd_splash_chip_cleared();
+#endif
+
 	if (0) {
 		write_log("%04x: %04x -> %04x %08x %08x\n", changed, oldcon, dmacon, M68K_GETPC, cop_state.ip);
 	}
@@ -3459,6 +3465,10 @@ static void doint_delay_intena(uae_u16 v)
 
 static void INTENA(uae_u16 v)
 {
+#ifdef AMIBERRY
+	if (v == 0x7fff && !copper_access)
+		amiberry_whd_splash_chip_cleared();
+#endif
 	uae_u16 old = intena;
 	uae_u16 nv = old;
 	setclr(&nv, v);
@@ -4692,7 +4702,7 @@ static vline_range hold_vertical_picture_range(vline_range picture)
 	return hold.held;
 }
 
-int set_vertical_display_centering(int mode, int height, bool reset)
+int set_vertical_display_centering(int mode, int height, bool reset, bool apply)
 {
 	const int row_scale = line_is_doubled() ? 2 : 1;
 	const int visible_lines = height / row_scale;
@@ -4713,6 +4723,9 @@ int set_vertical_display_centering(int mode, int height, bool reset)
 			const int top = mode == 1 ? 0 : (visible_lines - picture_lines) / 2;
 			offset = display_vpos_origin() + top - picture.first;
 		}
+	}
+	if (!apply) {
+		offset = 0;
 	}
 	if (vertical_display_offset != offset) {
 		vertical_display_offset = offset;
@@ -5634,6 +5647,9 @@ static void vsync_handler_post(void)
 
 	check_nocustom();
 	cpu_thread_check_selection();
+#ifdef AMIBERRY
+	amiberry_whd_splash_vsync();
+#endif
 
 #if CUSTOM_DEBUG > 1
 	if ((intreq & 0x0020) && (intena & 0x0020))

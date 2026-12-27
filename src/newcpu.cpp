@@ -37,6 +37,7 @@
 #include "debugmem.h"
 #include "gui.h"
 #include "savestate.h"
+#include "amiberry_whd_splash.h"
 #include "blitter.h"
 #include "ar.h"
 #include "inputrecord.h"
@@ -9394,6 +9395,9 @@ void m68k_go (int may_quit)
 				}
 				hardboot = 1;
 			}
+#endif
+#ifdef AMIBERRY
+			amiberry_whd_splash_reset(restored != 0);
 #endif
 			if (currprefs.produce_sound == 0)
 				eventtab[ev_audio].active = false;

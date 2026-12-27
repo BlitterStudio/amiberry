@@ -75,6 +75,7 @@
 #include "amiberry_input.h"
 #include "amiberry_adpf.h"
 #include "amiberry_rp9.h"
+#include "amiberry_whd_splash.h"
 #include "amiberry_reset_chipset_prefs.h"
 #include "amiberry_update.h"
 #include "amiberry_curl.h"
@@ -7932,6 +7933,7 @@ int target_cfgfile_load(uae_prefs* p, const char* filename, int type, const int 
 		return static_cast<char>(std::tolower(ch));
 	});
 	const bool is_rp9 = extension == ".rp9";
+	amiberry_whd_splash_end("a configuration is being loaded");
 	// An RP9 manifest describes the complete machine. Partial host/hardware loading
 	// would produce a configuration that does not match the package requirements.
 	if (is_rp9)

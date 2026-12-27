@@ -43,6 +43,8 @@
 #include "gfxboard.h"
 #ifdef AMIBERRY
 #include "perf_monitor.h"
+#include "amiberry_gfx.h"
+#include "amiberry_whd_splash.h"
 // osdep/dmabuf_surface.h: wait for the GPU to finish reading the frame
 // surface before writing the next frame into it.
 void dmabuf_surface_reclaim();
@@ -1731,7 +1733,11 @@ static void center_image(void)
 	visible_left_border &= ~((1 << currprefs.gfx_resolution) - 1);
 	visible_right_border &= ~((1 << currprefs.gfx_resolution) - 1);
 
-	linetoscr_x_adjust = xoffset;
+	// The WHDLoad splash is shown unshifted, as with auto crop. The centring
+	// itself carries on, so the game is placed as if it had been applied.
+	const bool unshifted = amiberry_whd_splash_active();
+	const int previous_x_adjust = linetoscr_x_adjust;
+	linetoscr_x_adjust = unshifted ? 0 : xoffset;
 	center_horizontal_offset = xoffset;
 
 	// Video adapters and FMV compositing need the unshifted raster.
@@ -1742,7 +1748,7 @@ static void center_image(void)
 #endif
 		!currprefs.monitoremu && !currprefs.cs_cd32fmv && cancenter();
 	const int rows = set_vertical_display_centering(vcenter ? currprefs.gfx_ycenter : 0,
-		vidinfo->inbuffer->inheight, center_reset > 0);
+		vidinfo->inbuffer->inheight, center_reset > 0, !unshifted);
 	const bool y_changed = vertical_centering_rows != rows;
 	vertical_centering_rows = rows;
 	if (y_changed) {
@@ -1750,13 +1756,13 @@ static void center_image(void)
 		// including rows beyond the last shifted scanline.
 		erase_next_draw = true;
 		ad->custom_frame_redraw_necessary = 1;
-	} else if (prev_x_adjust != center_horizontal_offset) {
+	} else if (previous_x_adjust != linetoscr_x_adjust) {
 		center_y_erase = true;
 	}
 
 	max_ypos_thisframe1 = (maxvpos_display - minfirstline + maxvpos_display_vsync) << linedbl;
 
-	if (prev_x_adjust != center_horizontal_offset || y_changed) {
+	if (previous_x_adjust != linetoscr_x_adjust || y_changed) {
 		int redraw = interlace_seen > 0 && linedbl ? 2 : 1;
 		if (redraw > ad->frame_redraw_necessary) {
 			ad->frame_redraw_necessary = redraw;
@@ -2496,7 +2502,8 @@ static void finish_drawing_frame(bool drawlines)
 		denise_locked = false;
 	}
 #ifdef AMIBERRY
-	if (currprefs.gfx_auto_crop)
+	amiberry_gfx_update_crop_presentation();
+	if (amiberry_gfx_auto_crop_active())
 		auto_crop_image();
 #endif
 }

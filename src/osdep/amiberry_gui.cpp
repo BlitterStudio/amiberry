@@ -35,6 +35,7 @@
 #include "expansion_display_name.h"
 #include "settings/settings_definitions.h"
 #include "amiberry_reset_chipset_prefs.h"
+#include "amiberry_whd_splash.h"
 #include "amiberry_actions_host.h"
 #include "native_ui_tests.h"
 #include "native_ui_host.h"
@@ -1052,6 +1053,7 @@ void gui_display(int shortcut)
 		return;
 	here++;
 	gui_active++;
+	amiberry_whd_splash_end("the GUI was opened");
 	const bool restore_capture = ismouseactive();
 	const bool restore_capture_was_automatic = restore_capture && currprefs.capture_always;
 	const bool old_capture_always = currprefs.capture_always;

@@ -60,6 +60,7 @@
 #include "amiberry_autocrop_helpers.h"
 #include "amiberry_gfx_geometry.h"
 #include "amiberry_gui_geometry.h"
+#include "amiberry_whd_splash.h"
 #include "imgui_osk.h"
 #include "on_screen_joystick.h"
 #include "rtg_present_state.h"
@@ -1110,7 +1111,7 @@ bool getgfxsourceorigin(const int monid, int* xp, int* yp)
 	*yp = 0;
 #ifdef AMIBERRY
 	const amigadisplay* ad = &adisplays[monid];
-	if (monid == 0 && currprefs.gfx_auto_crop && !ad->picasso_on
+	if (monid == 0 && amiberry_gfx_auto_crop_active() && !ad->picasso_on
 		&& auto_crop_source_origin_valid) {
 		// Mousehack needs the native display origin before auto-crop policy
 		// expansion. The final renderer crop may include extra guard area,
@@ -1943,6 +1944,16 @@ void graphics_leave()
 
 
 
+bool amiberry_gfx_auto_crop_active()
+{
+	return currprefs.gfx_auto_crop || amiberry_whd_splash_active();
+}
+
+bool amiberry_gfx_manual_crop_active()
+{
+	return currprefs.gfx_manual_crop && !amiberry_whd_splash_active();
+}
+
 // Helper: Compute scaled dimensions for aspect ratio correction
 // RTG modes use 1:1 scaling, Native modes scale based on resolution settings
 static void compute_scaled_dimensions(const int w, const int h, const bool is_rtg, int& scaled_w, int& scaled_h)
@@ -1983,7 +1994,7 @@ static void configure_render_rects(const int monid, const int w, const int h, co
 		return;
 	}
 
-	if (currprefs.gfx_manual_crop) {
+	if (amiberry_gfx_manual_crop_active()) {
 		rq = { dx, dy, scaled_w, scaled_h };
 		cr = {
 			currprefs.gfx_horizontal_offset,
@@ -2004,7 +2015,7 @@ static void configure_render_rects(const int monid, const int w, const int h, co
 		renderer->crop_aspect = (crop_scaled_h > 0)
 			? static_cast<float>(crop_scaled_w) / static_cast<float>(crop_scaled_h) : 0.0f;
 	}
-	else if (!currprefs.gfx_auto_crop) {
+	else if (!amiberry_gfx_auto_crop_active()) {
 		rq = { dx, dy, scaled_w, scaled_h };
 		cr = { dx, dy, w, h };
 		renderer->crop_aspect = 0.0f;
@@ -2051,6 +2062,27 @@ static void configure_render_rects(const int monid, const int w, const int h, co
 			}
 		}
 	}
+}
+
+void amiberry_gfx_update_crop_presentation()
+{
+	static bool splash;
+	const bool active = amiberry_whd_splash_active();
+	if (active == splash)
+		return;
+	splash = active;
+	force_auto_crop = true;
+	// Entering, auto_crop_image() sets the rects; leaving, the preferences'
+	// crop has to be configured again.
+	const AmigaMonitor* mon = &AMonitors[0];
+	IRenderer* renderer = get_renderer(0);
+	SDL_Surface* surface = get_amiga_surface(0);
+	if (active || mon->screen_is_picasso || !renderer || !surface || surface->w <= 0 || surface->h <= 0)
+		return;
+	int scaled_width, scaled_height;
+	compute_scaled_dimensions(surface->w, surface->h, false, scaled_width, scaled_height);
+	configure_render_rects(0, surface->w, surface->h, scaled_width, scaled_height, false);
+	renderer->set_scaling(0, &currprefs, scaled_width, scaled_height);
 }
 
 bool target_graphics_buffer_update(const int monid, const bool force)
@@ -2457,8 +2489,9 @@ void auto_crop_image()
 	const AmigaMonitor* mon = &AMonitors[0];
 	static bool last_autocrop;
 	static unsigned scan_count;
+	const bool auto_crop = amiberry_gfx_auto_crop_active();
 
-	if (currprefs.gfx_auto_crop)
+	if (auto_crop)
 	{
 		static int last_cw = 0, last_ch = 0, last_cx = 0, last_cy = 0;
 		static int last_hres = 0, last_vres = 0;
@@ -2601,7 +2634,7 @@ void auto_crop_image()
 			}
 			bool scan_due = !scan_context_matches
 				|| force_auto_crop
-				|| last_autocrop != currprefs.gfx_auto_crop
+				|| last_autocrop != auto_crop
 				|| (scan_frame % auto_crop_scan_interval) == 0;
 			if (!scan_due && last_scan_rect.w > 0 && last_scan_rect.h > 0) {
 				// The back-off only pauses the change check; the last scan's
@@ -2720,7 +2753,7 @@ void auto_crop_image()
 					(sprite_horizontal_edges & AUTOSCALE_SPRITE_EDGE_LEFT) != 0,
 					(sprite_horizontal_edges & AUTOSCALE_SPRITE_EDGE_RIGHT) != 0, sprite_zero,
 					visible_state,
-					force_auto_crop || last_autocrop != currprefs.gfx_auto_crop, scan_frame);
+					force_auto_crop || last_autocrop != auto_crop, scan_frame);
 				// A trigger-initiated scan that left the rect unchanged means the
 				// outside content is animated but does not affect the crop: back
 				// off the trigger for a few frames so animated borders cannot
@@ -2830,7 +2863,7 @@ void auto_crop_image()
 		crop_is_stable = crop_state.shrink_frames == 0;
 #endif
 
-		if (!force_auto_crop && last_autocrop == currprefs.gfx_auto_crop
+		if (!force_auto_crop && last_autocrop == auto_crop
 			&& last_cw == cw && last_ch == ch && last_cx == cx && last_cy == cy
 			&& last_hres == hres && last_vres == vres
 			&& last_content_hres == content_hres && last_content_vres == content_vres
@@ -2844,7 +2877,7 @@ void auto_crop_image()
 		}
 
 #ifdef LIBRETRO
-		const bool reset_policy = force_auto_crop || last_autocrop != currprefs.gfx_auto_crop
+		const bool reset_policy = force_auto_crop || last_autocrop != auto_crop
 			|| last_hres != hres || last_vres != vres
 			|| last_is_ntsc != is_ntsc
 			|| last_surface != surface
@@ -2973,7 +3006,7 @@ void auto_crop_image()
 		// ImGui OSK does not need position updates from texture
 	}
 
-	last_autocrop = currprefs.gfx_auto_crop;
+	last_autocrop = auto_crop;
 }
 #endif
 

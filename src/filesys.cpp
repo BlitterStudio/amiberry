@@ -52,6 +52,7 @@
 #include "inputdevice.h"
 #include "clipboard.h"
 #include "keybuf.h"
+#include "amiberry_whd_splash.h"
 #include "keymap_typing.h"
 #include "consolehook.h"
 #include "blkdev.h"
@@ -5485,6 +5486,11 @@ static void do_find(TrapContext *ctx, Unit *unit, dpacket *packet, int mode, int
 		aino->shlock++;
 	}
 	de_recycle_aino (unit, aino);
+
+#ifdef AMIBERRY
+	if (!create)
+		amiberry_whd_splash_file_opened(aino->aname);
+#endif
 
 	PUT_PCK_RES1 (packet, DOS_TRUE);
 }
