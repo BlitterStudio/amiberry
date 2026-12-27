@@ -1876,6 +1876,12 @@ jobs:
           }
           Write-Host "x64 (llvm-mingw) Amiberry.exe ran --jit-selftest successfully."
 
+          # long has 32 bits only here, which is what this test is about.
+          bash tests/test_bootblock_database.sh
+          if ($LASTEXITCODE -ne 0) {
+            throw "Bootblock database test failed with exit code $LASTEXITCODE."
+          }
+
           # The IPC tests start real emulator instances, which write settings
           # into the portable tree, so they run after the tree assertions.
           bash tests/test_ipc_transport.sh

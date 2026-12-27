@@ -5657,7 +5657,7 @@ static void abrcheck(struct diskinfo *di)
 					const char *n_crc32 = ercrc->GetText();
 					if (strlen(n_crc32) == 8) {
 						char *endptr;
-						uae_u32 crc32 = strtol(n_crc32, &endptr, 16);
+						uae_u32 crc32 = strtoul(n_crc32, &endptr, 16);
 						if (di->bootblockcrc32 == crc32) {
 							detectedelementcrc32 = e;
 						}
