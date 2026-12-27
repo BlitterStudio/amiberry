@@ -1742,7 +1742,7 @@ static void center_image(void)
 #endif
 		!currprefs.monitoremu && !currprefs.cs_cd32fmv && cancenter();
 	const int rows = set_vertical_display_centering(vcenter ? currprefs.gfx_ycenter : 0,
-		vidinfo->inbuffer->inheight);
+		vidinfo->inbuffer->inheight, center_reset > 0);
 	const bool y_changed = vertical_centering_rows != rows;
 	vertical_centering_rows = rows;
 	if (y_changed) {

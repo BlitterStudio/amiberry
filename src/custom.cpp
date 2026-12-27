@@ -250,6 +250,23 @@ static int next_lineno;
 int linear_vpos, linear_vpos_vb_start, linear_vpos_vb_end, linear_hpos, linear_vpos_prev[3], linear_hpos_prev[3];
 static int linear_vb_offset;
 static int vertical_display_offset;
+// Beam line ranges used by smart vertical centering, empty when first > last.
+struct vline_range { int first, last; };
+static constexpr vline_range no_vlines = { 30000, 0 };
+// Never a picture's range: nothing has been held since the last reset.
+static constexpr vline_range unset_vlines = { -1, -1 };
+// State of hold_vertical_picture_range().
+static struct {
+	vline_range held;
+	vline_range previous; // held before the last change
+	vline_range smaller;
+	int unsteady_frames; // left until the held range counts as steady
+	int smaller_frames;
+	bool smaller_mixed; // the wait saw more than one range
+	bool alternating;
+} vcenter_hold = { unset_vlines, unset_vlines };
+// About a second.
+static constexpr int VCENTER_HOLD_FRAMES = 50;
 #ifdef DEBUGGER
 static int linear_vpos_vsync;
 #endif
@@ -4600,16 +4617,101 @@ static int display_vpos_origin()
 	return origin;
 }
 
-int set_vertical_display_centering(int mode, int height)
+static void reset_vertical_centering_hold()
+{
+	vcenter_hold = { unset_vlines, unset_vlines };
+}
+
+static bool same_vlines(vline_range a, vline_range b)
+{
+	return a.first == b.first && a.last == b.last;
+}
+
+// An empty range is no_vlines, so covering it adds nothing.
+static vline_range cover_vlines(vline_range a, vline_range b)
+{
+	return { std::min(a.first, b.first), std::max(a.last, b.last) };
+}
+
+// The lines smart centering works with. They follow the picture at once, unless it
+// goes back to what it just left before it was steady for VCENTER_HOLD_FRAMES: a
+// program alternating between display heights (Warlock's Quest's intro), which
+// must not move the picture every time. While it alternates, the range grows to
+// cover every picture at once, and gives way to a smaller one only after the
+// picture has stayed inside it for VCENTER_HOLD_FRAMES. That replacement covers
+// every picture of the wait, and ends the alternation only if they were all the
+// same: pictures still taking turns stay covered. A screen transition seen while
+// alternating can make the shrink take two steps. Three or more ranges that never
+// return to the previous one are all followed.
+static vline_range hold_vertical_picture_range(vline_range picture)
+{
+	auto& hold = vcenter_hold;
+	if (same_vlines(picture, hold.held)) {
+		if (hold.unsteady_frames > 0 && --hold.unsteady_frames == 0) {
+			hold.alternating = false;
+		}
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	if (hold.unsteady_frames > 0 && same_vlines(picture, hold.previous)) {
+		hold.alternating = true;
+	}
+	hold.unsteady_frames = VCENTER_HOLD_FRAMES;
+	if (!hold.alternating) {
+		hold.previous = hold.held;
+		hold.held = picture;
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	const vline_range cover = cover_vlines(hold.held, picture);
+	if (!same_vlines(cover, hold.held)) {
+		hold.held = cover;
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	if (++hold.smaller_frames == 1) {
+		hold.smaller = picture;
+		hold.smaller_mixed = false;
+	} else if (!same_vlines(hold.smaller, picture)) {
+		hold.smaller = cover_vlines(hold.smaller, picture);
+		hold.smaller_mixed = true;
+	}
+	if (hold.smaller_frames >= VCENTER_HOLD_FRAMES) {
+		hold.smaller_frames = 0;
+		if (!same_vlines(hold.smaller, hold.held)) {
+			hold.previous = hold.held;
+			hold.held = hold.smaller;
+		}
+		// One lasting picture has been steady for the whole wait and ends the
+		// alternation; smaller ones taking turns do neither.
+		if (!hold.smaller_mixed) {
+			hold.alternating = false;
+			hold.unsteady_frames = 0;
+		}
+	}
+	return hold.held;
+}
+
+int set_vertical_display_centering(int mode, int height, bool reset)
 {
 	const int row_scale = line_is_doubled() ? 2 : 1;
 	const int visible_lines = height / row_scale;
+	vline_range picture = no_vlines;
+	if (plffirstline_total >= 0 && plffirstline_total <= plflastline_total) {
+		picture = { plffirstline_total, plflastline_total };
+	}
+	if (reset || mode != 2) {
+		reset_vertical_centering_hold();
+	}
+	if (mode == 2) {
+		picture = hold_vertical_picture_range(picture);
+	}
 	int offset = 0;
-	if (mode && visible_lines > 0 && plffirstline_total >= 0 && plffirstline_total <= plflastline_total) {
-		const int picture_lines = plflastline_total - plffirstline_total + 1;
+	if (mode && visible_lines > 0 && picture.first <= picture.last) {
+		const int picture_lines = picture.last - picture.first + 1;
 		if (mode == 1 || picture_lines <= visible_lines) {
 			const int top = mode == 1 ? 0 : (visible_lines - picture_lines) / 2;
-			offset = display_vpos_origin() + top - plffirstline_total;
+			offset = display_vpos_origin() + top - picture.first;
 		}
 	}
 	if (vertical_display_offset != offset) {

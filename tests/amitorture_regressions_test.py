@@ -1452,12 +1452,17 @@ nln_how nextline_how;
 int plffirstline_total, plflastline_total;
 int vertical_display_offset, vertical_centering_rows;
 uae_u32 displayresetcnt;
-""" + "\n".join(function(custom, signature) for signature in (
+""" + custom[custom.index("struct vline_range {"):custom.index("VCENTER_HOLD_FRAMES = 50;")]
+            + "VCENTER_HOLD_FRAMES = 50;\n" + "\n".join(function(custom, signature) for signature in (
             "static bool doflickerfix_possible(void)",
             "static bool doflickerfix_active(void)",
             "static bool line_is_doubled(void)",
             "static int display_vpos_origin()",
-            "int set_vertical_display_centering(int mode, int height)",
+            "static void reset_vertical_centering_hold()",
+            "static bool same_vlines(vline_range a, vline_range b)",
+            "static vline_range cover_vlines(vline_range a, vline_range b)",
+            "static vline_range hold_vertical_picture_range(vline_range picture)",
+            "int set_vertical_display_centering(int mode, int height, bool reset)",
             "static int calculate_linetype(int vp)",
         )) + function(source("src/drawing.cpp"), "int coord_native_to_amiga_y(int y)") + r"""
 int main() {
@@ -1483,10 +1488,10 @@ int main() {
         interlace_seen = scan.interlace;
         lof_display = scan.long_field;
         const int height = visible_lines * scan.scale;
-        const auto center = [height](int mode, int top, int bottom) {
+        const auto center = [height](int mode, int top, int bottom, bool reset = false) {
             plffirstline_total = top;
             plflastline_total = bottom;
-            vertical_centering_rows = set_vertical_display_centering(mode, height);
+            vertical_centering_rows = set_vertical_display_centering(mode, height, reset);
         };
         center(none, first, last);
         const int uncentered_row = calculate_linetype(first);
@@ -1509,11 +1514,180 @@ int main() {
         const int unusable_spans[][2] = {{30000, 0}, {last, first}, {-1, last},
                                          {first, first + visible_lines}};
         for (const auto& span : unusable_spans) {
-            center(smart, first, last);
+            center(none, first, last);
             center(smart, span[0], span[1]);
             assert(calculate_linetype(first) == uncentered_row);
             assert(coord_native_to_amiga_y(uncentered_row) == pointer_y);
         }
+        center(smart, first, last);
+        center(smart, first, first + visible_lines);
+        assert(calculate_linetype(first) == uncentered_row);
+
+        // Pictures by their lines below `first`, and the row that line lands on when
+        // each is centred. Shorter and lower do not contain each other and together
+        // span the tall one.
+        struct Picture { int top, bottom, row; };
+        const auto picture = [&](int top, int bottom, int rows) {
+            return Picture{first + top, first + bottom, rows * scan.scale + scan.field_row};
+        };
+        const Picture title = picture(0, 159, 20), tall = picture(0, 99, 50);
+        const Picture shorter = picture(0, 49, 75), lower = picture(40, 99, 30);
+        const Picture inner = picture(40, 69, 45), transition = picture(100, 159, -30);
+        const Picture blank{30000, 0, uncentered_row};
+        const auto row = [&](const Picture& shown) {
+            center(smart, shown.top, shown.bottom);
+            return calculate_linetype(first);
+        };
+        const auto keep = [&](const Picture& shown, int frames) {
+            for (int frame = 0; frame < frames; frame++) {
+                row(shown);
+            }
+        };
+        const auto restart = [&](const Picture& shown) {
+            center(none, first, last);
+            keep(shown, 60);
+        };
+
+        // A steady display follows a change at once, in either direction.
+        restart(tall);
+        assert(row(shorter) == shorter.row);
+        keep(shorter, 60);
+        assert(row(tall) == tall.row);
+        restart(shorter);
+        keep(lower, 60);
+        assert(row(shorter) == shorter.row);
+
+        // So do a single blank frame and a screen transition.
+        restart(tall);
+        assert(row(blank) == blank.row);
+        assert(row(tall) == tall.row);
+        restart(title);
+        for (int frame = 0; frame < 4; frame++) {
+            assert(row(transition) == transition.row);
+        }
+        assert(row(tall) == tall.row);
+
+        // Alternating heights: the taller one is held, until it has been steady.
+        restart(tall);
+        assert(row(shorter) == shorter.row);
+        assert(row(tall) == tall.row);
+        for (int frame = 0; frame < 100; frame++) {
+            assert(row(shorter) == tall.row);
+            assert(row(tall) == tall.row);
+        }
+        keep(tall, 60);
+        assert(row(shorter) == shorter.row);
+
+        // Ranges that do not nest are held as their union, and a picture that then
+        // stays smaller is followed after about a second.
+        restart(shorter);
+        assert(row(lower) == lower.row);
+        assert(row(shorter) == tall.row);
+        for (int frame = 0; frame < 100; frame++) {
+            assert(row(lower) == tall.row);
+            assert(row(shorter) == tall.row);
+        }
+        for (int frame = 0; frame < 49; frame++) {
+            assert(row(lower) == tall.row);
+        }
+        assert(row(lower) == lower.row);
+        assert(row(inner) == inner.row);
+
+        // Blank frames taking turns with a picture do not move it.
+        restart(tall);
+        row(blank);
+        row(tall);
+        for (int frame = 0; frame < 100; frame++) {
+            assert(row(blank) == tall.row);
+            assert(row(tall) == tall.row);
+        }
+
+        // Pictures taking turns inside a held larger one settle on their union.
+        restart(title);
+        row(shorter);
+        row(title);
+        for (int frame = 0; frame < 24; frame++) {
+            assert(row(shorter) == title.row);
+            assert(row(lower) == title.row);
+        }
+        assert(row(shorter) == title.row);
+        assert(row(lower) == tall.row);
+        for (int frame = 0; frame < 100; frame++) {
+            assert(row(shorter) == tall.row);
+            assert(row(lower) == tall.row);
+        }
+
+        // Pictures taking turns slowly stay covered, even when half a wait sees only one.
+        restart(shorter);
+        for (int frame = 0; frame < 40; frame++) {
+            assert(row(lower) == lower.row);
+        }
+        for (int dwell = 0; dwell < 10; dwell++) {
+            for (int frame = 0; frame < 40; frame++) {
+                assert(row(dwell & 1 ? lower : shorter) == tall.row);
+            }
+        }
+
+        // A picture that stays longer than the wait is followed, as are the changes after it.
+        restart(shorter);
+        row(lower);
+        // The frame that starts the union, then 49 of the wait.
+        for (int frame = 0; frame < 50; frame++) {
+            assert(row(shorter) == tall.row);
+        }
+        for (int frame = 50; frame < 60; frame++) {
+            assert(row(shorter) == shorter.row);
+        }
+        for (int frame = 0; frame < 60; frame++) {
+            assert(row(lower) == lower.row);
+        }
+        for (int frame = 0; frame < 60; frame++) {
+            assert(row(shorter) == shorter.row);
+        }
+
+        // A smaller picture that ends the alternation has been steady for the whole
+        // wait, so going back to the larger one afterwards is not alternation.
+        restart(tall);
+        row(shorter);
+        row(tall);
+        keep(shorter, 60);
+        assert(row(tall) == tall.row);
+        assert(row(inner) == inner.row);
+
+        // While alternating, a screen transition can make the shrink take two steps.
+        restart(title);
+        row(shorter);
+        row(title);
+        for (int frame = 0; frame < 4; frame++) {
+            assert(row(lower) == title.row);
+        }
+        for (int frame = 0; frame < 45; frame++) {
+            assert(row(shorter) == title.row);
+        }
+        assert(row(shorter) == tall.row);
+        for (int frame = 0; frame < 49; frame++) {
+            assert(row(shorter) == tall.row);
+        }
+        assert(row(shorter) == shorter.row);
+
+        // A reset or another centering mode drops the held picture.
+        restart(tall);
+        row(shorter);
+        row(tall);
+        center(smart, tall.top, tall.bottom, true);
+        assert(row(shorter) == shorter.row);
+        for (int mode : {none, simple}) {
+            restart(tall);
+            row(shorter);
+            row(tall);
+            center(mode, tall.top, tall.bottom);
+            row(tall);
+            assert(row(shorter) == shorter.row);
+        }
+        // Nothing was held before the first picture, so losing it is not alternation.
+        center(none, first, last);
+        row(tall);
+        assert(row(blank) == blank.row);
     }
 }
 """)
