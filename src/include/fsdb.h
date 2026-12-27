@@ -26,6 +26,8 @@ static inline bool nname_is_separator (TCHAR c)
 	return c == FSDB_DIR_SEPARATOR || c == '/';
 }
 
+#define MAX_FILE_NAME_LENGHT 107
+
 /* AmigaOS errors */
 #define ERROR_NO_FREE_STORE			103
 #define ERROR_BAD_NUMBER			115
@@ -35,6 +37,7 @@ static inline bool nname_is_separator (TCHAR c)
 #define ERROR_DIR_NOT_FOUND			204
 #define ERROR_OBJECT_NOT_AROUND		205
 #define ERROR_ACTION_NOT_KNOWN		209
+#define ERROR_INVALID_COMPONENT_NAME 210
 #define ERROR_INVALID_LOCK			211
 #define ERROR_OBJECT_WRONG_TYPE		212
 #define ERROR_DISK_WRITE_PROTECTED	214
