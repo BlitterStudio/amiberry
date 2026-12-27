@@ -267,6 +267,12 @@ def print_help():
 === Memory Access ===
   READ_MEM <addr> <width>   - Read memory (width: 1, 2, or 4 bytes)
   WRITE_MEM <addr> <w> <v>  - Write value to memory
+  READ_MEM_BLOCK <addr> <size> [<width> <modulo>]
+                            - Read up to 65536 bytes as hex; with width and
+                              modulo, skip modulo bytes after every width bytes
+  WRITE_MEM_BLOCK <addr> <hex> [<width> <modulo> [<mask>]]
+                            - Write hex bytes; only the bits set in the
+                              repeating hex mask are changed
 
 === Debugging ===
   DEBUG_ACTIVATE            - Activate the debugger
@@ -290,8 +296,8 @@ def print_help():
   GET_DRIVE_STATE           - Get floppy drive state (track, motor, etc.)
   GET_AUDIO_STATE           - Get audio channel states
   GET_DMA_STATE             - Get DMA channel states
-  GET_PROCESS_HUNKS         - Get the base address and size of all executable hunks for the running process
-  GET_PROCESS_COMMAND       - Get the name of the command running if launched via the CLI
+  GET_PROCESS_HUNKS         - Address (hex) and size (decimal) of each hunk of the current process's program
+  GET_PROCESS_COMMAND       - Name of the current CLI process's command
 
 === Utility ===
   GET_VERSION               - Get Amiberry version info
