@@ -7088,7 +7088,7 @@ static int test(struct ini_data *ini, const TCHAR *sections, const TCHAR *testna
 	}
 
 	currprefs.int_no_unimplemented = true;
-	ini_getvalx(ini, sections, _T("cpu_unimplemented"), &v);
+	ini_getvalx(ini, sections, _T("cpu_no_unimplemented"), &v);
 	if (v) {
 		currprefs.int_no_unimplemented = false;
 	}
