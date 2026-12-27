@@ -136,10 +136,13 @@ constexpr int auto_crop_trigger_backoff = 8;
 // Frames a smaller scan result must persist (with an unchanged register base
 // and surface) before the presented crop shrinks to it. Absorbs rect
 // alternation from software that strobes full-surface effect frames between
-// smaller pictures; growth and base changes are never delayed. Kept short:
-// a delayed settle is visible for the whole hold, while a wrong shrink
+// smaller pictures; growth and base changes are not delayed by this. Kept
+// short: a delayed settle is visible for the whole hold, while a wrong shrink
 // during effect strobing is masked by the strobing itself.
 constexpr int auto_crop_shrink_hold_frames = 6;
+// About a second. A register base that changes is followed at once; only one
+// that goes back and forth faster than this is held (AmiberryAutoCropBaseHold).
+constexpr int auto_crop_base_hold_frames = 50;
 // Content-scan duty cycle for auto-crop. The DIW/DDF register window is the
 // crop base; the scan only expands beyond it for border effects, so it runs
 // when the base changes or every Nth frame. Odd so that successive periodic
@@ -2522,6 +2525,24 @@ void auto_crop_image()
 		SDL_Surface* surface = get_amiga_surface(0);
 		const int surface_w = surface ? surface->w : 0;
 		const int surface_h = surface ? surface->h : 0;
+		// Everything below starts from the held base, so a register window that
+		// alternates changes neither the scan nor the presented crop.
+		static AmiberryAutoCropBaseHold base_hold;
+		if (!last_autocrop || force_auto_crop || last_hres != hres || last_vres != vres
+			|| last_surface != surface
+			|| last_surface_w != surface_w || last_surface_h != surface_h) {
+			base_hold = {};
+		}
+		if (raw_crop_valid && !raw_crop_provisional) {
+			const AmiberryAutoCropRect held = amiberry_auto_crop_hold_base(
+				base_hold, { cx, cy, cw, ch }, auto_crop_base_hold_frames);
+			cx = held.x;
+			cy = held.y;
+			cw = held.w;
+			ch = held.h;
+		} else {
+			amiberry_auto_crop_base_hold_steady(base_hold);
+		}
 		SDL_Rect crop_rect = { cx, cy, cw, ch };
 #ifndef LIBRETRO
 		if (!last_autocrop) {

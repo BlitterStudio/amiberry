@@ -1025,6 +1025,99 @@ static inline void amiberry_auto_crop_ignore_growth_inside_window(
 	}
 }
 
+// The base auto crop starts from follows the register window at once, unless the
+// window goes back to the one it just left before it was steady for hold_frames
+// frames: a program alternating between windows (Warlock's Quest's intro shows
+// 100 and 200 line screens in turn). While it alternates, the base grows to cover
+// every window at once, and gives way to a smaller one only after the window has
+// stayed inside it for hold_frames frames. That replacement covers every window
+// of the wait, and ends the alternation only if they were all the same: windows
+// still taking turns stay covered. A screen transition seen while alternating can
+// make the shrink take two steps. Three or more windows that never return to the
+// previous one are all followed.
+struct AmiberryAutoCropBaseHold {
+	AmiberryAutoCropRect held;
+	AmiberryAutoCropRect previous; // held before the last change
+	AmiberryAutoCropRect smaller;
+	int unsteady_frames; // left until the held base counts as steady
+	int smaller_frames;
+	bool smaller_mixed; // the wait saw more than one window
+	bool alternating;
+};
+
+static inline bool amiberry_auto_crop_rect_same(
+	const AmiberryAutoCropRect& a, const AmiberryAutoCropRect& b)
+{
+	return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
+}
+
+static inline AmiberryAutoCropRect amiberry_auto_crop_rect_cover(
+	const AmiberryAutoCropRect& a, const AmiberryAutoCropRect& b)
+{
+	const int x = std::min(a.x, b.x);
+	const int y = std::min(a.y, b.y);
+	return { x, y,
+		std::max(amiberry_auto_crop_rect_right(a), amiberry_auto_crop_rect_right(b)) - x,
+		std::max(amiberry_auto_crop_rect_bottom(a), amiberry_auto_crop_rect_bottom(b)) - y };
+}
+
+// A frame on which the presented base does not change.
+static inline void amiberry_auto_crop_base_hold_steady(AmiberryAutoCropBaseHold& hold)
+{
+	if (hold.unsteady_frames > 0 && --hold.unsteady_frames == 0) {
+		hold.alternating = false;
+	}
+}
+
+static inline AmiberryAutoCropRect amiberry_auto_crop_hold_base(
+	AmiberryAutoCropBaseHold& hold, const AmiberryAutoCropRect& base,
+	const int hold_frames)
+{
+	if (amiberry_auto_crop_rect_same(base, hold.held)) {
+		amiberry_auto_crop_base_hold_steady(hold);
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	if (hold.unsteady_frames > 0
+		&& amiberry_auto_crop_rect_same(base, hold.previous)) {
+		hold.alternating = true;
+	}
+	hold.unsteady_frames = hold_frames;
+	if (!hold.alternating) {
+		hold.previous = hold.held;
+		hold.held = base;
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	const AmiberryAutoCropRect cover = amiberry_auto_crop_rect_cover(hold.held, base);
+	if (!amiberry_auto_crop_rect_same(cover, hold.held)) {
+		hold.held = cover;
+		hold.smaller_frames = 0;
+		return hold.held;
+	}
+	if (++hold.smaller_frames == 1) {
+		hold.smaller = base;
+		hold.smaller_mixed = false;
+	} else if (!amiberry_auto_crop_rect_same(hold.smaller, base)) {
+		hold.smaller = amiberry_auto_crop_rect_cover(hold.smaller, base);
+		hold.smaller_mixed = true;
+	}
+	if (hold.smaller_frames >= hold_frames) {
+		hold.smaller_frames = 0;
+		if (!amiberry_auto_crop_rect_same(hold.smaller, hold.held)) {
+			hold.previous = hold.held;
+			hold.held = hold.smaller;
+		}
+		// One lasting window has been steady for the whole wait and ends the
+		// alternation; smaller ones taking turns do neither.
+		if (!hold.smaller_mixed) {
+			hold.alternating = false;
+			hold.unsteady_frames = 0;
+		}
+	}
+	return hold.held;
+}
+
 // Visible content outside the register window, kept per side (left, top,
 // right, bottom) between scans. A side grows only after looks spanning
 // persist_frames kept finding content past it, none further apart than

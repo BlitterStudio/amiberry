@@ -984,6 +984,207 @@ static void test_pointer_inside_window_does_not_grow_crop()
 	expect_eq(right, 750, "Growth past the window's right edge must be kept");
 }
 
+// Register windows of Warlock's Quest (game-db #89): the intro alternates the
+// two game heights, and a short transition screen follows the title.
+static constexpr AmiberryAutoCropRect base_title = { 74, 44, 640, 526 };
+static constexpr AmiberryAutoCropRect base_transition = { 74, 248, 640, 322 };
+static constexpr AmiberryAutoCropRect base_tall = { 74, 44, 640, 400 };
+static constexpr AmiberryAutoCropRect base_short = { 74, 44, 640, 200 };
+// Windows that do not contain each other, and the area covering both.
+static constexpr AmiberryAutoCropRect base_top = { 0, 0, 640, 200 };
+static constexpr AmiberryAutoCropRect base_middle = { 0, 100, 640, 200 };
+static constexpr AmiberryAutoCropRect base_both = { 0, 0, 640, 300 };
+
+static void expect_base(AmiberryAutoCropBaseHold& hold,
+	const AmiberryAutoCropRect& base, const AmiberryAutoCropRect& expected,
+	const char* message)
+{
+	const AmiberryAutoCropRect held = amiberry_auto_crop_hold_base(hold, base, 50);
+	expect_eq(held.y, expected.y, message);
+	expect_eq(held.h, expected.h, message);
+}
+
+static void keep_base(AmiberryAutoCropBaseHold& hold,
+	const AmiberryAutoCropRect& base, const int frames)
+{
+	for (int frame = 0; frame < frames; frame++) {
+		amiberry_auto_crop_hold_base(hold, base, 50);
+	}
+}
+
+static void test_single_base_change_is_followed_at_once()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_tall, 60);
+	expect_base(hold, base_short, base_short, "A steady display shrinks at once");
+	keep_base(hold, base_short, 60);
+	expect_base(hold, base_tall, base_tall, "A steady display grows at once");
+
+	// Going back to the previous window after a second is not alternation.
+	keep_base(hold, base_top, 60);
+	amiberry_auto_crop_hold_base(hold, base_middle, 50);
+	keep_base(hold, base_middle, 60);
+	expect_base(hold, base_top, base_top, "A late return is followed as it is");
+}
+
+static void test_screen_transition_is_followed_at_once()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_title, 60);
+	for (int frame = 0; frame < 4; frame++) {
+		expect_base(hold, base_transition, base_transition,
+			"The transition screen is followed");
+	}
+	expect_base(hold, base_tall, base_tall,
+		"A third window soon after is followed as well");
+}
+
+static void test_alternating_nested_bases_hold_the_larger()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_tall, 60);
+	expect_base(hold, base_short, base_short, "The first change is followed");
+	expect_base(hold, base_tall, base_tall, "The way back is followed");
+	for (int frame = 0; frame < 100; frame++) {
+		expect_base(hold, base_short, base_tall, "An alternating base keeps the taller one");
+		expect_base(hold, base_tall, base_tall, "The taller base stays");
+	}
+	keep_base(hold, base_tall, 60);
+	expect_base(hold, base_short, base_short, "A steady second ends the alternation");
+
+	// Going back within a second of the change is alternation.
+	keep_base(hold, base_short, 29);
+	expect_base(hold, base_tall, base_tall, "Back after half a second");
+	expect_base(hold, base_short, base_tall, "Back and forth within a second is held");
+}
+
+static void test_alternating_bases_hold_their_union()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_top, 60);
+	expect_base(hold, base_middle, base_middle, "The first change is followed");
+	expect_base(hold, base_top, base_both, "Returning covers both windows");
+	for (int frame = 0; frame < 100; frame++) {
+		expect_base(hold, base_middle, base_both, "The lower window is covered");
+		expect_base(hold, base_top, base_both, "The upper window is covered");
+	}
+	for (int frame = 0; frame < 49; frame++) {
+		expect_base(hold, base_middle, base_both, "A lasting smaller window waits");
+	}
+	expect_base(hold, base_middle, base_middle, "A lasting smaller window is followed");
+	expect_base(hold, base_short, base_short, "Following it ended the alternation");
+}
+
+// Windows taking turns inside a larger one must not be followed one by one.
+static void test_alternation_inside_a_larger_base_settles()
+{
+	static constexpr AmiberryAutoCropRect base_full = { 0, 0, 640, 512 };
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_full, 60);
+	amiberry_auto_crop_hold_base(hold, base_top, 50);
+	amiberry_auto_crop_hold_base(hold, base_full, 50);
+	for (int frame = 0; frame < 24; frame++) {
+		expect_base(hold, base_top, base_full, "The larger window waits");
+		expect_base(hold, base_middle, base_full, "The larger window waits");
+	}
+	expect_base(hold, base_top, base_full, "The larger window waits");
+	expect_base(hold, base_middle, base_both, "Both smaller windows are covered");
+	for (int frame = 0; frame < 100; frame++) {
+		expect_base(hold, base_top, base_both, "The cover does not dip");
+		expect_base(hold, base_middle, base_both, "The cover does not dip");
+	}
+}
+
+// Windows that each stay longer than half the wait must not be taken for one
+// lasting window, even when a whole half of a wait sees only one of them.
+static void test_slow_alternation_stays_covered()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_top, 60);
+	for (int frame = 0; frame < 40; frame++) {
+		expect_base(hold, base_middle, base_middle, "The first change is followed");
+	}
+	for (int dwell = 0; dwell < 10; dwell++) {
+		const AmiberryAutoCropRect& window = dwell & 1 ? base_middle : base_top;
+		for (int frame = 0; frame < 40; frame++) {
+			expect_base(hold, window, base_both, "Windows taking turns stay covered");
+		}
+	}
+}
+
+// A window that stays longer than the wait is followed, and the changes after it
+// are no longer alternation.
+static void test_dwell_longer_than_the_wait_is_followed()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_top, 60);
+	amiberry_auto_crop_hold_base(hold, base_middle, 50);
+	// The frame that starts the union, then 49 of the wait.
+	for (int frame = 0; frame < 50; frame++) {
+		expect_base(hold, base_top, base_both, "The wait has not passed");
+	}
+	for (int frame = 50; frame < 60; frame++) {
+		expect_base(hold, base_top, base_top, "A lasting window is followed");
+	}
+	for (int frame = 0; frame < 60; frame++) {
+		expect_base(hold, base_middle, base_middle, "The next change is followed");
+	}
+	for (int frame = 0; frame < 60; frame++) {
+		expect_base(hold, base_top, base_top, "And the one after it");
+	}
+}
+
+// A smaller window that ends the alternation has been steady for the whole wait,
+// so going back to the larger one afterwards is not alternation.
+static void test_followed_window_counts_as_steady()
+{
+	static constexpr AmiberryAutoCropRect base_inner = { 74, 100, 640, 100 };
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_tall, 60);
+	amiberry_auto_crop_hold_base(hold, base_short, 50);
+	amiberry_auto_crop_hold_base(hold, base_tall, 50);
+	keep_base(hold, base_short, 60);
+	expect_base(hold, base_tall, base_tall, "The way back is followed");
+	expect_base(hold, base_inner, base_inner, "The next change is followed at once");
+}
+
+// While alternating, a screen transition can make the shrink take two steps.
+static void test_transition_while_alternating_shrinks_in_two_steps()
+{
+	static constexpr AmiberryAutoCropRect base_full = { 0, 0, 640, 512 };
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_full, 60);
+	amiberry_auto_crop_hold_base(hold, base_top, 50);
+	amiberry_auto_crop_hold_base(hold, base_full, 50);
+	for (int frame = 0; frame < 4; frame++) {
+		expect_base(hold, base_middle, base_full, "The transition waits");
+	}
+	for (int frame = 0; frame < 45; frame++) {
+		expect_base(hold, base_top, base_full, "The wait has not passed");
+	}
+	expect_base(hold, base_top, base_both, "First step covers the transition");
+	for (int frame = 0; frame < 49; frame++) {
+		expect_base(hold, base_top, base_both, "The second wait has not passed");
+	}
+	expect_base(hold, base_top, base_top, "Second step follows the window");
+}
+
+static void test_frames_without_a_window_and_resets()
+{
+	AmiberryAutoCropBaseHold hold{};
+	keep_base(hold, base_top, 60);
+	amiberry_auto_crop_hold_base(hold, base_middle, 50);
+	for (int frame = 0; frame < 50; frame++) {
+		amiberry_auto_crop_base_hold_steady(hold);
+	}
+	expect_base(hold, base_top, base_top, "Blank frames count as steady time");
+
+	amiberry_auto_crop_hold_base(hold, base_middle, 50);
+	hold = {};
+	expect_base(hold, base_tall, base_tall, "A reset takes the first window");
+	expect_base(hold, base_short, base_short, "A reset drops the alternation");
+}
+
 // Register window 58..716 x 38..550 on a 752-wide surface; a scroller in the
 // side borders reaches 12..748 (Disorder's Megademo 2, #2758).
 static constexpr AmiberryAutoCropRect retention_source = { 58, 38, 658, 512 };
@@ -1118,5 +1319,15 @@ int main()
 	test_fetch_wider_than_window_keeps_window();
 	test_scrolling_fetch_does_not_move_the_crop();
 	test_pointer_inside_window_does_not_grow_crop();
+	test_single_base_change_is_followed_at_once();
+	test_screen_transition_is_followed_at_once();
+	test_alternating_nested_bases_hold_the_larger();
+	test_alternating_bases_hold_their_union();
+	test_alternation_inside_a_larger_base_settles();
+	test_slow_alternation_stays_covered();
+	test_dwell_longer_than_the_wait_is_followed();
+	test_followed_window_counts_as_steady();
+	test_transition_while_alternating_shrinks_in_two_steps();
+	test_frames_without_a_window_and_resets();
 	return failures == 0 ? 0 : 1;
 }
