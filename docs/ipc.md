@@ -59,11 +59,75 @@ state, such as a key or mouse button being held down, must wait between the
 press and the release instead of relying on one request per frame.
 
 When the CPU runs on a thread of its own (the default for a 68020 or later at
-the fastest CPU speed, on hosts with more than one CPU core), `READ_MEM`, `WRITE_MEM`, `GET_CPU_REGS` and `DISASSEMBLE`
-temporarily park the CPU worker for each request. Use `PAUSE` when several
-requests must observe the same stopped state. Savestate creation also parks
-the worker while capturing CPU state and RAM. See
-[Multi-threaded CPU](cpu-threading.md) for limitations and diagnostics.
+the fastest CPU speed, on hosts with more than one CPU core), `READ_MEM`,
+`WRITE_MEM`, `READ_MEM_BLOCK`, `WRITE_MEM_BLOCK`, `GET_CPU_REGS`,
+`DISASSEMBLE`, `GET_PROCESS_HUNKS` and `GET_PROCESS_COMMAND` temporarily park
+the CPU worker for each request. Use `PAUSE` when several requests must observe
+the same stopped state. Savestate creation also parks the worker while capturing
+CPU state and RAM. See [Multi-threaded CPU](cpu-threading.md) for limitations
+and diagnostics.
+
+## Memory blocks
+
+```text
+READ_MEM_BLOCK <address> <size> [<width> <modulo>]
+WRITE_MEM_BLOCK <address> <hex> [<width> <modulo> [<mask>]]
+```
+
+Numbers are unsigned 32-bit values in the bases `READ_MEM` accepts: decimal,
+hexadecimal with `0x`, or octal with a leading `0` (`010` is 8). The whole
+argument must be a number. `<hex>` and `<mask>` are strings of two hexadecimal
+digits per byte, without a `0x` prefix.
+
+`<width>` and `<modulo>` come as a pair and describe rows, such as the lines of
+a bitplane: after every `<width>` bytes, `<modulo>` bytes are skipped. The
+width is at least 1. Without the pair the block is contiguous.
+
+`READ_MEM_BLOCK` replies `OK` and one field of `2 * <size>` lowercase hex
+digits. `<size>` counts the bytes returned, not the bytes skipped, and is 1 to
+65536.
+
+`WRITE_MEM_BLOCK` writes the bytes of `<hex>` and replies `OK`. Its length is
+limited by the 64 KiB request line. With a mask, only the bits set in the mask
+are changed: the new byte is `(old & ~mask) | (value & mask)`. The mask repeats
+over the data, byte by byte, so `F0` keeps the low half of every byte and
+`FF00` writes every other byte. A byte whose mask is `00` is not accessed, and
+one whose mask is `FF` is not read first.
+
+Each byte is accessed like `READ_MEM` or `WRITE_MEM` with width 1, through the
+emulated memory map. A write to write-protected ROM or to unmapped space is
+ignored and still answered `OK`, and a read of unmapped space returns what the
+emulated machine would read there. Hardware registers behave as they do for a
+CPU byte access: reading some of them has side effects, and writing one byte of
+a custom register does not preserve the other byte.
+
+A malformed request, or a block that would run past address `0xFFFFFFFF`, is
+answered with `ERROR` and a message, and no memory is read or written.
+
+## Process inspection
+
+`GET_PROCESS_HUNKS` and `GET_PROCESS_COMMAND` describe the process exec
+currently names in `ExecBase->ThisTask`. They are available in builds with the
+debugger. While the Amiga is idle or a plain task is running there is nothing
+to report, so a controller that looks for one program should ask again.
+
+`GET_PROCESS_HUNKS` replies `OK` followed by two fields per hunk, in load
+order: the address of the hunk's data in hexadecimal (without `0x`) and its
+size in bytes in decimal. The size is that of the data, without the size and
+next-segment longwords in front of it. For a CLI process this is the program
+the CLI is running (`cli_Module`); for any other process it is the program in
+`pr_SegList`.
+
+`GET_PROCESS_COMMAND` replies `OK` and one field, the CLI's `cli_CommandName`.
+The Amiga's ISO-8859-1 text is converted to UTF-8, and control characters (tab,
+newline, `0x00`-`0x1F`, `0x7F`-`0x9F`) are replaced with `?`.
+
+Both reply `OK` without any field when there is nothing to report: exec has not
+started, the current task is not a process, the CLI has no command loaded, or,
+for `GET_PROCESS_COMMAND`, the process is not a CLI or has no command name.
+A CLI, command name or segment pointer that does not lead to RAM or ROM, an
+impossible hunk size, a segment list that loops and one of more than 4096 hunks
+are answered with `ERROR`.
 
 ## Joystick and CD32 input
 

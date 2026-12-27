@@ -39,6 +39,8 @@ constexpr char const* CMD_SET_CLIPBOARD = "SET_CLIPBOARD";
 constexpr char const* CMD_GET_CLIPBOARD_STATE = "GET_CLIPBOARD_STATE";
 constexpr char const* CMD_READ_MEM = "READ_MEM";
 constexpr char const* CMD_WRITE_MEM = "WRITE_MEM";
+constexpr char const* CMD_READ_MEM_BLOCK = "READ_MEM_BLOCK";
+constexpr char const* CMD_WRITE_MEM_BLOCK = "WRITE_MEM_BLOCK";
 
 constexpr char const* CMD_EJECT_FLOPPY = "EJECT_FLOPPY";
 constexpr char const* CMD_EJECT_CD = "EJECT_CD";
@@ -169,6 +171,8 @@ constexpr char const* CMD_GET_BLITTER_STATE = "GET_BLITTER_STATE";
 constexpr char const* CMD_GET_DRIVE_STATE = "GET_DRIVE_STATE";
 constexpr char const* CMD_GET_AUDIO_STATE = "GET_AUDIO_STATE";
 constexpr char const* CMD_GET_DMA_STATE = "GET_DMA_STATE";
+constexpr char const* CMD_GET_PROCESS_HUNKS = "GET_PROCESS_HUNKS";
+constexpr char const* CMD_GET_PROCESS_COMMAND = "GET_PROCESS_COMMAND";
 
 // Response status
 constexpr char const* RESPONSE_OK = "OK";
