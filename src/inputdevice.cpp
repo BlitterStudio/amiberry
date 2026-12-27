@@ -2034,13 +2034,14 @@ void read_inputdevice_config (struct uae_prefs *pr, const TCHAR *option, TCHAR *
 			}
 		}
 	}
-	devnum = temp_uid_index[devnum][tid->devtype];
-	if (devnum < 0) {
-		if (devnum == -1)
+	int &mapped = temp_uid_index[devnum][tid->devtype];
+	if (mapped < 0) {
+		if (mapped == -1)
 			write_log(_T("%s (%s) not found and no free slots\n"), tid->name, tid->configname);
-		temp_uid_index[devnum][tid->devtype] = -2;
+		mapped = -2;
 		return;
 	}
+	devnum = mapped;
 
 	if (skipevent && !newmissingdev) {
 		return;
