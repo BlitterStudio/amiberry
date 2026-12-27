@@ -5,6 +5,9 @@
 
 bool cpuboard_autoconfig_init(struct autoconfig_info*);
 bool cpuboard_maprom(void);
+struct addrbank;
+// The accelerator's RAM that holds the MapROM copy of the Kickstart.
+bool cpuboard_bank_is_maprom(const struct addrbank *ab);
 void cpuboard_map(void);
 void cpuboard_reset(int hardreset);
 void cpuboard_rethink(void);

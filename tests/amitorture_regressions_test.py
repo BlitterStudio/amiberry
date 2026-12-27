@@ -1462,7 +1462,7 @@ uae_u32 displayresetcnt;
             "static bool same_vlines(vline_range a, vline_range b)",
             "static vline_range cover_vlines(vline_range a, vline_range b)",
             "static vline_range hold_vertical_picture_range(vline_range picture)",
-            "int set_vertical_display_centering(int mode, int height, bool reset)",
+            "int set_vertical_display_centering(int mode, int height, bool reset, bool apply)",
             "static int calculate_linetype(int vp)",
         )) + function(source("src/drawing.cpp"), "int coord_native_to_amiga_y(int y)") + r"""
 int main() {
@@ -1491,7 +1491,7 @@ int main() {
         const auto center = [height](int mode, int top, int bottom, bool reset = false) {
             plffirstline_total = top;
             plflastline_total = bottom;
-            vertical_centering_rows = set_vertical_display_centering(mode, height, reset);
+            vertical_centering_rows = set_vertical_display_centering(mode, height, reset, true);
         };
         center(none, first, last);
         const int uncentered_row = calculate_linetype(first);
@@ -1507,6 +1507,11 @@ int main() {
             assert(calculate_linetype(last) == (top + last - first) * scan.scale + scan.field_row);
             assert(coord_native_to_amiga_y(centered_row) == pointer_y);
         }
+
+        // Computed but not applied (the WHDLoad splash): the picture stays put.
+        center(smart, first, last);
+        assert(set_vertical_display_centering(smart, height, false, false) == 0);
+        assert(calculate_linetype(first) == uncentered_row);
 
         center(none, first, last);
         assert(calculate_linetype(first) == uncentered_row);

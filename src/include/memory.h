@@ -431,6 +431,8 @@ extern addrbank chipmem_bank;
 extern addrbank chipmem_agnus_bank;
 extern addrbank chipmem_bank_ce2;
 extern addrbank kickmem_bank;
+// Whether code in this bank is ROM code (see memory.cpp).
+extern bool memory_bank_holds_rom(const addrbank *ab);
 extern addrbank custom_bank;
 extern addrbank clock_bank;
 extern addrbank cia_bank;

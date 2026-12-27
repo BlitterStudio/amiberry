@@ -29,6 +29,10 @@
 #include "zarchive.h"
 #include "amiberry_whdload_icon.h"
 #include "amiberry_input.h"
+#include "amiberry_whd_splash.h"
+#include "amiberry_gfx.h"
+#include "memory.h"
+#include "newcpu.h"
 
 extern void set_last_active_config_from_media(const char* filename);
 extern void forget_loaded_config();
@@ -2005,6 +2009,8 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 
 	config_loaded = false;
 
+	amiberry_whd_splash_end("another title is being loaded");
+
 	whdload_prefs.game_name.clear();
 	whdload_prefs.sub_path.clear();
 	whdload_prefs.variant_uuid.clear();
@@ -2351,4 +2357,88 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	}
 
 	write_log("WHDBooter - Host: settings applied\n\n");
+}
+
+// The WHDLoad splash phase: see amiberry_whd_splash.h.
+static AmiberryWhdSplash whd_splash;
+
+#ifndef LIBRETRO
+static AmiberryWhdSplashCrop whd_splash_crop(const uae_prefs& p)
+{
+	return { p.gfx_auto_crop, p.gfx_manual_crop, p.gfx_manual_crop_width,
+		p.gfx_manual_crop_height, p.gfx_horizontal_offset, p.gfx_vertical_offset };
+}
+
+// A WHDBooter machine, started by the booter or from a game's own saved
+// configuration, boots from the booter's temporary directory.
+static bool whd_splash_boots_whdbooter(const uae_prefs& p)
+{
+	const auto temp = get_whdboot_temp_path();
+	for (int i = 0; i < p.mountitems; i++) {
+		std::error_code ec;
+		if (std::filesystem::equivalent(p.mountconfig[i].ci.rootdir, temp, ec) && !ec)
+			return true;
+	}
+	return false;
+}
+#endif
+
+void amiberry_whd_splash_reset(const bool restored)
+{
+	whd_splash.end();
+	// libretro presents the crop its own option names, never a fixed one.
+#ifndef LIBRETRO
+	if (restored || !whdload_prefs.show_splash || !currprefs.gfx_manual_crop
+		|| currprefs.gfx_auto_crop || !whd_splash_boots_whdbooter(currprefs))
+		return;
+	whd_splash.start(whd_splash_crop(changed_prefs));
+	force_auto_crop = true;
+	write_log("WHDBooter - Splash: auto crop until the machine is taken over\n");
+#endif
+}
+
+void amiberry_whd_splash_end(const char* reason)
+{
+	if (whd_splash.end())
+		write_log("WHDBooter - Splash over: %s\n", reason);
+}
+
+bool amiberry_whd_splash_active()
+{
+	return whd_splash.active();
+}
+
+void amiberry_whd_splash_vsync()
+{
+#ifndef LIBRETRO
+	if (!whd_splash.active())
+		return;
+	switch (whd_splash.frame(whd_splash_crop(changed_prefs))) {
+	case AmiberryWhdSplash::Exit::crop_changed:
+		write_log("WHDBooter - Splash over: the crop was changed\n");
+		break;
+	case AmiberryWhdSplash::Exit::frame_limit:
+		write_log("WHDBooter - Splash over: nothing took the machine over in %d frames\n",
+			amiberry_whd_splash_frame_limit);
+		break;
+	case AmiberryWhdSplash::Exit::none:
+		break;
+	}
+#endif
+}
+
+void amiberry_whd_splash_file_opened(const char* name)
+{
+	if (whd_splash.file_opened(name))
+		write_log("WHDBooter - Splash: %s opened, waiting for the takeover\n", name);
+}
+
+void amiberry_whd_splash_chip_cleared()
+{
+	// The Kickstart clears both at reset and when it halts; only other code
+	// takes the machine over.
+	if (!whd_splash.armed() || memory_bank_holds_rom(&get_mem_bank(M68K_GETPC)))
+		return;
+	if (whd_splash.takeover())
+		write_log("WHDBooter - Splash over: the machine was taken over at PC=%08x\n", M68K_GETPC);
 }

@@ -31,6 +31,7 @@ BEHAVIORAL_TESTS=(
 	"test_ipc_mouse_motion.sh"
 	"test_ipc_memory.sh"
 	"test_whdload_custom_controls.sh"
+	"test_whd_splash_live.sh"
 	"test_mmu030_fault_resume.sh"
 	"test_cpu_thread_mmu_handoff.sh"
 	"test_mmu040_shortcut_cache.sh"

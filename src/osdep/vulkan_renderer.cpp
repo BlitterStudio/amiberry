@@ -1046,7 +1046,7 @@ bool VulkanRenderer::render_frame(int monid, int /*mode*/, int /*immediate*/)
 	slot.crop = crop_rect;
 	slot.crop_display_width = crop_display_w;
 	slot.crop_display_height = crop_display_h;
-	slot.native_auto_crop = !ad->picasso_on && currprefs.gfx_auto_crop;
+	slot.native_auto_crop = !ad->picasso_on && amiberry_gfx_auto_crop_active();
 	slot.crt_active = m_crt_shader_active;
 	slot.crt_time = m_crt_time;
 	m_crt_time += 1.0f / 50.0f; // Advance CRT time on emu thread (not render thread)

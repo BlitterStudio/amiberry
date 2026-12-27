@@ -1636,6 +1636,16 @@ addrbank custmem2_bank = {
 	ABFLAG_RAM | ABFLAG_THREADSAFE | ABFLAG_CACHE_ENABLE_ALL | ABFLAG_DIRECTACCESS, 0, 0
 };
 
+// ROM by its bank flags: the Kickstart (the AROS ROM and an A1000's WOM are
+// mapped as it) and the extended ROMs (CD32, CDTV, the AROS extension), board,
+// cartridge and diagnostic ROMs and the UAE boot ROM. Some RAM stands in for
+// ROM: the MapROM copy of a Kickstart and the memory of a freezer cartridge.
+bool memory_bank_holds_rom(const addrbank *ab)
+{
+	return (ab->flags & (ABFLAG_ROM | ABFLAG_ROMIN)) != 0 || ab == &kickram_bank
+		|| cpuboard_bank_is_maprom(ab) || action_replay_bank_is_cartridge(ab);
+}
+
 static bool singlebit(uae_u32 v)
 {
 	while (v && !(v & 1))

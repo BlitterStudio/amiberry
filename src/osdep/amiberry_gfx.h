@@ -264,6 +264,12 @@ extern void gfx_unlock();
 struct MultiDisplay* getdisplay(const uae_prefs* p, int monid);
 extern int getrefreshrate(int monid, int width, int height);
 extern void auto_crop_image();
+// The crop that is presented: the preferences', except in the WHDLoad splash
+// phase (amiberry_whd_splash.h), which is auto cropped.
+extern bool amiberry_gfx_auto_crop_active();
+extern bool amiberry_gfx_manual_crop_active();
+// Once per drawn frame: reconfigures the presentation when the phase changes.
+extern void amiberry_gfx_update_crop_presentation();
 extern void auto_crop_display_dimensions(int w, int h, int hres, int vres, bool is_ntsc,
 	int& display_w, int& display_h);
 extern void apply_auto_crop_policy(const SDL_Surface* surface, SDL_Rect& rect,
