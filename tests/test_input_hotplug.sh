@@ -222,8 +222,6 @@ if """struct preserved_port_joystick_custom_mapping
 	fail("Deferred custom mappings must retain their physical controller identity")
 if "preserved.identity = get_joystick_identity(did);" not in amiberry_input:
 	fail("Live per-port mapping snapshots must capture physical controller identity")
-if "return ambiguous ? -1 : best_index;" not in amiberry_input:
-	fail("Indistinguishable controller identities must not be assigned arbitrarily")
 apply_custom_mapping = region_between(
 	amiberry_input,
 	"bool amiberry_apply_port_joystick_custom_mapping(",

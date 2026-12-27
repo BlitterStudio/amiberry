@@ -50,3 +50,28 @@ inline int amiberry_joystick_identity_score(const amiberry_joystick_identity& pr
 
 	return -1;
 }
+
+// The entry among [count] identities that a joystick with [current] identity
+// is, as a reconnected controller is recognised: the best score, and none (-1)
+// when two tie or nothing matches. Entries [skip] accepts are left out.
+template <typename IdentityAt, typename Skip>
+int amiberry_joystick_identity_find(const amiberry_joystick_identity& current,
+	const int count, const IdentityAt identity_at, const Skip skip)
+{
+	int best_index = -1;
+	int best_score = -1;
+	bool ambiguous = false;
+	for (int i = 0; i < count; ++i) {
+		if (skip(i))
+			continue;
+		const int score = amiberry_joystick_identity_score(identity_at(i), current);
+		if (score > best_score) {
+			best_index = i;
+			best_score = score;
+			ambiguous = false;
+		} else if (score >= 0 && score == best_score) {
+			ambiguous = true;
+		}
+	}
+	return ambiguous ? -1 : best_index;
+}

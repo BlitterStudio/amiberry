@@ -59,10 +59,8 @@ namespace
 struct cached_joystick_custom_mapping
 {
 	amiberry_joystick_identity identity;
-	std::array<int, SDL_GAMEPAD_BUTTON_COUNT> buttons;
-	std::array<int, SDL_GAMEPAD_BUTTON_COUNT> hotkey_buttons;
-	std::array<int, SDL_GAMEPAD_AXIS_COUNT> axes;
-	std::array<int, SDL_GAMEPAD_AXIS_COUNT> hotkey_axes;
+	// Its custom controls and their content entries; the rest is unused.
+	controller_mapping mapping;
 	uae_u64 last_seen{};
 };
 
@@ -85,7 +83,11 @@ std::array<preserved_port_joystick_custom_mapping, MAX_JPORTS> preserved_port_jo
 // the device later, on_screen_joystick_set_enabled). The lines wait here
 // and are applied when the port's device appears; cleared with the
 // preserved mappings when the next configuration loads (cfgfile.cpp).
-std::array<std::vector<std::pair<std::string, std::string>>, MAX_JPORTS> pending_config_custom_options;
+std::array<std::vector<amiberry_deferred_control>, MAX_JPORTS> pending_config_custom_options;
+// Set while the lines being parsed are a game database's: what they write is
+// content-owned (amiberry_content_controls.h), so that the next content takes
+// it back.
+bool content_custom_lines;
 
 bool matches_joystick_config(const struct inputdevconfig& idc,
 	const TCHAR* name, const TCHAR* configname)
@@ -108,41 +110,11 @@ amiberry_joystick_identity get_joystick_identity(const didata& did)
 int find_cached_joystick_mapping(const amiberry_joystick_identity& identity,
 	const std::array<bool, MAX_INPUT_DEVICES>& used)
 {
-	int best_index = -1;
-	int best_score = -1;
-	bool ambiguous = false;
-	for (int i = 0; i < cached_joystick_custom_mapping_count; ++i) {
-		if (used[i])
-			continue;
-		const int score = amiberry_joystick_identity_score(
-			cached_joystick_custom_mappings[i].identity, identity);
-		if (score > best_score) {
-			best_index = i;
-			best_score = score;
-			ambiguous = false;
-		} else if (score >= 0 && score == best_score) {
-			ambiguous = true;
-		}
-	}
-	return ambiguous ? -1 : best_index;
-}
-
-void copy_custom_mapping_to_cache(const controller_mapping& source,
-	cached_joystick_custom_mapping& destination)
-{
-	destination.buttons = source.amiberry_custom_none;
-	destination.hotkey_buttons = source.amiberry_custom_hotkey;
-	destination.axes = source.amiberry_custom_axis_none;
-	destination.hotkey_axes = source.amiberry_custom_axis_hotkey;
-}
-
-void copy_custom_mapping_from_cache(const cached_joystick_custom_mapping& source,
-	controller_mapping& destination)
-{
-	destination.amiberry_custom_none = source.buttons;
-	destination.amiberry_custom_hotkey = source.hotkey_buttons;
-	destination.amiberry_custom_axis_none = source.axes;
-	destination.amiberry_custom_axis_hotkey = source.hotkey_axes;
+	return amiberry_joystick_identity_find(identity, cached_joystick_custom_mapping_count,
+		[](const int i) -> const amiberry_joystick_identity& {
+			return cached_joystick_custom_mappings[i].identity;
+		},
+		[&used](const int i) { return used[i]; });
 }
 
 void copy_custom_mapping(const controller_mapping& source,
@@ -152,7 +124,70 @@ void copy_custom_mapping(const controller_mapping& source,
 	destination.amiberry_custom_hotkey = source.amiberry_custom_hotkey;
 	destination.amiberry_custom_axis_none = source.amiberry_custom_axis_none;
 	destination.amiberry_custom_axis_hotkey = source.amiberry_custom_axis_hotkey;
+	destination.content_slots = source.content_slots;
 }
+
+// A mapping's custom-control slots, numbered for its content entries: the
+// buttons alone and with the hotkey, then the axes alone and with the hotkey.
+constexpr int custom_axis_slots = 2 * SDL_GAMEPAD_BUTTON_COUNT;
+
+int& custom_slot(controller_mapping& mapping, int slot)
+{
+	if (slot < SDL_GAMEPAD_BUTTON_COUNT)
+		return mapping.amiberry_custom_none[slot];
+	if (slot < custom_axis_slots)
+		return mapping.amiberry_custom_hotkey[slot - SDL_GAMEPAD_BUTTON_COUNT];
+	slot -= custom_axis_slots;
+	if (slot < SDL_GAMEPAD_AXIS_COUNT)
+		return mapping.amiberry_custom_axis_none[slot];
+	return mapping.amiberry_custom_axis_hotkey[slot - SDL_GAMEPAD_AXIS_COUNT];
+}
+}
+
+bool amiberry_revert_content_custom_controls(controller_mapping& mapping)
+{
+	return amiberry_revert_content_slots(mapping.content_slots,
+		[&mapping](const int slot) -> int& { return custom_slot(mapping, slot); });
+}
+
+void amiberry_begin_content_custom_controls()
+{
+	content_custom_lines = true;
+}
+
+void amiberry_end_content_custom_controls()
+{
+	content_custom_lines = false;
+	for (int i = 0; i < num_joystick; ++i) {
+		if (!di_joystick[i].mapping.content_slots.empty()) {
+			write_log("Custom controls of the game applied to JOY%d (%s)\n",
+				i, di_joystick[i].name.c_str());
+		}
+	}
+	for (int i = 0; i < MAX_JPORTS; ++i) {
+		const auto& lines = pending_config_custom_options[i];
+		if (std::any_of(lines.begin(), lines.end(),
+				[](const amiberry_deferred_control& line) { return line.content; })) {
+			write_log("Custom controls of the game for port %d wait for a joystick\n", i);
+		}
+	}
+	inputdevice_config_change();
+}
+
+void amiberry_revert_content_custom_controls()
+{
+	// Every place a mapping is kept: the content entries went with it.
+	bool changed = false;
+	for (auto& did : di_joystick)
+		changed |= amiberry_revert_content_custom_controls(did.mapping);
+	for (int i = 0; i < cached_joystick_custom_mapping_count; ++i)
+		changed |= amiberry_revert_content_custom_controls(cached_joystick_custom_mappings[i].mapping);
+	for (auto& preserved : preserved_port_joystick_custom_mappings)
+		changed |= amiberry_revert_content_custom_controls(preserved.mapping);
+	for (auto& lines : pending_config_custom_options)
+		amiberry_drop_content_controls(lines);
+	if (changed)
+		inputdevice_config_change();
 }
 
 void amiberry_preserve_port_joystick_custom_mapping(const int portnum,
@@ -200,6 +235,7 @@ void amiberry_clear_port_joystick_custom_mapping(const int portnum)
 
 void amiberry_clear_port_joystick_custom_mappings()
 {
+	amiberry_revert_content_custom_controls();
 	preserved_port_joystick_custom_mappings = {};
 	pending_config_custom_options = {};
 }
@@ -347,7 +383,7 @@ void amiberry_cache_joystick_custom_mappings()
 
 		auto& cached = cached_joystick_custom_mappings[cache_index];
 		cached.identity = identity;
-		copy_custom_mapping_to_cache(di_joystick[i].mapping, cached);
+		copy_custom_mapping(di_joystick[i].mapping, cached.mapping);
 		cached.last_seen = ++cached_joystick_custom_mapping_generation;
 		used[cache_index] = true;
 	}
@@ -362,7 +398,7 @@ void amiberry_restore_joystick_custom_mappings()
 		if (cache_index < 0)
 			continue;
 
-		copy_custom_mapping_from_cache(cached_joystick_custom_mappings[cache_index],
+		copy_custom_mapping(cached_joystick_custom_mappings[cache_index].mapping,
 			di_joystick[i].mapping);
 		cached_joystick_custom_mappings[cache_index].last_seen =
 			++cached_joystick_custom_mapping_generation;
@@ -1903,8 +1939,10 @@ static bool is_custom_control_option(const std::string& option, const int port)
 // The configuration name of the joystick a port names while the file
 // parses: its joyportname line's (configname), else the one its joyport
 // line's short id spells ("joy1" is JOY1), which a file without a
-// joyportname line (the Android launcher's) only has; empty for a port
-// with no joystick named.
+// joyportname line (the Android launcher's) and the WHDLoad booter only
+// have; empty for a port with no joystick named. A short id past the last
+// joystick names the first one, as inputdevice_joyport_config() assigns it
+// (the booter's "joy1" on a host with one controller).
 static std::string port_joystick_configname(const jport& jp)
 {
 	if (amiberry_get_joystick_index(jp.idc.configname) != -1)
@@ -1912,8 +1950,9 @@ static std::string port_joystick_configname(const jport& jp)
 	if (_tcsnicmp(jp.idc.shortid, _T("joy"), 3) == 0) {
 		std::string configname = "JOY";
 		configname += jp.idc.shortid + 3;
-		if (amiberry_get_joystick_index(configname.c_str()) != -1)
-			return configname;
+		const int index = amiberry_get_joystick_index(configname.c_str());
+		if (index != -1)
+			return num_joystick > 0 && index >= num_joystick ? "JOY0" : configname;
 	}
 	return {};
 }
@@ -1937,7 +1976,7 @@ bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* v
 				// on_screen_joystick_set_enabled), and is applied by
 				// amiberry_apply_pending_custom_options.
 				if (is_custom_control_option(option, i)) {
-					pending_config_custom_options[i].emplace_back(option, value);
+					pending_config_custom_options[i].push_back({ option, value, content_custom_lines });
 					return true;
 				}
 				continue;
@@ -1946,6 +1985,12 @@ bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* v
 			controller_mapping mapping{};
 			amiberry_get_port_joystick_custom_mapping(
 				i, jp->idc.name, configname.c_str(), mapping);
+			const auto write = [&](const int slot) {
+				amiberry_write_custom_control(custom_slot(mapping, slot), mapping.content_slots,
+					slot, custom_event_of(value), content_custom_lines);
+				amiberry_set_port_joystick_custom_mapping(
+					i, jp->idc.name, configname.c_str(), mapping);
+			};
 
 			for (int m = 0; m < 2; ++m)
 			{
@@ -1955,13 +2000,7 @@ bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* v
 					buffer = "joyport" + std::to_string(i) + "_amiberry_custom_" + mode + "_" + SDL_GetGamepadStringForButton(static_cast<SDL_GamepadButton>(n));
 					if (buffer == option)
 					{
-						const int b = custom_event_of(value);
-						if (m == 0)
-							mapping.amiberry_custom_none[n] = b;
-						else
-							mapping.amiberry_custom_hotkey[n] = b;
-						amiberry_set_port_joystick_custom_mapping(
-							i, jp->idc.name, configname.c_str(), mapping);
+						write(m * SDL_GAMEPAD_BUTTON_COUNT + n);
 						return true;
 					}
 				}
@@ -1971,13 +2010,7 @@ bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* v
 					buffer = "joyport" + std::to_string(i) + "_amiberry_custom_axis_" + mode + "_" + SDL_GetGamepadStringForAxis(static_cast<SDL_GamepadAxis>(n));
 					if (buffer == option)
 					{
-						const int b = custom_event_of(value);
-						if (m == 0)
-							mapping.amiberry_custom_axis_none[n] = b;
-						else
-							mapping.amiberry_custom_axis_hotkey[n] = b;
-						amiberry_set_port_joystick_custom_mapping(
-							i, jp->idc.name, configname.c_str(), mapping);
+						write(custom_axis_slots + m * SDL_GAMEPAD_AXIS_COUNT + n);
 						return true;
 					}
 				}
@@ -2009,11 +2042,11 @@ void amiberry_apply_pending_custom_options(const int portnum)
 		_sntprintf(jp.idc.configname, MAX_JPORT_CONFIG, _T("JOY%d"), joy);
 		jp.idc.name[MAX_JPORT_NAME - 1] = 0;
 	}
-	for (const auto& [option, value] : pending) {
-		const TCHAR* text = value.c_str();
-		load_custom_options(&changed_prefs, option, text);
-	}
-	pending.clear();
+	amiberry_replay_deferred_controls(pending, [](const amiberry_deferred_control& line) {
+		content_custom_lines = line.content;
+		load_custom_options(&changed_prefs, line.option, line.value.c_str());
+		content_custom_lines = false;
+	});
 }
 
 static void close_joystick()

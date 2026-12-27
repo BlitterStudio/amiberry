@@ -1,6 +1,7 @@
 #pragma once
 #include "options.h"
 #include "amiberry_input_identity.h"
+#include "amiberry_content_controls.h"
 #include <SDL3/SDL.h>
 
 #ifdef AMIBERRY
@@ -47,6 +48,8 @@ struct controller_mapping {
 	std::array<int, SDL_GAMEPAD_BUTTON_COUNT> amiberry_custom_hotkey;
 	std::array<int, SDL_GAMEPAD_AXIS_COUNT> amiberry_custom_axis_none;
 	std::array<int, SDL_GAMEPAD_AXIS_COUNT> amiberry_custom_axis_hotkey;
+	// The custom controls above that a game database wrote.
+	amiberry_content_slots content_slots;
 };
 
 struct didata {
@@ -152,14 +155,23 @@ extern void read_controller_mapping_from_file(controller_mapping& input, const s
 extern int amiberry_get_joystick_index(const TCHAR* configname);
 extern bool load_custom_options(uae_prefs* p, const std::string& option, const TCHAR* value);
 
+// A game database's custom controls (WHDBooter): parse its lines between
+// begin and end, once the game's ports are set. What they write is
+// content-owned (amiberry_content_controls.h) until revert, which the next
+// content calls; the overload gives one mapping back its own values.
+extern void amiberry_begin_content_custom_controls();
+extern void amiberry_end_content_custom_controls();
+extern void amiberry_revert_content_custom_controls();
+extern bool amiberry_revert_content_custom_controls(controller_mapping& mapping);
+
 // Keep per-port custom mappings independent of SDL device lifetime, including
 // configurations loaded while their controller is disconnected.
 extern void amiberry_preserve_port_joystick_custom_mapping(int portnum,
 	const TCHAR* name, const TCHAR* configname);
 extern void amiberry_clear_port_joystick_custom_mapping(int portnum);
 extern void amiberry_clear_port_joystick_custom_mappings();
-// Applies the custom-control lines a configuration carried for a port that
-// had no joystick while the file parsed, now that the port's device is
+// Applies the custom-control lines (a configuration's or a game database's)
+// queued for a port that had no joystick while they parsed, now that the port's device is
 // assigned (the on-screen joystick); see amiberry_input.cpp.
 extern void amiberry_apply_pending_custom_options(int portnum);
 extern bool amiberry_get_port_joystick_custom_mapping(int portnum,

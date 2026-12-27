@@ -312,6 +312,9 @@ bool quick_play(const std::string& path, std::string* error)
 		changed_prefs.floppyslots[0].df[MAX_DPATH - 1] = 0;
 		set_last_active_config_from_media(path.c_str());
 	}
+	// The WHDLoad and CD builders name the ports' devices by short ID only;
+	// resolve them as leaving the GUI does.
+	fixup_prefs(&changed_prefs, true);
 	set_config_changed();
 	return true;
 }
