@@ -15,10 +15,10 @@ case "$series" in
 		;;
 esac
 
-readonly sdl_version="3.4.16"
-readonly sdl_sha256="7322236cd12090c3eb40b9728be4d49c76f66ad17d04369584d4ecad5cf77c68"
-readonly sdl_image_version="3.4.6"
-readonly sdl_image_sha256="d2e4637ae700f72e5196b8fbd749850ed2e5e1e09c5a5be8d06ff55aaccf3b01"
+readonly sdl_version="3.4.22"
+readonly sdl_sha256="60311d7eb782ba4db8dcf29c01c25e04071973a464a31dd96016dcdbe3ec9427"
+readonly sdl_image_version="3.4.10"
+readonly sdl_image_sha256="081f583c499b34e0b573d84b7e13cdb6f74328eb35510e1a38504f22a20f7ebb"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$repo_root"
