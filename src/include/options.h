@@ -635,6 +635,8 @@ struct whdload_options
 	bool exp_chip;
 	// The last boot set a fixed screen crop, from the database or the game's own .uae.
 	bool manual_crop;
+	// The last boot turned on filtered low resolution from the database.
+	bool lores_filtered;
 	std::vector<whdload_slave> slaves;
 	whdload_slave selected_slave;
 	std::string custom;

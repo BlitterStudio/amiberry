@@ -153,7 +153,9 @@ void apply_display_defaults_to_changed_prefs()
 	changed_prefs.gfx_apmode[APMODE_NATIVE].gfx_fullscreen = prefs.native_fullscreen;
 	changed_prefs.gfx_apmode[APMODE_RTG].gfx_fullscreen = prefs.rtg_fullscreen;
 	changed_prefs.scaling_method = prefs.scaling_method;
-	changed_prefs.gfx_autoresolution = prefs.gfx_autoresolution;
+	// Autoswitch would leave a filtered game's SuperHires screens unaveraged.
+	changed_prefs.gfx_autoresolution = whdload_prefs.lores_filtered && changed_prefs.gfx_lores_mode
+		? 0 : prefs.gfx_autoresolution;
 	changed_prefs.gfx_auto_crop = prefs.gfx_auto_crop && !game_crop_in_force();
 	if (changed_prefs.gfx_auto_crop)
 		changed_prefs.gfx_manual_crop = false;
@@ -593,8 +595,9 @@ bool apply_cd_content()
 
 bool apply_selected_content(const PlayContentType type)
 {
-	// Only the content applied now can ask for a fixed crop.
+	// Only the content applied now can ask for a fixed crop or filtering.
 	whdload_prefs.manual_crop = false;
+	whdload_prefs.lores_filtered = false;
 
 	switch (type) {
 	case PlayContentType::Configuration:
