@@ -5765,7 +5765,8 @@ static void action_write(TrapContext *ctx, Unit *unit, dpacket *packet)
 		if (get_statinfo(unit, k->aino, &statbuf)) {
 			if (!(statbuf.mode & FILEFLAG_WRITE)) {
 				PUT_PCK_RES1(packet, -1);
-				PUT_PCK_RES2(packet, ERROR_DISK_WRITE_PROTECTED);
+				// not ERROR_DISK_WRITE_PROTECTED: dos.library asks the user about the volume then
+				PUT_PCK_RES2(packet, ERROR_WRITE_PROTECTED);
 				return;
 			}
 		}
