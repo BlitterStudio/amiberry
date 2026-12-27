@@ -5616,8 +5616,7 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uae_u32 actual = 0;
 
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
-		/* PUT_PCK_RES2 (packet, EINVAL); */
+		PUT_PCK_RES1 (packet, -1);
 		return;
 	}
 	TRACE((_T("ACTION_READ(%s,0x%x,%d)\n"), k->aino->nname, addr, size));
@@ -5654,7 +5653,7 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 			/* ugh this is inefficient but easy */
 
 			if (key_seek(k, k->file_pos, SEEK_SET) < 0) {
-				PUT_PCK_RES1 (packet, 0);
+				PUT_PCK_RES1 (packet, -1);
 				PUT_PCK_RES2 (packet, dos_errno ());
 				return;
 			}
@@ -5669,7 +5668,7 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 			actual = fs_read (k->fd, buf, size);
 
 			if ((uae_s32)actual == -1) {
-				PUT_PCK_RES1 (packet, 0);
+				PUT_PCK_RES1 (packet, -1);
 				PUT_PCK_RES2 (packet, dos_errno ());
 			} else {
 				PUT_PCK_RES1 (packet, actual);
@@ -5684,7 +5683,7 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 	if (size) {
 
 		if (key_seek(k, k->file_pos, SEEK_SET) < 0) {
-			PUT_PCK_RES1(packet, 0);
+			PUT_PCK_RES1(packet, -1);
 			PUT_PCK_RES2(packet, dos_errno());
 			return;
 		}
@@ -5725,8 +5724,8 @@ static void	action_read(TrapContext *ctx, Unit *unit, dpacket *packet)
 		if (actual == 0) {
 			PUT_PCK_RES1 (packet, 0);
 			PUT_PCK_RES2 (packet, 0);
-		} else if (actual < 0) {
-			PUT_PCK_RES1 (packet, 0);
+		} else if ((uae_s32)actual < 0) {
+			PUT_PCK_RES1 (packet, -1);
 			PUT_PCK_RES2 (packet, dos_errno ());
 		} else {
 			PUT_PCK_RES1 (packet, actual);
@@ -5746,8 +5745,7 @@ static void action_write(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uae_u8 *buf;
 
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
-		/* PUT_PCK_RES2 (packet, EINVAL); */
+		PUT_PCK_RES1 (packet, -1);
 		return;
 	}
 
@@ -5755,21 +5753,28 @@ static void action_write(TrapContext *ctx, Unit *unit, dpacket *packet)
 	TRACE((_T("ACTION_WRITE(%s,0x%x,%d)\n"), k->aino->nname, addr, size));
 
 	if (is_writeprotected(unit) || k->aino->vfso) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_DISK_WRITE_PROTECTED);
 		return;
 	}
 
 	if (size == 0) {
 
+		// Zero size write to write protected file must not succeed.
+		struct mystat statbuf;
+		if (get_statinfo(unit, k->aino, &statbuf)) {
+			if (!(statbuf.mode & FILEFLAG_WRITE)) {
+				PUT_PCK_RES1(packet, -1);
+				PUT_PCK_RES2(packet, ERROR_DISK_WRITE_PROTECTED);
+				return;
+			}
+		}
 		actual = 0;
-		PUT_PCK_RES1 (packet, 0);
-		PUT_PCK_RES2 (packet, 0);
 
 	} else if (trap_valid_address(ctx, addr, size)) {
 
 		if (key_seek(k, k->file_pos, SEEK_SET) < 0) {
-			PUT_PCK_RES1(packet, 0);
+			PUT_PCK_RES1(packet, -1);
 			PUT_PCK_RES2(packet, dos_errno());
 			return;
 		}
@@ -5806,7 +5811,7 @@ static void action_write(TrapContext *ctx, Unit *unit, dpacket *packet)
 		/* ugh this is inefficient but easy */
 
 		if (key_seek(k, k->file_pos, SEEK_SET) < 0) {
-			PUT_PCK_RES1 (packet, 0);
+			PUT_PCK_RES1 (packet, -1);
 			PUT_PCK_RES2 (packet, dos_errno ());
 			return;
 		}
@@ -5826,10 +5831,13 @@ static void action_write(TrapContext *ctx, Unit *unit, dpacket *packet)
 
 	TRACE((_T("=%d\n"), actual));
 	PUT_PCK_RES1 (packet, actual);
-	if (actual != size)
-		PUT_PCK_RES2 (packet, dos_errno ());
-	if ((uae_s32)actual != -1)
+	if (actual != size) {
+		PUT_PCK_RES1(packet, -1);
+		PUT_PCK_RES2(packet, dos_errno());
+	}
+	if ((uae_s32)actual != -1) {
 		k->file_pos += actual;
+	}
 
 	k->notifyactive = 1;
 }
@@ -6158,12 +6166,12 @@ static void	action_create_dir(TrapContext *ctx, Unit *unit, dpacket *packet)
 		PUT_PCK_RES2 (packet, err);
 		return;
 	}
-	aino->shlock = 1;
+	aino->elock = 1;
 	fsdb_set_file_attrs (aino);
 	de_recycle_aino (unit, aino);
 	notify_check(ctx, unit, aino);
 	updatedirtime (aino, 0);
-	PUT_PCK_RES1(packet, make_lock(ctx, unit, aino->uniq, -2) >> 2);
+	PUT_PCK_RES1(packet, make_lock(ctx, unit, aino->uniq, -1) >> 2);
 	gui_flicker_led (UNIT_LED(unit), unit->unit, 2);
 }
 
@@ -6192,7 +6200,7 @@ static void	action_examine_fh(TrapContext *ctx, Unit *unit, dpacket *packet, boo
 static void	action_set_file_size(TrapContext *ctx, Unit *unit, dpacket *packet)
 {
 	Key *k, *k1;
-	off_t offset = GET_PCK_ARG2 (packet);
+	int pos = GET_PCK_ARG2 (packet);
 	int mode = (uae_s32)GET_PCK_ARG3 (packet);
 	int whence = SEEK_CUR;
 
@@ -6201,26 +6209,36 @@ static void	action_set_file_size(TrapContext *ctx, Unit *unit, dpacket *packet)
 	if (mode < 0)
 		whence = SEEK_SET;
 
-	TRACE((_T("ACTION_SET_FILE_SIZE(0x%lx, %d, 0x%x)\n"), GET_PCK_ARG1 (packet), offset, mode));
+	TRACE((_T("ACTION_SET_FILE_SIZE(0x%lx, %d, 0x%x)\n"), GET_PCK_ARG1 (packet), pos, mode));
 
 	k = lookup_key (unit, GET_PCK_ARG1 (packet));
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, DOS_TRUE);
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
 		return;
 	}
-	if (k->aino->vfso) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+	if (is_writeprotected(unit) || k->aino->vfso) {
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_DISK_WRITE_PROTECTED);
 		return;
 	}
 
+	uae_s64 filesize = key_filesize(k);
+	uae_s64 cur = k->file_pos;
+	uae_s64 temppos = 0;
+	if (whence == SEEK_CUR)
+		temppos = cur + pos;
+	if (whence == SEEK_SET)
+		temppos = pos;
+	if (whence == SEEK_END)
+		temppos = filesize + pos;
 	/* Fail if file is >=2G, it is not safe operation. */
-	if (key_filesize(k) > MAXFILESIZE32_2G) {
-		PUT_PCK_RES1 (packet, DOS_TRUE);
+	if (temppos < 0 || temppos > MAXFILESIZE32_2G || filesize > MAXFILESIZE32_2G) {
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_BAD_NUMBER); /* ? */
 		return;
 	}
+	pos = (int)temppos;
 
 	gui_flicker_led (UNIT_LED(unit), unit->unit, 1);
 	k->notifyactive = 1;
@@ -6228,30 +6246,35 @@ static void	action_set_file_size(TrapContext *ctx, Unit *unit, dpacket *packet)
 	 * so far that these pointers do not become invalid.  */
 	for (k1 = unit->keys; k1; k1 = k1->next) {
 		if (k != k1 && k->aino == k1->aino) {
-			if (k1->file_pos > offset)
-				offset = (off_t)k1->file_pos;
+			if ((uae_s64)k1->file_pos > pos) {
+				if (k1->file_pos > MAXFILESIZE32_2G) {
+					PUT_PCK_RES1 (packet, -1);
+					PUT_PCK_RES2 (packet, ERROR_BAD_NUMBER); /* ? */
+					return;
+				}
+				pos = (int)k1->file_pos;
+			}
 		}
 	}
 
 	/* Write one then truncate: that should give the right size in all cases.  */
-	fs_lseek (k->fd, offset, whence);
-	offset = fs_lseek (k->fd, 0, SEEK_CUR);
+	fs_lseek (k->fd, pos, SEEK_SET);
 	fs_write (k->fd, /* whatever */(uae_u8*)&k1, 1);
-	if (k->file_pos > offset)
-		k->file_pos = offset;
+	if (k->file_pos > pos)
+		k->file_pos = pos;
 	fs_lseek (k->fd, (off_t)k->file_pos, SEEK_SET);
 
 	/* Brian: no bug here; the file _must_ be one byte too large after writing
 	 * The write is supposed to guarantee that the file can't be smaller than
 	 * the requested size, the truncate guarantees that it can't be larger.
 	 * If we were to write one byte earlier we'd clobber file data.  */
-	if (my_truncate (k->aino->nname, offset) == -1) {
-		PUT_PCK_RES1 (packet, DOS_TRUE);
+	if (my_truncate (k->aino->nname, pos) == -1) {
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, dos_errno ());
 		return;
 	}
 
-	PUT_PCK_RES1 (packet, offset);
+	PUT_PCK_RES1 (packet, pos);
 	PUT_PCK_RES2 (packet, 0);
 }
 
@@ -6870,7 +6893,7 @@ static void action_examine_object64(TrapContext *ctx, Unit *unit, dpacket *packe
 static void action_set_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet)
 {
 	Key *k, *k1;
-	uae_s64 offset = get_quadp(ctx, GET_PCK_ARG2 (packet));
+	uae_s64 pos = get_quadp(ctx, GET_PCK_ARG2 (packet));
 	int mode = (uae_s32)GET_PCK_ARG3 (packet);
 	int whence = SEEK_CUR;
 
@@ -6879,14 +6902,35 @@ static void action_set_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet
 	if (mode < 0)
 		whence = SEEK_SET;
 
-	TRACE((_T("ACTION_SET_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK_ARG1 (packet), offset, mode));
+	TRACE((_T("ACTION_SET_FILE_SIZE64(0x%x, %lld, 0x%x)\n"), GET_PCK_ARG1 (packet), pos, mode));
 
 	k = lookup_key (unit, GET_PCK_ARG1 (packet));
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
 		return;
 	}
+	if (is_writeprotected(unit) || k->aino->vfso) {
+		PUT_PCK_RES1 (packet, -1);
+		PUT_PCK_RES2 (packet, ERROR_DISK_WRITE_PROTECTED);
+		return;
+	}
+
+	uae_s64 filesize = key_filesize(k);
+	uae_s64 cur = k->file_pos;
+	uae_s64 temppos = 0;
+	if (whence == SEEK_CUR)
+		temppos = cur + pos;
+	if (whence == SEEK_SET)
+		temppos = pos;
+	if (whence == SEEK_END)
+		temppos = filesize + pos;
+	if (temppos < 0) {
+		PUT_PCK_RES1 (packet, -1);
+		PUT_PCK_RES2 (packet, ERROR_BAD_NUMBER);
+		return;
+	}
+	pos = temppos;
 
 	gui_flicker_led (UNIT_LED(unit), unit->unit, 1);
 	k->notifyactive = 1;
@@ -6894,27 +6938,26 @@ static void action_set_file_size64(TrapContext *ctx, Unit *unit, dpacket *packet
 	* so far that these pointers do not become invalid.  */
 	for (k1 = unit->keys; k1; k1 = k1->next) {
 		if (k != k1 && k->aino == k1->aino) {
-			if (k1->file_pos > offset)
-				offset = k1->file_pos;
+			if ((uae_s64)k1->file_pos > pos)
+				pos = k1->file_pos;
 		}
 	}
 
 	/* Write one then truncate: that should give the right size in all cases.  */
-	fs_lseek (k->fd, offset, whence);
-	offset = key_seek(k, offset, whence);
+	key_seek(k, pos, SEEK_SET);
 	fs_write (k->fd, /* whatever */(uae_u8*)&k1, 1);
-	if (k->file_pos > offset)
-		k->file_pos = offset;
+	if ((uae_s64)k->file_pos > pos)
+		k->file_pos = pos;
 	key_seek(k, k->file_pos, SEEK_SET);
 
-	if (my_truncate (k->aino->nname, offset) == -1) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+	if (my_truncate (k->aino->nname, pos) == -1) {
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, dos_errno ());
 		return;
 	}
 
 	PUT_PCK_RES1 (packet, DOS_TRUE);
-	set_quadp(ctx, GET_PCK_ARG4(packet), offset);
+	set_quadp(ctx, GET_PCK_ARG4(packet), pos);
 }
 
 static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
@@ -6926,7 +6969,7 @@ static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uae_s64 res, cur;
 
 	if (k == 0) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
 		return;
 	}
@@ -6951,8 +6994,7 @@ static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 		if (whence == SEEK_END)
 			temppos = filesize + pos;
 		if (filesize < temppos) {
-			res = -1;
-			PUT_PCK_RES1 (packet, res);
+			PUT_PCK_RES1 (packet, -1);
 			PUT_PCK_RES2 (packet, ERROR_SEEK_ERROR);
 			return;
 		}
@@ -6960,7 +7002,7 @@ static void action_seek64(TrapContext *ctx, Unit *unit, dpacket *packet)
 	res = key_seek(k, pos, whence);
 
 	if (-1 == res) {
-		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES1 (packet, -1);
 		PUT_PCK_RES2 (packet, ERROR_SEEK_ERROR);
 	} else {
 		PUT_PCK_RES1 (packet, TRUE);
