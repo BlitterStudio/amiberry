@@ -631,7 +631,7 @@ static int diwfirstword_total_old, diwlastword_total_old;
 static int ddffirstword_total_old, ddflastword_total_old;
 int firstword_bplcon1;
 
-static int copper_access;
+bool copper_access;
 
 clxdat_reg clxdat;
 static uae_u16 clxcon, clxcon2;
@@ -4416,7 +4416,7 @@ static void custom_wput_copper(uaecptr pt, uaecptr addr, uae_u32 value, int noge
 #ifdef DEBUGGER
 	value = debug_putpeekdma_chipset(0xdff000 + addr, value, MW_MASK_COPPER, 0x08c);
 #endif
-	copper_access = 1;
+	copper_access = true;
 	int reg = addr & 0x1fe;
 	int c = get_reg_chip(reg);
 	if (c & 1) {
@@ -4429,7 +4429,7 @@ static void custom_wput_copper(uaecptr pt, uaecptr addr, uae_u32 value, int noge
 			write_drga(reg, pt, value);
 		}
 	}
-	copper_access = 0;
+	copper_access = false;
 }
 
 static void bpl_autoscale(void)
