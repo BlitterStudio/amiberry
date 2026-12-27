@@ -369,8 +369,8 @@
     {
       "id": "nlohmann-json-ios",
       "name": "nlohmann/json",
-      "version": "3.11.3",
-      "copyright": "2013-2024 Niels Lohmann",
+      "version": "3.12.0",
+      "copyright": "2013-2025 Niels Lohmann",
       "licence": "MIT",
       "licence_name": "MIT License",
       "url": "https://github.com/nlohmann/json",
@@ -501,7 +501,7 @@
     {
       "id": "sdl3-ios",
       "name": "SDL",
-      "version": "3.4.16",
+      "version": "3.4.22",
       "copyright": "1997-2026 Sam Lantinga and the SDL contributors",
       "licence": "Zlib",
       "licence_name": "zlib License",
@@ -528,7 +528,7 @@
     {
       "id": "sdl3-image-ios",
       "name": "SDL_image",
-      "version": "3.4.6",
+      "version": "3.4.10",
       "copyright": "1997-2026 Sam Lantinga and the SDL_image contributors",
       "licence": "Zlib",
       "licence_name": "zlib License",
@@ -569,7 +569,7 @@
     {
       "id": "libpng-ios",
       "name": "libpng",
-      "version": "1.6.43",
+      "version": "1.6.59",
       "copyright": "The PNG Reference Library authors",
       "licence": "Libpng",
       "licence_name": "libpng License",
