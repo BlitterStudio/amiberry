@@ -67,6 +67,7 @@ struct game_hardware_options
 	std::string scr_centerv = "nul";
 	std::string scr_offseth = "nul";
 	std::string scr_offsetv = "nul";
+	std::string scr_lores_filtered = "nul";
 	std::string ntsc = "nul";
 	std::string chip = "nul";
 	std::string fast = "nul";
@@ -288,6 +289,7 @@ game_hardware_options get_game_hardware_settings(const std::string& hardware)
 	output_detail.scr_centerv = find_whdload_game_option("SCREEN_CENTERV", hardware);
 	output_detail.scr_offseth = find_whdload_game_option("SCREEN_OFFSETH", hardware);
 	output_detail.scr_offsetv = find_whdload_game_option("SCREEN_OFFSETV", hardware);
+	output_detail.scr_lores_filtered = find_whdload_game_option("SCREEN_LORES_FILTERED", hardware);
 	output_detail.ntsc = find_whdload_game_option("NTSC", hardware);
 	output_detail.fast = find_whdload_game_option("FAST_RAM", hardware);
 	output_detail.z3 = find_whdload_game_option("Z3_RAM", hardware);
@@ -643,6 +645,12 @@ void set_input_settings(uae_prefs* prefs, const game_hardware_options& game_deta
 void set_gfx_settings(uae_prefs* prefs, const game_hardware_options& game_detail)
 {
 	std::string line_string;
+	// Display > Filtered low resolution, for games that build each pixel from
+	// several narrower ones and need them averaged, not every other one dropped.
+	if (strcmpi(game_detail.scr_lores_filtered.c_str(), "true") == 0)
+	{
+		prefs->gfx_lores_mode = 1;
+	}
 	// SCREEN AUTO-HEIGHT
 	if (strcmpi(game_detail.scr_autoheight.c_str(), "true") == 0)
 	{
@@ -1001,6 +1009,7 @@ static game_hardware_options get_game_hardware_from_json(const nlohmann::json& h
 	detail.scr_centerv = json_string_or_nul(hw, "screen_centerv");
 	detail.scr_offseth = json_string_or_nul(hw, "screen_offseth");
 	detail.scr_offsetv = json_string_or_nul(hw, "screen_offsetv");
+	detail.scr_lores_filtered = json_string_or_nul(hw, "screen_lores_filtered");
 	detail.ntsc = json_string_or_nul(hw, "ntsc");
 	detail.fast = json_string_or_nul(hw, "fast_ram");
 	detail.z3 = json_string_or_nul(hw, "z3_ram");
@@ -2194,6 +2203,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	write_log("WHDBooter - Game: Scr CentrV : %s  \n", game_detail.scr_centerv.c_str());
 	write_log("WHDBooter - Game: Scr OffsetH: %s  \n", game_detail.scr_offseth.c_str());
 	write_log("WHDBooter - Game: Scr OffsetV: %s  \n", game_detail.scr_offsetv.c_str());
+	write_log("WHDBooter - Game: Scr LoresFl: %s  \n", game_detail.scr_lores_filtered.c_str());
 	write_log("WHDBooter - Game: NTSC       : %s  \n", game_detail.ntsc.c_str());
 	write_log("WHDBooter - Game: Fast Ram   : %s  \n", game_detail.fast.c_str());
 	write_log("WHDBooter - Game: Z3 Ram     : %s  \n", game_detail.z3.c_str());
