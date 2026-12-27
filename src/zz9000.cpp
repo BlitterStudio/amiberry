@@ -944,17 +944,24 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 		return bpp == 2 ? static_cast<uae_u32>(entry[0] | (entry[1] << 8)) : zz_read_le32(entry);
 	};
 	// The index of a destination pixel: the first colour table entry of the
-	// source's depth that holds it, 0 when none does.
-	const auto palette_index = [&palette_color, color_count](uae_u32 color) -> uae_u8 {
+	// source's depth that holds it, 0 when none does. Pictures repeat their
+	// colours, so remember them in slots as the card does.
+	std::array<uae_u32, 256> slot_colors;
+	std::array<int16_t, 256> slot_indexes;
+	slot_indexes.fill(-1);
+	const auto palette_index = [&](uae_u32 color) -> uae_u8 {
+		const uae_u8 slot = static_cast<uae_u8>(color ^ (color >> 8));
+		if (slot_indexes[slot] >= 0 && slot_colors[slot] == color)
+			return static_cast<uae_u8>(slot_indexes[slot]);
 		for (int pen = 0; pen < color_count; ++pen) {
-			if (palette_color(static_cast<uae_u8>(pen)) == color)
+			if (palette_color(static_cast<uae_u8>(pen)) == color) {
+				slot_colors[slot] = color;
+				slot_indexes[slot] = static_cast<int16_t>(pen);
 				return static_cast<uae_u8>(pen);
+			}
 		}
 		return 0;
 	};
-	// A picture uses few colours in runs; remember the last one looked up.
-	uae_u32 looked_up = 0;
-	int looked_up_index = -1;
 	uae_u8 *target = zz_memory_ptr(data, destination + static_cast<uae_u32>(first_pixel));
 	bool wrote = false;
 	for (int row = 0; row < draw_height; ++row) {
@@ -1001,10 +1008,7 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 			} else {
 				const uae_u32 old = bpp == 2
 					? static_cast<uae_u32>(pixel[0] | (pixel[1] << 8)) : zz_read_le32(pixel);
-				if (looked_up_index < 0 || old != looked_up) {
-					looked_up = old;
-					looked_up_index = palette_index(old);
-				}
+				const uae_u32 destination_index = palette_index(old);
 				const uae_u32 source_index =
 					minterm == ZZ_MINTERM_ONLYDST || minterm == ZZ_MINTERM_NOTONLYSRC
 						? pen ^ plane_mask : pen;
@@ -1012,7 +1016,7 @@ static void zz_planar_rect(zz9000_state *data, bool direct, bool masked,
 				const int operation = minterm == ZZ_MINTERM_ONLYDST ? ZZ_MINTERM_AND :
 					minterm == ZZ_MINTERM_NOTONLYSRC ? ZZ_MINTERM_OR : minterm;
 				index = static_cast<uae_u8>(zz_apply_minterm(source_index,
-					static_cast<uae_u32>(looked_up_index), operation) & (color_count - 1));
+					destination_index, operation) & (color_count - 1));
 			}
 			const uae_u32 color = palette_color(index);
 			if (bpp == 2) {
