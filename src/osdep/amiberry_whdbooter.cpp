@@ -647,9 +647,15 @@ void set_gfx_settings(uae_prefs* prefs, const game_hardware_options& game_detail
 	std::string line_string;
 	// Display > Filtered low resolution, for games that build each pixel from
 	// several narrower ones and need them averaged, not every other one dropped.
+	// HighRes output averages them in pairs. SuperHiRes output, chosen or
+	// picked by the resolution autoswitch, shows each one, and LoRes output
+	// does not draw such SuperHires screens.
 	if (strcmpi(game_detail.scr_lores_filtered.c_str(), "true") == 0)
 	{
 		prefs->gfx_lores_mode = 1;
+		prefs->gfx_resolution = RES_HIRES;
+		prefs->gfx_autoresolution = 0;
+		whdload_prefs.lores_filtered = true;
 	}
 	// SCREEN AUTO-HEIGHT
 	if (strcmpi(game_detail.scr_autoheight.c_str(), "true") == 0)
@@ -1992,6 +1998,7 @@ void whdload_auto_prefs(uae_prefs* prefs, const char* filepath, const bool prese
 	whdload_prefs.slave_libraries = false;
 	whdload_prefs.exp_chip = false;
 	whdload_prefs.manual_crop = false;
+	whdload_prefs.lores_filtered = false;
 	whdload_prefs.slaves.clear();
 	whdload_prefs.selected_slave = whdload_slave{};
 	whdload_prefs.custom.clear();
