@@ -1065,6 +1065,7 @@ static std::string HandleWriteMem(const std::vector<std::string>& args)
 
 static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 {
+	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received READ_MEM_BLOCK" << std::endl;
 	}
@@ -1114,6 +1115,7 @@ static std::string HandleReadMemBlock(const std::vector<std::string>& args)
 
 static std::string HandleWriteMemBlock(const std::vector<std::string>& args)
 {
+	cpu_thread_guard cpu_guard;
 	if (!currprefs.ipc_disable_logging) {
 		std::cout << "IPC: Received WRITE_MEM_BLOCK " << std::endl;
 	}
@@ -3890,7 +3892,7 @@ static std::string HandleHelp(const std::vector<std::string>& args)
 	commands.emplace_back("SEND_MOUSE_ABS_GUARDED <x> <y> <button_mask> <runtime_id> <geometry_revision> <monitor_id> <input_config_revision>");
 	commands.emplace_back("RELEASE_MOUSE_BUTTONS");
 	commands.emplace_back("READ_MEM <addr> <width>, WRITE_MEM <addr> <width> <val>");
-	commands.emplace_back("READ_MEM_BLOCK <addr> <size> <width> <modulo>, WRITE_MEM_BLOCK <addr> <hex values block> <width> <modulo>");
+	commands.emplace_back("READ_MEM_BLOCK <addr> <size> <width> <modulo>, WRITE_MEM_BLOCK <addr> <hex values block> <width> <modulo> <mask>");
 	commands.emplace_back("SET_AUTOCROP <0|1>, GET_AUTOCROP");
 	commands.emplace_back("INSERT_WHDLOAD <path>, EJECT_WHDLOAD, GET_WHDLOAD");
 #ifdef DEBUGGER
