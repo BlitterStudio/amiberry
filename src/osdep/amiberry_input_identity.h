@@ -1,7 +1,5 @@
 #pragma once
 
-#include <array>
-#include <cstddef>
 #include <string>
 
 struct amiberry_joystick_identity
@@ -76,31 +74,4 @@ int amiberry_joystick_identity_find(const amiberry_joystick_identity& current,
 		}
 	}
 	return ambiguous ? -1 : best_index;
-}
-
-// The entry that records something about the joystick with [current] identity:
-// the one holding that very identity, else the one a reconnect recognises it
-// as (the same controller on another device path).
-template <typename IdentityAt>
-int amiberry_joystick_identity_locate(const amiberry_joystick_identity& current,
-	const int count, const IdentityAt identity_at)
-{
-	for (int i = 0; i < count; ++i) {
-		if (amiberry_joystick_identity_equal(identity_at(i), current))
-			return i;
-	}
-	return amiberry_joystick_identity_find(current, count, identity_at,
-		[](int) { return false; });
-}
-
-// Gives [current] back what [before] held wherever it still holds what
-// [after] put there, so that a change made since then stays.
-template <std::size_t N>
-void amiberry_revert_custom_slots(std::array<int, N>& current,
-	const std::array<int, N>& before, const std::array<int, N>& after)
-{
-	for (std::size_t n = 0; n < N; ++n) {
-		if (before[n] != after[n] && current[n] == after[n])
-			current[n] = before[n];
-	}
 }

@@ -1,6 +1,8 @@
 #include <array>
 #include <iostream>
+#include <vector>
 
+#include "amiberry_content_controls.h"
 #include "amiberry_input_identity.h"
 
 static int failures;
@@ -36,52 +38,74 @@ static int best_match(const amiberry_joystick_identity& current,
 		[](int) { return false; });
 }
 
-// A game's custom controls on a joystick: what its slots held before and after.
-struct content_record {
-	amiberry_joystick_identity identity;
-	std::array<int, 2> before;
-	std::array<int, 2> after;
+// A joystick's custom controls with their content entries, as a controller
+// mapping keeps them.
+struct test_mapping {
+	std::array<int, 4> slots{};
+	amiberry_content_slots owned;
 };
 
-// What the next content does to the joystick with [current] identity, as
-// amiberry_revert_content_custom_controls() does.
-template <size_t Count>
-static std::array<int, 2> next_content(const amiberry_joystick_identity& current,
-	std::array<int, 2> slots, const std::array<content_record, Count>& records)
+static void write_line(test_mapping& mapping, const int slot, const int event, const bool content)
 {
-	const int index = amiberry_joystick_identity_locate(current, static_cast<int>(Count),
-		[&records](const int i) -> const amiberry_joystick_identity& { return records[i].identity; });
-	if (index >= 0)
-		amiberry_revert_custom_slots(slots, records[index].before, records[index].after);
-	return slots;
+	amiberry_write_custom_control(mapping.slots[slot], mapping.owned, slot, event, content);
 }
 
-// A game's custom controls must not survive into the next content, also on a
-// controller that reconnected on another path while the game ran (the mapping
-// restore gives it the game's controls).
-static void check_content_controls_after_reconnect()
+static void next_content(test_mapping& mapping)
 {
-	const auto pad = identity("guid-a", "", "/dev/input/event3", "Gamepad");
-	const auto reconnected = identity("guid-a", "", "/dev/input/event7", "Gamepad");
-	const std::array records = { content_record{pad, {0, 5}, {41, 5}} };
+	amiberry_revert_content_slots(mapping.owned,
+		[&mapping](const int slot) -> int& { return mapping.slots[slot]; });
+}
 
-	expect_true(next_content(pad, {41, 5}, records) == std::array{0, 5},
-		"The next content must take a game's controls off its controller");
-	expect_true(next_content(reconnected, {41, 5}, records) == std::array{0, 5},
-		"A game's controls must come off a controller that reconnected on another path");
-	expect_true(next_content(reconnected, {7, 5}, records) == std::array{7, 5},
-		"A control changed since the game started must stay");
-	expect_true(next_content(identity("guid-b", "", "/dev/input/event7", "Other"), {41, 5}, records)
-		== std::array{41, 5}, "Another controller must keep its controls");
+// Lines queued for a port without a joystick are written when it appears, as
+// what they were: the database's come off with the next content, a .uae's
+// stay.
+static void check_deferred_controls()
+{
+	std::vector<amiberry_deferred_control> waiting = {
+		{ "0", "11", true }, { "1", "22", false } };
+	test_mapping joystick;
+	amiberry_replay_deferred_controls(waiting, [&joystick](const amiberry_deferred_control& line) {
+		write_line(joystick, std::stoi(line.option), std::stoi(line.value), line.content);
+	});
+	expect_true(waiting.empty() && joystick.slots == std::array{ 11, 22, 0, 0 },
+		"Waiting lines must reach the joystick that appears");
+	next_content(joystick);
+	expect_true(joystick.slots == std::array{ 0, 22, 0, 0 },
+		"The next content must take back a waiting database line and keep the .uae's");
 
-	// Two pads of one model, one of which had the game's controls: the one
-	// still on its path is known, a new path could be either of them.
-	const auto twin = identity("guid-a", "", "/dev/input/event4", "Gamepad");
-	const std::array both = { content_record{pad, {0, 5}, {41, 5}}, content_record{twin, {9, 5}, {9, 5}} };
-	expect_true(next_content(pad, {41, 5}, both) == std::array{0, 5},
-		"A twin must not hide the controller that stayed connected");
-	expect_true(next_content(reconnected, {41, 5}, both) == std::array{41, 5},
-		"A reconnect that fits two controllers must not be resolved arbitrarily");
+	// The next content comes before the joystick does.
+	waiting = { { "0", "11", true }, { "1", "22", false } };
+	amiberry_drop_content_controls(waiting);
+	expect_true(waiting.size() == 1 && waiting[0].option == "1",
+		"A database line still waiting must be dropped, a .uae's kept");
+
+	// A line queued again while replaying keeps waiting.
+	amiberry_replay_deferred_controls(waiting,
+		[&waiting](const amiberry_deferred_control& line) { waiting.push_back(line); });
+	expect_true(waiting.size() == 1, "A line that still has no joystick must stay queued");
+}
+
+static void check_content_ownership()
+{
+	test_mapping joystick;
+	joystick.slots = { 1, 2, 3, 4 };
+	write_line(joystick, 0, 11, true);
+	write_line(joystick, 0, 12, true);
+	write_line(joystick, 1, 22, true);
+	write_line(joystick, 1, 22, false);	// the user's own configuration, same value
+	write_line(joystick, 2, 33, true);
+	joystick.slots[2] = 34;			// changed in the Custom Controls editor
+	write_line(joystick, 3, 44, false);
+
+	// The reconnect cache and the per-port snapshot keep copies; a
+	// controller that reconnects, on whatever path, gets one of them.
+	test_mapping reconnected = joystick;
+	next_content(joystick);
+	next_content(reconnected);
+	expect_true(joystick.slots == std::array{ 1, 22, 34, 44 },
+		"Only the database's controls must be taken back, to what they replaced");
+	expect_true(reconnected.slots == joystick.slots,
+		"A copy of the mapping must be reverted as the mapping is");
 }
 
 int main()
@@ -141,7 +165,8 @@ int main()
 		indistinguishable_controllers), -1,
 		"An ambiguous identical-controller match must be rejected");
 
-	check_content_controls_after_reconnect();
+	check_deferred_controls();
+	check_content_ownership();
 
 	return failures == 0 ? 0 : 1;
 }

@@ -6,7 +6,8 @@ game whose database entry maps the pad, on a port that held the mouse
 before: the mapping must reach the pad, the ports must keep it across a
 reset and a replug on another device path, and the next game must not inherit
 it. A game's own configuration wins over the database for the controls it
-names, and only for those.
+names, and only for those. Controls that wait for the port's joystick, here
+the on-screen one in a second emulator, are taken back as well.
 
 Usage: whdload_custom_controls_test.py <path-to-amiberry> <virtual-pad.so>
 """
@@ -30,6 +31,57 @@ def game(name, controls):
     if controls:
         entry["custom_controls"] = controls
     return entry
+
+
+def check_deferred(binary, env, work):
+    """A game whose configuration leaves port 1 empty: the database's and the
+    configuration's lines wait for the on-screen joystick."""
+    emu = Emulator(binary, env, options=("amiberry.onscreen_joystick=true",))
+    try:
+        control = Connection(emu.endpoint, 30)
+
+        def controls():
+            return [control.request("SETTINGS_CUSTOM_CONTROL_GET\t1\tnone\tdp" + direction)
+                    for direction in ("left", "right")]
+
+        def insert(name):
+            reply = control.request("INSERT_WHDLOAD\t" + os.path.join(work, name))
+            check("INSERT_WHDLOAD " + name, reply.startswith("OK"), reply)
+            time.sleep(2)
+
+        # The configuration to leave the game with: the machine as it started,
+        # naming no custom controls.
+        base = os.path.join(work, "base.uae")
+        control.request("SAVE_CONFIG\t" + base)
+        with open(base) as saved:
+            lines = [line for line in saved if "_amiberry_custom_" not in line]
+        with open(base, "w") as out:
+            out.writelines(lines)
+
+        insert("PadLater")
+        waiting = controls()
+        check("waiting: port 1 has no joystick", all(reply.startswith("ERROR") for reply in waiting),
+              waiting[0])
+        # A new window assigns the on-screen joystick to port 1.
+        for _ in range(2):
+            control.request("TOGGLE_FULLSCREEN")
+            time.sleep(2)
+        left, right = controls()
+        check("on-screen joystick: D-pad left is Space", left.startswith("OK\tdpleft=Space\t"), left)
+        check("on-screen joystick: D-pad right is Return", right.startswith("OK\tdpright=Return\t"), right)
+        # Not another game: building one would restart the input devices,
+        # which forgets the on-screen joystick.
+        reply = control.request("LOAD_CONFIG\t" + base)
+        check("LOAD_CONFIG", reply.startswith("OK"), reply)
+        time.sleep(2)
+        left, right = controls()
+        check("next content: the on-screen joystick's D-pad left is the default",
+              left.startswith("OK\tdpleft=\t"), left)
+        check("next content: the game configuration's own line stays",
+              right.startswith("OK\tdpright=Return\t"), right)
+        control.close()
+    finally:
+        emu.kill()
 
 
 def main():
@@ -58,17 +110,21 @@ def main():
         game("PadOwn", ["joyport1_amiberry_custom_none_dpleft=Space",
                         "joyport1_amiberry_custom_none_dpright=Space"]),
         game("PadPlain", []),
+        game("PadLater", ["joyport1_amiberry_custom_none_dpleft=Space"]),
     ]}
     with open(os.path.join(whdboot, "game-data", "whdload_db.json"), "w") as out:
         json.dump(database, out)
     # A directory with its slave stands in for the archive.
-    for name in ("PadKeys", "PadOwn", "PadPlain"):
+    for name in ("PadKeys", "PadOwn", "PadPlain", "PadLater"):
         os.makedirs(os.path.join(work, name))
         with open(os.path.join(work, name, name + ".slave"), "wb") as out:
             out.write(b"not-really-a-slave")
     os.makedirs(values["config_path"], exist_ok=True)
     with open(os.path.join(values["config_path"], "PadOwn.uae"), "w") as out:
         out.write("joyport0=none\njoyport1=joy0\njoyportname1=JOY0\n"
+                  "joyport1_amiberry_custom_none_dpright=Return\n")
+    with open(os.path.join(values["config_path"], "PadLater.uae"), "w") as out:
+        out.write("joyport0=none\njoyport1=none\namiberry.onscreen_joystick=true\n"
                   "joyport1_amiberry_custom_none_dpright=Return\n")
 
     env["LD_PRELOAD"] = preload
@@ -109,6 +165,7 @@ def main():
         control.close()
     finally:
         emu.kill()
+    check_deferred(binary, env, work)
     return 1 if ipc_actions_test.failures else 0
 
 

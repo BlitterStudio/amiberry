@@ -15138,6 +15138,11 @@ void clear_whdload_prefs()
 
 void save_controller_mapping_to_file(const controller_mapping& input, const std::string& filename)
 {
+	// A running game's database controls are the game's, not the
+	// controller's default mapping.
+	controller_mapping own = input;
+	amiberry_revert_content_custom_controls(own);
+
 	FILE* out_file = fopen(filename.c_str(), "wb");
 	if (!out_file) {
 		std::cerr << "Unable to open file " << filename << '\n';
@@ -15167,19 +15172,19 @@ void save_controller_mapping_to_file(const controller_mapping& input, const std:
 	fprintf(out_file, "\nnumber_of_axis=%d", input.number_of_axis);
 	fprintf(out_file, "\nis_retroarch=%d", input.is_retroarch);
 	fputs("\namiberry_custom_none=", out_file);
-	for (const auto& b : input.amiberry_custom_none) {
+	for (const auto& b : own.amiberry_custom_none) {
 		fprintf(out_file, "%d ", b);
 	}
 	fputs("\namiberry_custom_hotkey=", out_file);
-	for (const auto& b : input.amiberry_custom_hotkey) {
+	for (const auto& b : own.amiberry_custom_hotkey) {
 		fprintf(out_file, "%d ", b);
 	}
 	fputs("\namiberry_custom_axis_none=", out_file);
-	for (const auto& a : input.amiberry_custom_axis_none) {
+	for (const auto& a : own.amiberry_custom_axis_none) {
 		fprintf(out_file, "%d ", a);
 	}
 	fputs("\namiberry_custom_axis_hotkey=", out_file);
-	for (const auto& a : input.amiberry_custom_axis_hotkey) {
+	for (const auto& a : own.amiberry_custom_axis_hotkey) {
 		fprintf(out_file, "%d ", a);
 	}
 
