@@ -376,19 +376,21 @@ static struct {
 
 // 68040 NMNEXC and NMCEXC bits of an unimplemented data type
 #define NMEXC_UNSUPP 0x0210
-// Motorola's FPSP (gen_except, do_build) puts E1 exceptions in the low
-// nibble of NMCEXC. The normalization unit (E3) uses separate bits.
+// A 68040 sets $40 or $20 of NMCEXC for an overflow or underflow, in E1 and
+// E3 frames, and FRESTORE makes the exception pending again from these bits.
+// An E1 frame also has $02 or $01, which Motorola's FPSP reads (gen_except,
+// do_build) and FRESTORE ignores.
+#define NMEXC_OVFL 0x0040
+#define NMEXC_UNFL 0x0020
 #define NMEXC_E1_OVFL 0x0002
 #define NMEXC_E1_UNFL 0x0001
-#define NMEXC_E3_OVFL 0x0040
-#define NMEXC_E3_UNFL 0x0020
 
 static uae_u32 fsave_68040_nmcexc(uae_u32 status, bool e3)
 {
 	if (status & FPSR_OVFL)
-		return e3 ? NMEXC_E3_OVFL : NMEXC_E1_OVFL;
+		return NMEXC_OVFL | (e3 ? 0 : NMEXC_E1_OVFL);
 	if (status & FPSR_UNFL)
-		return e3 ? NMEXC_E3_UNFL : NMEXC_E1_UNFL;
+		return NMEXC_UNFL | (e3 ? 0 : NMEXC_E1_UNFL);
 	return 0;
 }
 
@@ -3435,17 +3437,16 @@ static void fpu_restore_68040_frame(const uae_u32 *frame, uae_u32 frame_size)
 		if (frame_size == 0x28) {
 			exception |= regs.fpsr & (FPSR_OVFL | FPSR_UNFL);
 		} else {
-			if ((fsave_data.e1 && (fsave_data.nmexc & NMEXC_E1_OVFL)) ||
-				(fsave_data.e3 && (fsave_data.nmexc & NMEXC_E3_OVFL)))
+			if (fsave_data.nmexc & NMEXC_OVFL)
 				exception |= FPSR_OVFL;
-			if ((fsave_data.e1 && (fsave_data.nmexc & NMEXC_E1_UNFL)) ||
-				(fsave_data.e3 && (fsave_data.nmexc & NMEXC_E3_UNFL)))
+			if (fsave_data.nmexc & NMEXC_UNFL)
 				exception |= FPSR_UNFL;
 		}
-		// FPSP gen_except can synthesize an E3 trap with NMCEXC clear.
-		// Only S marks the shadow as a source of nonmaskable exceptions.
-		if (fsave_data.e3 && fsave_data.s)
-			exception |= fsave_data.fpsr_shadow & (FPSR_OVFL | FPSR_UNFL);
+		// An overflow or underflow of an E3 frame that is not taken is reported
+		// as inexact, also when the result is exact. FPSP gen_except relies on
+		// it for a frame with NMCEXC clear and OVFL in the shadow FPSR.
+		if (fsave_data.e3 && (status & (FPSR_OVFL | FPSR_UNFL)))
+			exception |= regs.fpcr & FPSR_INEX2;
 	}
 	regs.fp_exp_pend = fpsr_get_vector(exception);
 	if (!regs.fp_exp_pend && busy && (fsave_data.nmexc & NMEXC_UNSUPP)) {

@@ -25,7 +25,7 @@ class FpuExceptionRegressions(unittest.TestCase):
 
         end = source.index("} fsave_data;") + len("} fsave_data;")
         declarations = (
-            defines(r"FPSR_(?:OVFL|UNFL)\b", (ROOT / "src/include/fpp.h").read_text())
+            defines(r"FPSR_(?:OVFL|UNFL|INEX2)\b", (ROOT / "src/include/fpp.h").read_text())
             + defines(r"(?:NMEXC|STATE)_", source)
             + source[source.rindex("static struct {", 0, end):end] + "\n"
         )
@@ -248,7 +248,7 @@ int main()
     enum { E1 = 0x04000000, E3 = 0x02000000, S = 0x01000000, X = 0x00800000, U = 0x00200000 };
     enum { UNSUPP = 0x02100000 };
     enum { E1_OVFL = 0x00020000, E1_UNFL = 0x00010000 };
-    enum { E3_OVFL = 0x00400000, E3_UNFL = 0x00200000 };
+    enum { OVFL = 0x00400000, UNFL = 0x00200000 };
     struct Frame040 {
         uae_u32 header, fpsr, fpcr, shadow, nmexc, e;
         bool no_unimplemented;
@@ -263,33 +263,35 @@ int main()
              // the shadow FPSR is ignored without E3
              Frame040{0x40600000, 0, 0x1000, 0x1000, 0, E1, true, 2, 0, 0},
              // disabled overflow: nonmaskable only with fpu_no_unimplemented
-             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E3, true, 2, 53, 0},
-             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E3, false, 2, 0, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, true, 2, 53, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, false, 2, 0, 0},
              // the same after the handler cleared NMCEXC
              Frame040{0x40600000, 0x1000, 0, 0, 0, E3, true, 2, 0, 0},
-             // E1 has its own NMCEXC bits
-             Frame040{0x40600000, 0x1000, 0, 0, E1_OVFL, E1, true, 2, 53, 0},
-             Frame040{0x40600000, 0x0800, 0, 0, E1_UNFL, E1, true, 2, 51, 0},
-             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E1, true, 2, 0, 0},
-             Frame040{0x40600000, 0x0800, 0, 0, E3_UNFL, E1, true, 2, 0, 0},
-             Frame040{0x40600000, 0x1000, 0, 0, E1_OVFL, E3, true, 2, 0, 0},
-             Frame040{0x40600000, 0x0800, 0, 0, E1_UNFL, E3, true, 2, 0, 0},
-             // FPSP's E3 frames with S set and NMCEXC clear: OVFL and UNFL of
-             // the shadow FPSR are nonmaskable
-             Frame040{0x40600000, 0x1048, 0x0200, 0x1048, 0, E3 | S | X, true, 2, 53, 0},
-             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3 | S | X, true, 2, 53, 0},
-             Frame040{0x40600000, 0, 0x0200, 0x0800, 0, E3 | S | X, true, 2, 51, 0},
-             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3 | S | X, false, 2, 0, 0},
-             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3, true, 2, 0, 0},
+             // an E1 frame has a second pair of bits, which does not count
+             Frame040{0x41300000, 0x1200, 0x0200, 0, OVFL | E1_OVFL, E1, true, 1, 53, 0},
+             Frame040{0x41300000, 0x0a00, 0x0200, 0, UNFL | E1_UNFL, E1, true, 1, 51, 0},
+             Frame040{0x41300000, 0x1200, 0x0200, 0, OVFL, E1, true, 1, 53, 0},
+             Frame040{0x41300000, 0x0a00, 0x0200, 0, UNFL, E1, true, 1, 51, 0},
+             Frame040{0x41300000, 0x1200, 0x0200, 0, E1_OVFL, E1, true, 1, 49, 0},
+             Frame040{0x41300000, 0x0a00, 0x0200, 0, E1_UNFL, E1, true, 1, 49, 0},
+             Frame040{0x41300000, 0x1200, 0x0200, 0, 0, E1, true, 1, 49, 0},
+             // an overflow or underflow of an E3 frame that is not taken is
+             // reported as inexact: with OVFL in the shadow FPSR as the FPSP
+             // leaves it, S set or clear, and for an exact result
+             Frame040{0x40600000, 0x1048, 0x0200, 0x1048, 0, E3 | S | X, true, 2, 49, 0},
+             Frame040{0x40600000, 0x1048, 0x0200, 0x1048, 0, E3 | X, true, 2, 49, 0},
+             Frame040{0x40600000, 0x0800, 0x0200, 0, 0, E3, true, 2, 49, 0},
+             Frame040{0x40600000, 0x0800, 0, 0, 0, E3, true, 2, 0, 0},
+             Frame040{0x40600000, 0x0800, 0x0200, 0, 0, E3, false, 2, 0, 0},
              Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E1 | S | X, true, 2, 0, 0},
              // a $28 frame has no NMCEXC, a $30 frame has
              Frame040{0x40280000, 0x1000, 0, 0, 0, E1, true, 1, 53, 0},
              Frame040{0x40280000, 0x0800, 0, 0, 0, E1, true, 1, 51, 0},
              Frame040{0x40280000, 0x1000, 0, 0, 0, E1, false, 1, 0, 0},
              Frame040{0x41300000, 0x1000, 0, 0, 0, E1, true, 1, 0, 0},
-             Frame040{0x41300000, 0x1000, 0, 0, E1_OVFL, E1, true, 1, 53, 0},
+             Frame040{0x41300000, 0x1000, 0, 0, OVFL | E1_OVFL, E1, true, 1, 53, 0},
              // disabled underflow and enabled inexact: NMCEXC selects the vector
-             Frame040{0x40600000, 0x0a00, 0x0200, 0, E3_UNFL, E3, true, 2, 51, 0},
+             Frame040{0x40600000, 0x0a00, 0x0200, 0, UNFL, E3, true, 2, 51, 0},
              Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E3, true, 2, 49, 0},
              Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E1, true, 2, 49, 0},
              // the handler cleared E1 and E3
@@ -342,10 +344,10 @@ int main()
              Derived040{1, 1, 0, 7, 0, 1, 0},               // the same, packed operand
              Derived040{1, 1, 0, 0, 0x2000, 0, 0},          // E1 operand error
              Derived040{2, 1, 0, 5, 0, 0, NMEXC_UNSUPP},    // unimplemented data type
-             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_E3_OVFL},
-             Derived040{2, 0, 1, 0, 0x0800, 0, NMEXC_E3_UNFL},
-             Derived040{1, 1, 0, 0, 0x1000, 0, NMEXC_E1_OVFL},
-             Derived040{1, 1, 0, 0, 0x0800, 0, NMEXC_E1_UNFL}}) {
+             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_OVFL},
+             Derived040{2, 0, 1, 0, 0x0800, 0, NMEXC_UNFL},
+             Derived040{1, 1, 0, 0, 0x1000, 0, NMEXC_OVFL | NMEXC_E1_OVFL},
+             Derived040{1, 1, 0, 0, 0x0800, 0, NMEXC_UNFL | NMEXC_E1_UNFL}}) {
         regs = {};
         regs.fpu_exp_state = t.state;
         regs.fpsr = t.fpsr;
@@ -371,8 +373,8 @@ int main()
     for (Trap040 t : {
              Trap040{0x0023, 0x1200, E3, 0x0040, 53},  // FMUL
              Trap040{0x0023, 0x0a00, E3, 0x0020, 51},
-             Trap040{0x0018, 0x1200, E1, 0x0002, 53},  // FABS
-             Trap040{0x0018, 0x0a00, E1, 0x0001, 51}}) {
+             Trap040{0x0018, 0x1200, E1, 0x0042, 53},  // FABS
+             Trap040{0x0018, 0x0a00, E1, 0x0021, 51}}) {
         for (bool cleared : {false, true}) {
             regs = {};
             regs.fpu_state = 1;
@@ -416,7 +418,7 @@ int main()
     frame[0x48 / 4] = E3 | S | X;
     for (int pass = 0; pass < 3; pass++) {
         fpuop_restore(0xf358);
-        assert(regs.fp_exp_pend == 53);
+        assert(regs.fp_exp_pend == 49);
         state_file_roundtrip();
         fpuop_save(0xf310);
         assert(frame_word(0x24) == 0x08001048 && !frame_word(0x38));
