@@ -272,8 +272,10 @@ namespace
 		IGFD::FileDialogConfig config;
 		config.path = resolve_dialog_initial_directory(initialPath);
 		config.countSelectionMax = 1;
-		// A save asks before replacing a file, as the system dialogs do.
-		config.flags = ImGuiFileDialogFlags_Modal | (saveMode ? ImGuiFileDialogFlags_ConfirmOverwrite : 0);
+		// Match the system dialogs: confirm overwrites on save and accept
+		// mixed-case extensions on open.
+		config.flags = ImGuiFileDialogFlags_Modal | (saveMode ? ImGuiFileDialogFlags_ConfirmOverwrite
+			: ImGuiFileDialogFlags_CaseInsensitiveExtentionFiltering);
 		ImGuiFileDialog::Instance()->OpenDialog(key, title, filters, config);
 	}
 

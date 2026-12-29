@@ -242,6 +242,7 @@ int gui_find_panel_index(const char* id);
 bool gui_active_panel_is(const char* id);
 void gui_show_panel(const char* id, bool enable_expert_settings = false);
 void gui_start_from_current_config();
+bool gui_queue_savestate_restore(const std::string& path);
 
 #include "icons_fa.h"
 
