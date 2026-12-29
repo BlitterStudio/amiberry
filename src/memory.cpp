@@ -2926,8 +2926,13 @@ static void fill_ce_banks (void)
 			ce_banktype[i] = (currprefs.cs_mbdmac || (currprefs.chipset_mask & CSMASK_AGA)) ? CE_MEMBANK_CHIP32 : CE_MEMBANK_CHIP16;
 		}
 	}
-	for (i = (0xd00000 >> 16); i < (0xe00000 >> 16); i++) {
+	for (i = (0xc00000 >> 16); i < (0xe00000 >> 16); i++) {
 		ce_banktype[i] = CE_MEMBANK_CHIP16;
+		// Compare the original bank, not a CPU-thread or debugger wrapper.
+		addrbank *b = thread_mem_banks[i];
+		if (b != &dummy_bank && b != &custom_bank) {
+			ce_banktype[i] = CE_MEMBANK_FAST16;
+		}
 	}
 	for (i = (0xa00000 >> 16); i < (0xc00000 >> 16); i++) {
 		addrbank *b;

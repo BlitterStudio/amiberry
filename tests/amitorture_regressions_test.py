@@ -4072,6 +4072,128 @@ int main() {
 }
 """)
 
+    def test_cia_tod_reads_keep_independent_alarm_deadlines(self):
+        cia = source("src/cia.cpp")
+        timing = cia[cia.index("#define TOD_INC_DELAY"):cia.index("void CIAA_tod_handler(")]
+        run_cpp(r"""
+using evt_t = int64_t;
+constexpr int CYCLE_UNIT = 512, E_CLOCK_LENGTH = 10, E_CYCLE_UNIT = CYCLE_UNIT / 2;
+constexpr int e_clock_tod = -2, maxhpos = 227, ICR_ALARM = 4;
+struct CIA {
+    uae_u32 tod = 0, alarm = 1;
+    bool todon = true;
+    int tod_event_state = 0;
+    evt_t tod_cck = -1;
+} cia[2];
+struct { bool cs_ciatodbug = false; } currprefs;
+evt_t now = 0x100000000LL;
+evt_t get_cck_cycles() { return now; }
+evt_t get_e_cycles() { return now * CYCLE_UNIT; }
+bool accurate = true;
+bool acc_mode() { return accurate; }
+int alarms[2];
+void CIA_sync_interrupt(int n, int mask) { assert(mask == ICR_ALARM); ++alarms[n]; }
+struct Event { bool active; evt_t at; uae_u32 data; void (*handler)(uae_u32); } eventtab2[4];
+void event2_newevent_xx(int, evt_t delay, uae_u32 num, void (*handler)(uae_u32)) {
+    for (auto &ev : eventtab2) {
+        if (ev.active) continue;
+        ev = {true, now + delay / CYCLE_UNIT, num, handler};
+        return;
+    }
+    assert(false);
+}
+void advance(int clocks) {
+    now += clocks;
+    for (auto &ev : eventtab2) {
+        if (ev.active && ev.at <= now) {
+            ev.active = false;
+            ev.handler(ev.data);
+        }
+    }
+}
+""" + function(cia, "static bool checkalarm(") + function(cia, "static bool cia_checkalarm(")
+        + "\n" + timing + function(cia, "static void cia_delayed_tod(") + r"""
+int main() {
+    CIA_tod_handler(0, 0, true);
+    CIA_tod_handler(0, 1, false);
+    advance(10);
+    CIA_tod_check(1);
+    CIA_tod_check(1);
+    assert(!cia[0].tod && !cia[1].tod);
+    advance(80);
+    assert(alarms[0] == 1 && alarms[1] == 1);
+    assert(cia[0].tod == 1 && cia[1].tod == 1);
+
+    // CIA-A pulse late in the line: don't subtract the line twice.
+    CIA_tod_handler(200, 0, true);
+    advance(maxhpos);
+    cia_delayed_tod(0);
+    CIA_tod_check(0);
+    assert(cia[0].tod == 1);
+    advance(60);
+    assert(cia[0].tod == 2);
+
+    // A read after the deadline must see the tick even before event dispatch.
+    CIA_tod_handler(0, 1, false);
+    CIA_tod_check(1);
+    now += 90;
+    CIA_tod_check(1);
+    assert(cia[1].tod == 2);
+    advance(1);
+    assert(cia[1].tod == 2);
+
+    accurate = false;
+    cia[1].alarm = 3;
+    CIA_tod_handler(0, 1, false);
+    CIA_tod_check(1);
+    assert(cia[1].tod == 3 && alarms[1] == 2);
+    advance(90);
+    assert(cia[1].tod == 3 && alarms[1] == 2);
+}
+""")
+
+    def test_paula_first_dma_fetch_precedes_delayed_loop_pointer(self):
+        audio = source("src/audio.cpp")
+        pointers = audio[audio.index("uaecptr *audio_getpt("):audio.index("void AUDxLCL(")]
+        run_cpp(r"""
+#define STATIC_INLINE static inline
+#define _T(x) x
+constexpr int M68K_GETPC = 0;
+struct { int cs_hacks, cpu_model, m68k_speed, cachesize; bool cpu_cycle_exact, cpu_compatible; }
+    currprefs{0, 68020, -1, 0, false, false};
+struct { uae_u32 instruction_cnt; } regs;
+struct audio_channel_data {
+    uaecptr lc = 0x1234, pt = 0, ptx = 0, ptx_lc_old = 0;
+    bool ptx_written = false, ptx_tofetch = true, ptx_cycle_copper = false;
+    uae_u32 ptx_cpu_cnt = 0xfffffff0;
+    int state = 1, dsr = 1, ptx_cycle = 0;
+} audio_channel[1];
+bool copper_access = false;
+int get_cck_cycles() { return 100; }
+void audio_activate() {}
+void update_audio() {}
+void write_log(const char *, ...) {}
+""" + function(audio, "STATIC_INLINE bool usehacks(") + pointers + r"""
+int main() {
+    for (int delay : {59, 60}) for (bool jit : {false, true})
+    for (bool exact : {false, true}) for (bool high_first : {false, true}) {
+        auto &ch = audio_channel[0];
+        ch = {};
+        currprefs.cachesize = jit ? 8192 : 0;
+        currprefs.cpu_cycle_exact = exact;
+        regs.instruction_cnt = ch.ptx_cpu_cnt + delay;
+        audio_getpt(0);
+        AUDxLCx(0, high_first ? 3 : 0x4567, high_first);
+        AUDxLCx(0, high_first ? 0x4567 : 3, !high_first);
+        bool held = !exact && (jit || delay >= 60);
+        assert(audio_getloadpt(0, true) == (held ? 0x1234 : 0x34566));
+        assert(audio_getloadpt(0, false) == 0x34566);
+        AUDxLCx(0, 0x7890, false);
+        assert(audio_getloadpt(0, true) == 0x37890);
+    }
+}
+""")
+
     def test_cia_reads_do_not_invent_elapsed_time(self):
         text = function(source("src/cia.cpp"), "static uae_u8 ReadCIAReg(")
         start = text.index("\t\tuae_u16 tval")
