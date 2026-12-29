@@ -361,7 +361,7 @@ static struct {
 	uae_u32 cmdreg3b;
 	uae_u32 cmdreg1b;
 	uae_u32 stag, dtag;
-	uae_u32 e1, e3, t;
+	uae_u32 e1, e3, s, t;
 	uae_u32 fpt[3];
 	uae_u32 et[3];
 	uae_u32 wbt[3];
@@ -376,10 +376,21 @@ static struct {
 
 // 68040 NMNEXC and NMCEXC bits of an unimplemented data type
 #define NMEXC_UNSUPP 0x0210
-// 68040 NMCEXC bits of an overflow and an underflow. FRESTORE makes these
-// exceptions pending even if FPCR disables them.
-#define NMEXC_OVFL 0x0040
-#define NMEXC_UNFL 0x0020
+// Motorola's FPSP (gen_except, do_build) puts E1 exceptions in the low
+// nibble of NMCEXC. The normalization unit (E3) uses separate bits.
+#define NMEXC_E1_OVFL 0x0002
+#define NMEXC_E1_UNFL 0x0001
+#define NMEXC_E3_OVFL 0x0040
+#define NMEXC_E3_UNFL 0x0020
+
+static uae_u32 fsave_68040_nmcexc(uae_u32 status, bool e3)
+{
+	if (status & FPSR_OVFL)
+		return e3 ? NMEXC_E3_OVFL : NMEXC_E1_OVFL;
+	if (status & FPSR_UNFL)
+		return e3 ? NMEXC_E3_UNFL : NMEXC_E1_UNFL;
+	return 0;
+}
 
 static void reset_fsave_data(void)
 {
@@ -399,6 +410,7 @@ static void reset_fsave_data(void)
 	fsave_data.dtag = 0;
 	fsave_data.e1 = 0;
 	fsave_data.e3 = 0;
+	fsave_data.s = 0;
 	fsave_data.t = 0;
 	fsave_data.wbte15 = 0;
 	fsave_data.wbtm66 = 0;
@@ -418,9 +430,11 @@ static void fsave_set_exponent_bit15(void)
 	fsave_data.ete15 = (fsave_data.et[0] & 0x40000000) == 0;
 }
 
-// The FPU status longword of a state file has the NMCEXC byte in bits 24-31 if
-// this bit is set. Emulators that do not know them ignore these bits.
+// Unused bits in the state file's FPU status longword. Store NMCEXC in
+// bits 24-31 and FPSR_SHADOW in the reserved longword after FPIAR.
 #define STATE_NMCEXC_VALID 0x1000
+#define STATE_SHADOW_VALID 0x2000
+#define STATE_68040_S      0x4000
 
 static uae_u32 fsave_nmcexc_to_state(void)
 {
@@ -443,13 +457,9 @@ static void fsave_derive_68040_fields(uae_u32 state)
 	} else if (!fsave_data.e3 && regs.fpu_exp_state == 2) {
 		fsave_data.nmexc = NMEXC_UNSUPP;
 	} else if (fsave_data.e3 || (fsave_data.e1 && !fsave_data.u)) {
-		if (regs.fpsr & FPSR_OVFL) {
-			fsave_data.nmexc = NMEXC_OVFL;
-		} else if (regs.fpsr & FPSR_UNFL) {
-			fsave_data.nmexc = NMEXC_UNFL;
-		}
+		fsave_data.nmexc = fsave_68040_nmcexc(regs.fpsr, fsave_data.e3);
 	}
-	fsave_data.fpsr_shadow = 0;
+	fsave_data.s = (state & STATE_68040_S) != 0;
 }
 
 static uae_u32 get_ftag(fpdata *src, int size)
@@ -705,11 +715,8 @@ static bool fpsr_check_arithmetic_exception_slow(uae_u32 mask, fpdata *src, uae_
 					}
 				}
 			}
-			if (regs.fp_exp_pend == 53) { // OVFL
-				fsave_data.nmexc = NMEXC_OVFL;
-			} else if (regs.fp_exp_pend == 51) { // UNFL
-				fsave_data.nmexc = NMEXC_UNFL;
-			}
+			if (regs.fp_exp_pend == 53 || regs.fp_exp_pend == 51)
+				fsave_data.nmexc = fsave_68040_nmcexc(regs.fpsr, fsave_data.e3);
 			fsave_set_exponent_bit15();
 			if (fsave_data.e1 && opclass != 3) {
 				// FPTEMP holds the intermediate result, with a wrapped exponent
@@ -3286,7 +3293,7 @@ void fpuop_save (uae_u32 opcode)
 			ad += 4;
 			x_cp_put_long (ad, (fsave_data.dtag << 29) | (fsave_data.fpte15 << 28) | (fsave_data.wbte15 << 20)); // DTAG
 			ad += 4;
-			x_cp_put_long (ad, (fsave_data.e1 << 26) | (fsave_data.e3 << 25) | (fsave_data.u << 21) | (fsave_data.t << 20));
+			x_cp_put_long (ad, (fsave_data.e1 << 26) | (fsave_data.e3 << 25) | (fsave_data.s << 24) | (fsave_data.u << 21) | (fsave_data.t << 20));
 			ad += 4;
 			x_cp_put_long(ad, fsave_data.fpt[0]); // FPTS/FPTE
 			ad += 4;
@@ -3382,8 +3389,9 @@ static bool fp_arithmetic(fpdata *src, fpdata *dst, int extra);
 
 // Load a 68040 busy or unimplemented instruction frame, both in the busy frame
 // layout. If E1 or E3 is set, the exception becomes pending again.
-static void fpu_restore_68040_frame(const uae_u32 *frame, bool busy)
+static void fpu_restore_68040_frame(const uae_u32 *frame, uae_u32 frame_size)
 {
+	const bool busy = frame_size == 0x60;
 	reset_fsave_data();
 	for (int i = 0; i < 3; i++) {
 		fsave_data.wbt[i] = frame[0x18 / 4 + i];
@@ -3407,6 +3415,7 @@ static void fpu_restore_68040_frame(const uae_u32 *frame, bool busy)
 	v = frame[0x48 / 4];
 	fsave_data.e1 = (v >> 26) & 1;
 	fsave_data.e3 = (v >> 25) & 1;
+	fsave_data.s = (v >> 24) & 1;
 	fsave_data.u = (v >> 21) & 1;
 	fsave_data.t = (v >> 20) & 1;
 
@@ -3422,13 +3431,21 @@ static void fpu_restore_68040_frame(const uae_u32 *frame, bool busy)
 	}
 	uae_u32 exception = status & regs.fpcr & 0xff00;
 	if (currprefs.fpu_no_unimplemented) {
-		// Nonmaskable, unless a handler has cleared NMCEXC, as the FPSP does
-		if (fsave_data.nmexc & NMEXC_OVFL) {
-			exception |= FPSR_OVFL;
+		// The original $28 unimplemented frame has no NMCEXC field.
+		if (frame_size == 0x28) {
+			exception |= regs.fpsr & (FPSR_OVFL | FPSR_UNFL);
+		} else {
+			if ((fsave_data.e1 && (fsave_data.nmexc & NMEXC_E1_OVFL)) ||
+				(fsave_data.e3 && (fsave_data.nmexc & NMEXC_E3_OVFL)))
+				exception |= FPSR_OVFL;
+			if ((fsave_data.e1 && (fsave_data.nmexc & NMEXC_E1_UNFL)) ||
+				(fsave_data.e3 && (fsave_data.nmexc & NMEXC_E3_UNFL)))
+				exception |= FPSR_UNFL;
 		}
-		if (fsave_data.nmexc & NMEXC_UNFL) {
-			exception |= FPSR_UNFL;
-		}
+		// FPSP gen_except can synthesize an E3 trap with NMCEXC clear.
+		// Only S marks the shadow as a source of nonmaskable exceptions.
+		if (fsave_data.e3 && fsave_data.s)
+			exception |= fsave_data.fpsr_shadow & (FPSR_OVFL | FPSR_UNFL);
 	}
 	regs.fp_exp_pend = fpsr_get_vector(exception);
 	if (!regs.fp_exp_pend && busy && (fsave_data.nmexc & NMEXC_UNSUPP)) {
@@ -3524,7 +3541,7 @@ retry:
 				regs.fpu_state = 1;
 				regs.fp_exp_pend = 0;
 				regs.fp_unimp_pend = 0;
-				fpu_restore_68040_frame(frame, frame_size == 0x60);
+				fpu_restore_68040_frame(frame, frame_size);
 
 				if (frame_size == 0x60 && (frame[0x08 / 4] >> 24) == 0xFE) { // CU_SAVEPC
 					fpdata src, dst;
@@ -5065,8 +5082,9 @@ uae_u8 *restore_fpu (uae_u8 *src)
 	regs.fpiar = restore_u32 ();
 	regs.fp_ea_set = (flags & 0x00000001) != 0;
 	fpsr_make_status();
+	uae_u32 shadow = 0;
 	if (flags & 0x80000000) {
-		restore_u32 ();
+		shadow = restore_u32 ();
 		restore_u32 ();
 	}
 	if (flags & 0x20000000) {
@@ -5113,6 +5131,7 @@ uae_u8 *restore_fpu (uae_u8 *src)
 			fsave_data.wbte15 = restore_u32();
 			fsave_data.wbtm66 = restore_u32();
 			fsave_derive_68040_fields(v);
+			fsave_data.fpsr_shadow = (v & STATE_SHADOW_VALID) ? shadow : 0;
 		}
 	}
 	write_log(_T("FPU: %d\n"), currprefs.fpu_model);
@@ -5155,7 +5174,8 @@ uae_u8 *save_fpu(size_t *len, uae_u8 *dstptr)
 #endif
 	save_u32 (regs.fpiar);
 
-	save_u32 (-1);
+	const bool save_shadow = currprefs.fpu_model == 68040 && fsave_data.e3;
+	save_u32 (save_shadow ? fsave_data.fpsr_shadow : 0xffffffff);
 	save_u32 (1);
 
 	v = regs.fpu_state;
@@ -5169,6 +5189,10 @@ uae_u8 *save_fpu(size_t *len, uae_u8 *dstptr)
 	v |= regs.fp_exp_pend << 16;
 	if (currprefs.fpu_model == 68040) {
 		v |= fsave_nmcexc_to_state();
+		if (save_shadow)
+			v |= STATE_SHADOW_VALID;
+		if (fsave_data.s)
+			v |= STATE_68040_S;
 	}
 	save_u32(v);
 	save_u16(regs.fp_opword);

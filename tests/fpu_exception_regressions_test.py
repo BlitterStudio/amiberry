@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -18,7 +19,21 @@ class FpuExceptionRegressions(unittest.TestCase):
             start = source.index(signature)
             return source[start:source.index("\n}", start) + 2]
 
+        def defines(pattern, text):
+            return "".join(line + "\n" for line in re.findall(
+                rf"^#define (?:{pattern}).*$", text, re.MULTILINE))
+
+        end = source.index("} fsave_data;") + len("} fsave_data;")
+        declarations = (
+            defines(r"FPSR_(?:OVFL|UNFL)\b", (ROOT / "src/include/fpp.h").read_text())
+            + defines(r"(?:NMEXC|STATE)_", source)
+            + source[source.rindex("static struct {", 0, end):end] + "\n"
+        )
+
         production = "\n".join(function(signature) for signature in (
+            "static int get_fpu_version (int model)",
+            "static uae_u32 fsave_68040_nmcexc(", "static void reset_fsave_data(void)",
+            "static uae_u32 get_ftag(", "STATIC_INLINE bool fp_is_dyadic(",
             "static bool fp_exception_pending_slow(bool pre, bool source_ea_completed)",
             "static inline bool fp_exception_pending(bool pre, bool source_ea_completed)",
             "static void fp_unimp_instruction_exception_pending(",
@@ -26,11 +41,19 @@ class FpuExceptionRegressions(unittest.TestCase):
             "static uae_u32 fpsr_get_vector(",
             "static void fsave_set_exponent_bit15(", "static uae_u32 fsave_nmcexc_to_state(",
             "static void fsave_derive_68040_fields(",
+            "static bool fpsr_check_arithmetic_exception_slow(",
+            "static inline bool fpsr_check_arithmetic_exception(",
+            "void fpuop_save (",
             "static void fpu_restore_68040_frame(", "void fpuop_restore (",
+            "uae_u8 *restore_fpu (", "uae_u8 *save_fpu(",
         ))
         driver = r"""
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
+using uae_u8 = uint8_t;
 using uae_u16 = uint16_t;
 using uae_u32 = uint32_t;
 using uae_s16 = int16_t;
@@ -40,31 +63,40 @@ using uaecptr = uint32_t;
 #define _T(x) x
 #define M68K_GETPC pc
 #define m68k_areg(r, n) ((r).a[n])
-struct fpdata { int value; };
+#define STATIC_INLINE static inline
+#define xmalloc(T, n) static_cast<T *>(std::malloc(sizeof(T) * (n)))
+static void save_be(uae_u8 *&p, uae_u32 v, int bytes)
+{
+    while (bytes--) *p++ = uae_u8(v >> (bytes * 8));
+}
+static uae_u32 restore_be(uae_u8 *&p, int bytes)
+{
+    uae_u32 v = 0;
+    while (bytes--) v = (v << 8) | *p++;
+    return v;
+}
+#define save_u32(x) save_be(dst, (x), 4)
+#define save_u16(x) save_be(dst, (x), 2)
+#define restore_u32() restore_be(src, 4)
+#define restore_u16() restore_be(src, 2)
+struct fpdata { uae_u32 w[3]; };
 struct {
-    int fpu_model = 68882, cpu_model = 68030;
+    int fpu_model = 68882, cpu_model = 68030, fpu_revision = 0x40, mmu_model = 0;
     bool fpu_no_unimplemented = true;
 } currprefs;
+struct { int fpu_model; } changed_prefs;
 struct {
     bool fp_exception, fpu_exp_pre, fp_unimp_ins, fp_branch, fp_ea_set;
-    int fp_exp_pend, fp_unimp_pend, fpu_state, fpu_exp_state;
+    uae_u32 fp_exp_pend, fp_unimp_pend;
+    int fpu_state, fpu_exp_state;
     uae_u32 instruction_pc, fpiar, fpsr, fpcr, fp_ea, fp_opword, a[8];
     fpdata fp[8];
 } regs;
 struct { int reg; uae_u32 value; } mmufixup[1];
-struct {
-    uae_u32 ccr, eo[3], v, fpiarcu, cmdreg3b, cmdreg1b, stag, dtag, e1, e3, t;
-    uae_u32 fpt[3], et[3], wbt[3], grs, wbte15, wbtm66, fpte15, ete15, u, nmexc, fpsr_shadow;
-} fsave_data;
-#define FPSR_OVFL 0x00001000
-#define FPSR_UNFL 0x00000800
-#define NMEXC_UNSUPP 0x0210
-#define NMEXC_OVFL 0x0040
-#define NMEXC_UNFL 0x0020
-#define STATE_NMCEXC_VALID 0x1000
-static void reset_fsave_data() { fsave_data = {}; }
+// PRODUCTION DECLARATIONS
 static bool support_exceptions = true, fpu_mmu_fixup;
-static int warned, vector, condition;
+static int warned, condition;
+static uae_u32 vector;
 static uae_u32 pc = 0x200, frame[0x64 / 4];
 static void Exception(int v) { assert(regs.fp_exception); vector = v; }
 static void Exception_cpu_oldpc(int v, uaecptr) { Exception(v); }
@@ -82,26 +114,71 @@ static uae_u32 x_cp_get_long(uaecptr ad)
     assert(ad >= 0x100 && ad < 0x100 + sizeof(frame));
     return frame[(ad - 0x100) / 4];
 }
-static int get_fpu_version(int model) { return model == 68040 ? 0x40 : 0x1f; }
+static void x_cp_put_long(uaecptr ad, uae_u32 v)
+{
+    assert(ad >= 0x100 && ad < 0x100 + sizeof(frame));
+    frame[(ad - 0x100) / 4] = v;
+}
 static void fpu_null() { regs.fpu_state = 0; }
-static void fpp_to_exten_fmovem(fpdata *, uae_u32, uae_u32, uae_u32) {}
+static void fpu_reset() { regs = {}; }
+static void fpu_jit_sync() {}
+static void fpu_jit_fpcr_changed() {}
+static void fpsr_make_status() {}
+static void trace_t0_68040() {}
+static void fpp_to_exten_fmovem(fpdata *f, uae_u32 a, uae_u32 b, uae_u32 c) { *f = {{a, b, c}}; }
+static void fpp_from_exten_fmovem(fpdata *f, uae_u32 *a, uae_u32 *b, uae_u32 *c)
+{
+    *a = f->w[0];
+    *b = f->w[1];
+    *c = f->w[2];
+}
+static void fpp_get_internal(fpdata *f) { *f = {}; }
+static void fpp_get_internal_overflow(fpdata *f) { *f = {}; }
+static void fpp_get_internal_underflow(fpdata *f) { *f = {}; }
+static void fpp_get_internal_round(fpdata *f) { *f = {}; }
+static void fpp_get_internal_round_exten(fpdata *f) { *f = {}; }
+static void fpp_get_internal_round_all(fpdata *f) { *f = {}; }
+static uae_u32 fpp_get_internal_grs() { return 0; }
+static bool fpp_is_init(fpdata *) { return false; }
+static bool fpp_is_snan(fpdata *) { return false; }
+static bool fpp_unset_snan(fpdata *) { return false; }
+static bool fpp_is_zero(fpdata *) { return false; }
+static bool fpp_is_denormal_or_unnormal(fpdata *) { return false; }
+static bool fpp_is_nan(fpdata *) { return false; }
+static bool fpp_is_infinity(fpdata *) { return false; }
 static void fpp_denormalize(fpdata *, uae_u32) {}
 static void fpsr_clear_status() {}
 static bool fp_arithmetic(fpdata *, fpdata *, int) { return false; }
-static bool fpsr_check_arithmetic_exception(
-    uae_u32, fpdata *, uae_u32, uae_u16, uae_u32, bool, uaecptr) { return false; }
 // Cycle-exact FPU timing does not take part in these checks.
 static void fpu_timing_begin() {}
 static void fpu_timing_cond(int, int) {}
+static void fpu_timing_wait(int) {}
 static void fpu_timing_save_restore(bool, bool) {}
 """
         assertions = r"""
+// A longword of the 68040 frame at $100, by its offset in the busy frame layout.
+static uae_u32 &frame_word(uae_u32 offset)
+{
+    return frame[1 + (offset - (0x64 - ((frame[0] >> 16) & 0xff))) / 4];
+}
+
+static void state_file_roundtrip()
+{
+    size_t len;
+    uae_u8 *stream = save_fpu(&len, nullptr);
+    std::memset(&fsave_data, 0xff, sizeof(fsave_data));
+    assert(restore_fpu(stream) == stream + len);
+    std::free(stream);
+    // only E3 states have a FPSR_SHADOW
+    assert(fsave_data.e3 || !fsave_data.fpsr_shadow);
+}
+
 int main()
 {
     for (int model : {68882, 68040, 68060}) {
         currprefs.fpu_model = model;
         currprefs.cpu_model = model == 68882 ? 68030 : model;
-        for (int pending : {48, 49, 50, 51, 52, 53, 54}) {
+        for (uae_u32 pending : {48, 49, 50, 51, 52, 53, 54}) {
             regs = {};
             vector = 0;
             regs.fp_exp_pend = pending;
@@ -168,12 +245,15 @@ int main()
     }
 
     // FRESTORE of a 68040 frame: E1 and E3 make the exception pending again.
-    enum { E1 = 0x04000000, E3 = 0x02000000, U = 0x00200000, UNSUPP = 0x02100000 };
-    enum { OVFL = NMEXC_OVFL << 16, UNFL = NMEXC_UNFL << 16 };
+    enum { E1 = 0x04000000, E3 = 0x02000000, S = 0x01000000, X = 0x00800000, U = 0x00200000 };
+    enum { UNSUPP = 0x02100000 };
+    enum { E1_OVFL = 0x00020000, E1_UNFL = 0x00010000 };
+    enum { E3_OVFL = 0x00400000, E3_UNFL = 0x00200000 };
     struct Frame040 {
         uae_u32 header, fpsr, fpcr, shadow, nmexc, e;
         bool no_unimplemented;
-        int state, exp_pend, unimp_pend;
+        int state;
+        uae_u32 exp_pend, unimp_pend;
     };
     currprefs.fpu_model = currprefs.cpu_model = 68040;
     for (Frame040 t : {
@@ -183,12 +263,33 @@ int main()
              // the shadow FPSR is ignored without E3
              Frame040{0x40600000, 0, 0x1000, 0x1000, 0, E1, true, 2, 0, 0},
              // disabled overflow: nonmaskable only with fpu_no_unimplemented
-             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, true, 2, 53, 0},
-             Frame040{0x40600000, 0x1000, 0, 0, OVFL, E3, false, 2, 0, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E3, true, 2, 53, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E3, false, 2, 0, 0},
              // the same after the handler cleared NMCEXC
              Frame040{0x40600000, 0x1000, 0, 0, 0, E3, true, 2, 0, 0},
+             // E1 has its own NMCEXC bits
+             Frame040{0x40600000, 0x1000, 0, 0, E1_OVFL, E1, true, 2, 53, 0},
+             Frame040{0x40600000, 0x0800, 0, 0, E1_UNFL, E1, true, 2, 51, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, E3_OVFL, E1, true, 2, 0, 0},
+             Frame040{0x40600000, 0x0800, 0, 0, E3_UNFL, E1, true, 2, 0, 0},
+             Frame040{0x40600000, 0x1000, 0, 0, E1_OVFL, E3, true, 2, 0, 0},
+             Frame040{0x40600000, 0x0800, 0, 0, E1_UNFL, E3, true, 2, 0, 0},
+             // FPSP's E3 frames with S set and NMCEXC clear: OVFL and UNFL of
+             // the shadow FPSR are nonmaskable
+             Frame040{0x40600000, 0x1048, 0x0200, 0x1048, 0, E3 | S | X, true, 2, 53, 0},
+             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3 | S | X, true, 2, 53, 0},
+             Frame040{0x40600000, 0, 0x0200, 0x0800, 0, E3 | S | X, true, 2, 51, 0},
+             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3 | S | X, false, 2, 0, 0},
+             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E3, true, 2, 0, 0},
+             Frame040{0x40600000, 0, 0x0200, 0x1048, 0, E1 | S | X, true, 2, 0, 0},
+             // a $28 frame has no NMCEXC, a $30 frame has
+             Frame040{0x40280000, 0x1000, 0, 0, 0, E1, true, 1, 53, 0},
+             Frame040{0x40280000, 0x0800, 0, 0, 0, E1, true, 1, 51, 0},
+             Frame040{0x40280000, 0x1000, 0, 0, 0, E1, false, 1, 0, 0},
+             Frame040{0x41300000, 0x1000, 0, 0, 0, E1, true, 1, 0, 0},
+             Frame040{0x41300000, 0x1000, 0, 0, E1_OVFL, E1, true, 1, 53, 0},
              // disabled underflow and enabled inexact: NMCEXC selects the vector
-             Frame040{0x40600000, 0x0a00, 0x0200, 0, UNFL, E3, true, 2, 51, 0},
+             Frame040{0x40600000, 0x0a00, 0x0200, 0, E3_UNFL, E3, true, 2, 51, 0},
              Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E3, true, 2, 49, 0},
              Frame040{0x40600000, 0x0a00, 0x0200, 0, 0, E1, true, 2, 49, 0},
              // the handler cleared E1 and E3
@@ -219,6 +320,7 @@ int main()
         regs.fp_exp_pend = 49;
         regs.fp_unimp_pend = 1;
         currprefs.fpu_no_unimplemented = t.no_unimplemented;
+        currprefs.fpu_revision = t.header >> 24;
         fpuop_restore(0xf358);
         assert(!regs.fp_exception && regs.fpu_state == 1);
         assert(regs.fpu_exp_state == t.state);
@@ -240,9 +342,10 @@ int main()
              Derived040{1, 1, 0, 7, 0, 1, 0},               // the same, packed operand
              Derived040{1, 1, 0, 0, 0x2000, 0, 0},          // E1 operand error
              Derived040{2, 1, 0, 5, 0, 0, NMEXC_UNSUPP},    // unimplemented data type
-             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_OVFL},
-             Derived040{2, 0, 1, 0, 0x0800, 0, NMEXC_UNFL},
-             Derived040{1, 1, 0, 0, 0x0800, 0, NMEXC_UNFL}}) {
+             Derived040{2, 0, 1, 0, 0x1000, 0, NMEXC_E3_OVFL},
+             Derived040{2, 0, 1, 0, 0x0800, 0, NMEXC_E3_UNFL},
+             Derived040{1, 1, 0, 0, 0x1000, 0, NMEXC_E1_OVFL},
+             Derived040{1, 1, 0, 0, 0x0800, 0, NMEXC_E1_UNFL}}) {
         regs = {};
         regs.fpu_exp_state = t.state;
         regs.fpsr = t.fpsr;
@@ -258,20 +361,68 @@ int main()
         assert(fsave_data.ete15 == 1 && fsave_data.fpte15 == 0);
     }
 
-    // A state file keeps NMCEXC, also when a handler has cleared it.
-    for (uae_u32 nmexc : {0, NMEXC_UNFL, NMEXC_OVFL, NMEXC_UNSUPP}) {
-        regs = {};
-        regs.fpu_exp_state = 2;
-        regs.fpsr = FPSR_UNFL;
-        fsave_data = {};
-        fsave_data.e3 = 1;
-        fsave_data.nmexc = nmexc;
-        const uae_u32 state = fsave_nmcexc_to_state();
-        assert(!(state & 0x00ff0fff));  // used by other fields
-        fsave_data.nmexc = 0xffff;
-        fsave_derive_68040_fields(state);
-        assert(fsave_data.nmexc == nmexc);
+    // An arithmetic exception through FSAVE, FRESTORE and state files, with the
+    // handler leaving or clearing NMCEXC.
+    struct Trap040 {
+        uae_u16 extra;
+        uae_u32 fpsr, e, nmexc, vector;
+    };
+    currprefs.fpu_revision = 0x41;  // $30 unimplemented frames have NMCEXC
+    for (Trap040 t : {
+             Trap040{0x0023, 0x1200, E3, 0x0040, 53},  // FMUL
+             Trap040{0x0023, 0x0a00, E3, 0x0020, 51},
+             Trap040{0x0018, 0x1200, E1, 0x0002, 53},  // FABS
+             Trap040{0x0018, 0x0a00, E1, 0x0001, 51}}) {
+        for (bool cleared : {false, true}) {
+            regs = {};
+            regs.fpu_state = 1;
+            regs.fpcr = 0x0200;  // only INEX2 enabled
+            regs.fpsr = t.fpsr;
+            fpdata src = {};
+            assert(fpsr_check_arithmetic_exception(0, &src, 0xf200, t.extra, 0, false, 0xffffffff));
+            state_file_roundtrip();
+            assert(regs.fp_exp_pend == t.vector);
+            fpuop_save(0xf310);
+            assert((frame_word(0x48) & (E1 | E3)) == t.e);
+            assert(frame_word(0x38) >> 16 == t.nmexc);
+            const uae_u32 nmexc = cleared ? 0 : t.nmexc;
+            frame_word(0x38) = nmexc << 16;
+            for (int pass = 0; pass < 2; pass++) {
+                fpuop_restore(0xf358);
+                assert(regs.fp_exp_pend == (cleared ? 49 : t.vector));
+                state_file_roundtrip();
+                fpuop_save(0xf310);
+                assert((frame_word(0x48) & (E1 | E3)) == t.e);
+                assert(frame_word(0x38) >> 16 == nmexc);
+            }
+        }
     }
+
+    // The NMCEXC bits of an unimplemented data type survive a state file.
+    regs = {};
+    regs.fpu_exp_state = 2;
+    fsave_data = {};
+    fsave_data.e1 = 1;
+    fsave_data.nmexc = NMEXC_UNSUPP;
+    state_file_roundtrip();
+    assert(regs.fpu_exp_state == 2 && fsave_data.nmexc == NMEXC_UNSUPP);
+
+    // S and FPSR_SHADOW of an E3 frame survive state files and resaves.
+    regs = {};
+    regs.fpcr = 0x0200;
+    std::memset(frame, 0, sizeof(frame));
+    frame[0] = 0x41600000;
+    frame[0x24 / 4] = 0x08001048;
+    frame[0x48 / 4] = E3 | S | X;
+    for (int pass = 0; pass < 3; pass++) {
+        fpuop_restore(0xf358);
+        assert(regs.fp_exp_pend == 53);
+        state_file_roundtrip();
+        fpuop_save(0xf310);
+        assert(frame_word(0x24) == 0x08001048 && !frame_word(0x38));
+        assert((frame_word(0x48) & (E1 | E3 | S)) == (E3 | S));
+    }
+
     currprefs.fpu_model = 68060;
     regs = {};
     condition = 0;
@@ -287,7 +438,9 @@ int main()
             directory = Path(directory)
             cpp = directory / "driver.cpp"
             binary = directory / "exceptions"
-            cpp.write_text("#include <initializer_list>\n" + driver + production + assertions)
+            cpp.write_text("#include <initializer_list>\n"
+                           + driver.replace("// PRODUCTION DECLARATIONS\n", declarations)
+                           + production + assertions)
             subprocess.run(
                 ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
                  str(cpp), "-o", str(binary)],
