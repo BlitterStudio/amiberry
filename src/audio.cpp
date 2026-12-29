@@ -152,10 +152,11 @@ struct audio_channel_data
 	uaecptr ptx;
 	bool ptx_written;
 	bool ptx_tofetch;
+	uae_u32 ptx_cpu_cnt;
 	evt_t ptx_cycle;
 	bool ptx_cycle_copper;
 	int dmaofftime_active;
-	int dmaofftime_cpu_cnt;
+	uae_u32 dmaofftime_cpu_cnt;
 	uaecptr dmaofftime_pc;
 	int minperloop;
 	int volcntbufcnt;
@@ -1446,7 +1447,10 @@ static void zerostate(int nr, bool reset)
 	cdp->have_dat = false;
 #endif
 	cdp->ptx_cycle = 0;
-
+	if (reset) {
+		cdp->ptx_written = false;
+		cdp->ptx_tofetch = false;
+	}
 }
 
 static void schedule_audio (void)
@@ -1833,12 +1837,16 @@ static bool audio_state_channel2 (int nr, bool perfin)
 			cdp->state = 1;
 			setdr(nr, true);
 			cdp->wlen = cdp->len;
-			cdp->ptx_written = false;
+			if (cdp->ptx_written) {
+				// DMA was switched off before held back location was used
+				cdp->ptx_written = false;
+				cdp->lc = cdp->ptx;
+			}
 			/* Some programs first start short empty sample and then later switch to
 			 * real sample, we must not enable the hack in this case
 			 */
-			if (cdp->wlen > 2)
-				cdp->ptx_tofetch = true;
+			cdp->ptx_tofetch = cdp->wlen > 2;
+			cdp->ptx_cpu_cnt = regs.instruction_cnt;
 			cdp->dsr = true;
 			if (cdp->intreq2) {
 				setirq(nr, 0);
@@ -1907,10 +1915,6 @@ static bool audio_state_channel2 (int nr, bool perfin)
 		if (debugchannel (nr))
 			write_log (_T("%d:>5: LEN=%d PT=%08X PC=%08X\n"), nr, cdp->wlen, cdp->pt, M68K_GETPC);
 #endif
-		if (cdp->ptx_written) {
-			cdp->ptx_written = 0;
-			cdp->lc = cdp->ptx;
-		}
 		loaddat(nr);
 		if (napnav)
 			setdr(nr, false);
@@ -2666,7 +2670,6 @@ void AUDxDAT(int nr, uae_u16 v)
 uaecptr *audio_getpt(int nr)
 {
 	struct audio_channel_data *cdp = audio_channel + nr;
-	cdp->ptx_tofetch = false;
 	cdp->pt &= ~1;
 	return &cdp->pt;
 }
@@ -2683,7 +2686,27 @@ uaecptr audio_getloadpt(int nr, bool dmacheck)
 			lc = cdp->ptx_lc_old;
 		}
 	}
+	// location is now in use, held back location is used in next reload
+	cdp->ptx_tofetch = false;
+	if (cdp->ptx_written) {
+		cdp->ptx_written = false;
+		cdp->lc = cdp->ptx;
+	}
 	return lc;
+}
+
+// Too fast CPU and some tracker players: enable DMA, CPU delay, update AUDxPT with loop position.
+// Hold back loop position until start position is in use. Not needed if CPU speed is accurate and
+// not wanted if there was no CPU delay (less than 60 instructions, if JIT is off).
+static bool audio_hold_lc(struct audio_channel_data *cdp)
+{
+	if (!usehacks() || (currprefs.cpu_cycle_exact && currprefs.cpu_model <= 68030)) {
+		return false;
+	}
+	if (cdp->ptx_written) {
+		return true;
+	}
+	return cdp->ptx_tofetch && (currprefs.cachesize || (regs.instruction_cnt - cdp->ptx_cpu_cnt) >= 60);
 }
 
 static void AUDxLCx(int nr, uae_u16 v, bool lcx)
@@ -2692,11 +2715,14 @@ static void AUDxLCx(int nr, uae_u16 v, bool lcx)
 	cdp->ptx_lc_old = cdp->lc;
 	audio_activate();
 	update_audio();
-	// someone wants to update PT but DSR has not yet been processed.
-	// too fast CPU and some tracker players: enable DMA, CPU delay, update AUDxPT with loop position
-	if (usehacks() && ((cdp->ptx_tofetch && cdp->state == 1) || cdp->ptx_written)) {
+	if (audio_hold_lc(cdp)) {
 		static int warned = 100;
-		cdp->ptx = cdp->lc;
+		uaecptr base = cdp->ptx_written ? cdp->ptx : cdp->lc;
+		if (lcx) {
+			cdp->ptx = (base & 0xffff) | ((uae_u32)v << 16);
+		} else {
+			cdp->ptx = (base & ~0xffff) | (v & 0xFFFE);
+		}
 		cdp->ptx_written = true;
 		if (warned > 0) {
 			write_log(_T("AUD%dLC%c HACK: %04X %08X (%d) (%d %d %08x)\n"),

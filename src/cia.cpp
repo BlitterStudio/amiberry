@@ -157,7 +157,7 @@ struct CIA
 	uae_u32 tlatch;
 	uae_u8 todon;
 	int tod_event_state;
-	int tod_offset;
+	evt_t tod_cck;
 	uae_u8 icr1, icr2;
 	bool icr_change;
 	uae_u8 imask;
@@ -1153,8 +1153,8 @@ static void CIA_tod_event_check(int num)
 {
 	struct CIA *c = &cia[num];
 	if (c->tod_event_state == 1) {
-		int hpos = current_hpos();
-		if (hpos >= c->tod_offset) {
+		evt_t cck = get_cck_cycles();
+		if (cck >= c->tod_cck) {
 			// irq: the alarm or TOD may have been written after
 			// CIA_tod_handler() predicted no alarm on this tick.
 			CIA_tod_inc(true, num);
@@ -1169,31 +1169,40 @@ static void CIA_tod_check(int num)
 	struct CIA *c = &cia[num];
 
 	CIA_tod_event_check(num);
-	if (!c->todon || c->tod_event_state != 1 || c->tod_offset < 0)
+	if (!c->todon || (c->tod_event_state != 1 && c->tod_event_state != 2) || c->tod_cck < 0) {
 		return;
-	int hpos = current_hpos();
-	hpos -= c->tod_offset;
-	if (hpos >= 0 || !acc_mode()) {
+	}
+	if (c->tod_event_state == 2) {
+		// Both CIAs share the callback. Keep the other chip's alarm armed.
+		for (auto &ev : eventtab2) {
+			if (ev.active && ev.handler == event_CIA_tod_inc_event && ev.data == (uae_u32)num) {
+				ev.active = false;
+			}
+		}
+	}
+	evt_t cck = get_cck_cycles();
+	if (cck >= c->tod_cck || !acc_mode()) {
 		// Program should see the changed TOD
 		CIA_tod_inc(true, num);
 		return;
 	}
 	// Not yet, add event to guarantee exact TOD inc position
 	c->tod_event_state = 2; // event active
-	event2_newevent_xx(-1, -hpos * CYCLE_UNIT, num, event_CIA_tod_inc_event);
+	int ccks = (int)(c->tod_cck - cck);
+	event2_newevent_xx(-1, ccks * CYCLE_UNIT, num, event_CIA_tod_inc_event);
 }
 
 static void CIA_tod_handler(int hoffset, int num, bool delayedevent)
 {
 	struct CIA *c = &cia[num];
 	c->tod_event_state = 0;
-	c->tod_offset = tod_inc_delay(hoffset);
-	if (c->tod_offset >= maxhpos) {
+	hoffset = tod_inc_delay(hoffset);
+	c->tod_cck = get_cck_cycles() + hoffset;
+	if (hoffset >= maxhpos) {
 		if (!delayedevent) {
 			return;
 		}
 		// crossed scanline, increase in next line
-		c->tod_offset -= maxhpos;
 		c->tod_event_state = 4;
 		return;
 	}
@@ -1201,7 +1210,7 @@ static void CIA_tod_handler(int hoffset, int num, bool delayedevent)
 	if (checkalarm((c->tod + 1) & 0xffffff, c->alarm, true)) {
 		// causes interrupt on this line, add event
 		c->tod_event_state = 2; // event active
-		event2_newevent_xx(-1, c->tod_offset * CYCLE_UNIT, num, event_CIA_tod_inc_event);
+		event2_newevent_xx(-1, hoffset * CYCLE_UNIT, num, event_CIA_tod_inc_event);
 	}
 }
 
@@ -1327,7 +1336,7 @@ static void cia_delayed_tod(int num)
 		CIA_tod_inc(true, num);
 	}
 	c->tod_event_state = 0;
-	c->tod_offset = -1;
+	c->tod_cck = -1;
 }
 
 void CIA_hsync_posthandler(bool ciahsync, bool dotod)
@@ -1900,12 +1909,16 @@ static uae_u8 ReadCIAA(uae_u32 addr, uae_u32 *flags)
 	struct CIA *c = &cia[0];
 	uae_u32 tmp;
 	int reg = addr & 15;
+	uae_u8 ret = 0;
 
 	compute_passed_time();
 
 #if CIAA_DEBUG_R > 0
-	if (CIAA_DEBUG_R > 1 || (munge24 (M68K_GETPC) & 0xFFF80000) != 0xF80000)
+	bool debugret = false;
+	if (CIAA_DEBUG_R > 1 || (munge24 (M68K_GETPC) & 0xFFF80000) != 0xF80000) {
 		write_log(_T("R_CIAA: bfe%x01 %08X\n"), reg, M68K_GETPC);
+		debugret = true;
+	}
 #endif
 
 	switch (reg) {
@@ -1940,7 +1953,8 @@ static uae_u8 ReadCIAA(uae_u32 addr, uae_u32 *flags)
 				inprec_playdebug_cia(v, 0, m68k_getpc ());
 		}
 
-		return v;
+		ret = v;
+		break;
 	}
 	case 1:
 		tmp = (c->prb & c->drb) | (c->drb ^ 0xff);
@@ -1981,19 +1995,22 @@ static uae_u8 ReadCIAA(uae_u32 addr, uae_u32 *flags)
 			tmp |= c->prb & c->drb;
 		}
 
-		return tmp;
+		ret = tmp;
+		break;
 	case 2:
 #if DONGLE_DEBUG > 0
 		if (notinrom())
 			write_log(_T("BFE201 R %02X %s\n"), c->dra, debuginfo(0));
 #endif
-		return c->dra;
+		ret = c->dra;
+		break;
 	case 3:
 #if DONGLE_DEBUG > 0
 		if (notinrom())
 			write_log(_T("BFE301 R %02X %s\n"), c->drb, debuginfo(0));
 #endif
-		return c->drb;
+		ret = c->drb;
+		break;
 	case 4:
 	case 5:
 	case 6:
@@ -2006,9 +2023,17 @@ static uae_u8 ReadCIAA(uae_u32 addr, uae_u32 *flags)
 	case 13:
 	case 14:
 	case 15:
-		return ReadCIAReg(0, reg);
+		ret = ReadCIAReg(0, reg);
+		break;
 	}
-	return 0;
+
+#if CIAA_DEBUG_R > 0
+	if (debugret) {
+		write_log(_T("-> %02X\n"), ret);
+	}
+#endif
+
+	return ret;
 }
 
 static uae_u8 ReadCIAB(uae_u32 addr, uae_u32 *flags)
@@ -2016,11 +2041,15 @@ static uae_u8 ReadCIAB(uae_u32 addr, uae_u32 *flags)
 	struct CIA *c = &cia[1];
 	uae_u32 tmp;
 	int reg = addr & 15;
+	uae_u8 ret = 0;
 
 #if CIAB_DEBUG_R > 0
+	bool debugret = false;
 	if (CIAB_DEBUG_R > 1 || (munge24 (M68K_GETPC) & 0xFFF80000) != 0xF80000) {
-		if ((addr >= 8 && addr <= 10) || CIAB_DEBUG_R > 1)
+		if ((addr >= 8 && addr <= 10) || CIAB_DEBUG_R > 1) {
 			write_log(_T("R_CIAB: bfd%x00 %08X\n"), reg, M68K_GETPC);
+			debugret = true;
+		}
 	}
 #endif
 
@@ -2068,7 +2097,8 @@ static uae_u8 ReadCIAB(uae_u32 addr, uae_u32 *flags)
 			tmp |= c->pra & c->dra;
 		}
 
-		return tmp;
+		ret = tmp;
+		break;
 	case 1:
 #if DONGLE_DEBUG > 0
 		if (notinrom())
@@ -2083,11 +2113,14 @@ static uae_u8 ReadCIAB(uae_u32 addr, uae_u32 *flags)
 			tmp |= c->prb & c->drb;
 		}
 
-		return tmp;
+		ret = tmp;
+		break;
 	case 2:
-		return c->dra;
+		ret = c->dra;
+		break;
 	case 3:
-		return c->drb;
+		ret = c->drb;
+		break;
 	case 4:
 	case 5:
 	case 6:
@@ -2100,9 +2133,17 @@ static uae_u8 ReadCIAB(uae_u32 addr, uae_u32 *flags)
 	case 13:
 	case 14:
 	case 15:
-		return ReadCIAReg(1, reg);
+		ret = ReadCIAReg(1, reg);
+		break;
 	}
-	return 0;
+
+#if CIAB_DEBUG_R > 0
+	if (debugret) {
+		write_log(_T("-> %02X\n"), ret);
+	}
+#endif
+
+	return ret;
 }
 
 static void WriteCIAA(uae_u16 addr, uae_u8 val, uae_u32 *flags)
@@ -2464,7 +2505,6 @@ static int cia_cycles(int delay, int phase, int val, int post)
 #ifdef DEBUGGER
 	if (currprefs.cpu_memory_cycle_exact && debug_dma) {
 		while (delay > 0) {
-			int hpos = current_hpos();
 			record_cia_access(0xfffff, 0, 0, 0, phase + 1);
 			phase += 2;
 			if (post) {
@@ -2542,7 +2582,6 @@ static void cia_wait_post(int cianummask, uaecptr addr, uae_u32 value, bool rw)
 #ifdef DEBUGGER
 	if (currprefs.cpu_memory_cycle_exact && debug_dma) {
 		int r = (addr & 0xf00) >> 8;
-		int hpos = current_hpos();
 		record_cia_access(r, cianummask, value, rw, -1);
 	}
 #endif
@@ -2663,6 +2702,17 @@ static int cia_chipselect(uaecptr addr)
 	return cs;
 }
 
+static void delay_cpu(uae_u32 v)
+{
+	if (currprefs.cpu_compatible) {
+		if (currprefs.cpu_model <= 68010) {
+			x_do_cycles_post(4 * cpucycleunit, v);
+		} else if (currprefs.cpu_model <= 68030) {
+			x_do_cycles_post(1 * cpucycleunit, v);
+		}
+	}
+}
+
 static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 {
 	int r = (addr & 0xf00) >> 8;
@@ -2679,11 +2729,17 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 	}
 #endif
 
-	if (isgarynocia(addr))
-		return dummy_get(addr, 1, false, 0);
+	if (isgarynocia(addr)) {
+		v = dummy_get(addr, 1, false, 0);
+		delay_cpu(v);
+		return v;
+	}
 
-	if (!isgaylenocia (addr))
-		return dummy_get(addr, 1, false, 0);
+	if (!isgaylenocia (addr)) {
+		v = dummy_get(addr, 1, false, 0);
+		delay_cpu(v);
+		return v;
+	}
 
 #ifdef DEBUGGER
 	if (memwatch_access_validator) {
@@ -2698,6 +2754,9 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 			cia_wait_pre(1 | 2, r);
 			v = (addr & 1) ? ReadCIAA(r, &flags) : ReadCIAB(r, &flags);
 			cia_wait_post(1 | 2, addr, v, false);
+		} else {
+			v = dummy_get(addr, 1, false, 0);
+			delay_cpu(v);
 		}
 		break;
 	case 1:
@@ -2718,11 +2777,13 @@ static uae_u32 REGPARAM2 cia_bget(uaecptr addr)
 		cia_wait_post(1, addr, v, false);
 		break;
 	case 3:
-		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible) {
-			cia_wait_pre(0, r);
+		cia_wait_pre(0, r);
+		if (currprefs.cpu_model <= 68010 && currprefs.cpu_compatible) {
 			v = (addr & 1) ? regs.irc : regs.irc >> 8;
-			cia_wait_post(0, addr, v, false);
+		} else {
+			v = dummy_get(addr, 1, false, 0);
 		}
+		cia_wait_post(0, addr, v, false);
 		if (warned > 0 || currprefs.illegal_mem) {
 			write_log(_T("cia_bget: unknown CIA address %08X=%02X PC=%08X\n"), addr, v & 0xff, M68K_GETPC);
 			warned--;
@@ -2762,11 +2823,17 @@ static uae_u32 REGPARAM2 cia_wget(uaecptr addr)
 	}
 #endif
 
-	if (isgarynocia(addr))
-		return dummy_get(addr, 2, false, 0);
+	if (isgarynocia(addr)) {
+		v = dummy_get(addr, 2, false, 0);
+		delay_cpu(v);
+		return v;
+	}
 
-	if (!isgaylenocia (addr))
-		return dummy_get_safe(addr, 2, false, 0);
+	if (!isgaylenocia (addr)) {
+		v = dummy_get(addr, 2, false, 0);
+		delay_cpu(v);
+		return v;
+	}
 
 #ifdef DEBUGGER
 	if (memwatch_access_validator) {
@@ -2777,12 +2844,14 @@ static uae_u32 REGPARAM2 cia_wget(uaecptr addr)
 	switch (cia_chipselect(addr))
 	{
 	case 0:
-		if (!issinglecia())
-		{
+		if (!issinglecia()) {
 			cia_wait_pre(1 | 2, r);
 			v = ReadCIAB(r, &flags) << 8;
 			v |= ReadCIAA(r, &flags);
 			cia_wait_post(1 | 2, addr, v, false);
+		} else {
+			v = dummy_get(addr, 2, false, 0);
+			delay_cpu(v);
 		}
 		break;
 	case 1:
@@ -2798,11 +2867,13 @@ static uae_u32 REGPARAM2 cia_wget(uaecptr addr)
 		cia_wait_post(1, addr, v, false);
 		break;
 	case 3:
-		if (currprefs.cpu_model == 68000 && currprefs.cpu_compatible) {
-			cia_wait_pre(0, r);
+		cia_wait_pre(0, r);
+		if (currprefs.cpu_model <= 68010 && currprefs.cpu_compatible) {
 			v = regs.irc;
-			cia_wait_post(0, addr, v, false);
+		} else {
+			v = dummy_get(addr, 2, false, 0);
 		}
+		cia_wait_post(0, addr, v, false);
 		if (warned > 0 || currprefs.illegal_mem) {
 			write_log(_T("cia_wget: unknown CIA address %08X=%04X PC=%08X\n"), addr, v & 0xffff, M68K_GETPC);
 			warned--;
@@ -2858,24 +2929,29 @@ static void REGPARAM2 cia_bput(uaecptr addr, uae_u32 value)
 {
 	int r = (addr & 0xf00) >> 8;
 
-	if (cia_debug(addr, value, sz_byte))
+	if (cia_debug(addr, value, sz_byte)) {
 		return;
+	}
 
 #ifdef WITH_X86
 	{
 		uae_u32 av = value;
-		if (atonce_cia_access(addr, &av, 1, 1))
+		if (atonce_cia_access(addr, &av, 1, 1)) {
 			return;
+		}
 	}
 #endif
 
 	if (isgarynocia(addr)) {
 		dummy_put(addr, 1, false);
+		delay_cpu(value);
 		return;
 	}
 
-	if (!isgaylenocia(addr))
+	if (!isgaylenocia(addr)) {
+		delay_cpu(value);
 		return;
+	}
 
 #ifdef DEBUGGER
 	if (memwatch_access_validator) {
@@ -2884,14 +2960,15 @@ static void REGPARAM2 cia_bput(uaecptr addr, uae_u32 value)
 #endif
 
 	int cs = cia_chipselect(addr);
-
 	if (!issinglecia() || (cs & 3) != 0) {
 		uae_u32 flags = 0;
 		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), r);
-		if ((cs & 2) == 0)
+		if ((cs & 2) == 0) {
 			WriteCIAB(r, value, &flags);
-		if ((cs & 1) == 0)
+		}
+		if ((cs & 1) == 0) {
 			WriteCIAA(r, value, &flags);
+		}
 		cia_wait_post(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), addr, value, true);
 		if (((cs & 3) == 3) && (warned > 0 || currprefs.illegal_mem)) {
 			write_log(_T("cia_bput: unknown CIA address %08X=%02X PC=%08X\n"), addr, value & 0xff, M68K_GETPC);
@@ -2909,24 +2986,29 @@ static void REGPARAM2 cia_wput(uaecptr addr, uae_u32 v)
 {
 	int r = (addr & 0xf00) >> 8;
 
-	if (cia_debug(addr, v, sz_word))
+	if (cia_debug(addr, v, sz_word)) {
 		return;
+	}
 
 #ifdef WITH_X86
 	{
 		uae_u32 av = v;
-		if (atonce_cia_access(addr, &av, 2, 1))
+		if (atonce_cia_access(addr, &av, 2, 1)) {
 			return;
+		}
 	}
 #endif
 
 	if (isgarynocia(addr)) {
 		dummy_put(addr, 2, false);
+		delay_cpu(v);
 		return;
 	}
 
-	if (!isgaylenocia(addr))
+	if (!isgaylenocia(addr)) {
+		delay_cpu(v);
 		return;
+	}
 
 #ifdef DEBUGGER
 	if (memwatch_access_validator) {
@@ -2934,18 +3016,20 @@ static void REGPARAM2 cia_wput(uaecptr addr, uae_u32 v)
 	}
 #endif
 
-	if (addr & 1)
+	if (addr & 1) {
 		v = (v << 8) | (v >> 8);
+	}
 
 	int cs = cia_chipselect(addr);
-
 	if (!issinglecia() || (cs & 3) != 0) {
 		uae_u32 flags = 0;
 		cia_wait_pre(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), r);
-		if ((cs & 2) == 0)
+		if ((cs & 2) == 0) {
 			WriteCIAB(r, v >> 8, &flags);
-		if ((cs & 1) == 0)
+		}
+		if ((cs & 1) == 0) {
 			WriteCIAA(r, v & 0xff, &flags);
+		}
 		cia_wait_post(((cs & 2) == 0 ? 1 : 0) | ((cs & 1) == 0 ? 2 : 0), addr, v, true);
 		if (((cs & 3) == 3) && (warned > 0 || currprefs.illegal_mem)) {
 			write_log(_T("cia_wput: unknown CIA address %08X=%04X %08X\n"), addr, v & 0xffff, M68K_GETPC);

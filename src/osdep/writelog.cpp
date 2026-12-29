@@ -895,7 +895,8 @@ TCHAR* write_log_get_ts(void)
 		return nullptr;
 	if (nodatestamps)
 		return nullptr;
-	if (!vsync_counter)
+	const int hpos = current_hpos_safe();
+	if (vsync_counter == 0 && hpos == 0)
 		return nullptr;
 
 	uint64_t ticks = SDL_GetTicks();
@@ -917,7 +918,7 @@ TCHAR* write_log_get_ts(void)
 	_sntprintf(p, 10, "%03d", milliseconds);
 	p += strlen(p);
 	if (vsync_counter != 0xffffffff) {
-		_stprintf (p, _T(" [%d %03d%s%03d/%03d]"), vsync_counter, current_hpos_safe(), lof_store ? _T("-") : _T("="), vpos, linear_vpos_start);
+		_stprintf (p, _T(" [%d %03d%s%03d/%03d]"), vsync_counter, hpos, lof_store ? _T("-") : _T("="), vpos, linear_vpos_start);
 	}
 	strcat(p, ": ");
 	return out;

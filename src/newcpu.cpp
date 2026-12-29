@@ -8816,6 +8816,7 @@ static int cpu_thread_run_2(void *v)
 				}
 #endif
 				(*cpufunctbl[r->opcode])(r->opcode);
+				r->instruction_cnt++;
 				cycles += CPU_THREAD_INSN_CREDIT;
 				__atomic_store_n(&cpu_thread_tokens, cycles, __ATOMIC_RELAXED);
 				if (CPU_THREAD_RARE(r->spcflags || r->stopped))
@@ -8853,6 +8854,7 @@ static void m68k_run_2_000()
 				cpu_cycles = (*cpufunctbl[op])(op) & 0xffff;
 				cpu_cycles = adjust_cycles (cpu_cycles);
 				do_cycles(cpu_cycles);
+				r->instruction_cnt++;
 
 				if (r->spcflags) {
 					if (do_specialties (cpu_cycles))
@@ -8893,6 +8895,7 @@ static void m68k_run_2_020()
 				cpu_cycles = (*cpufunctbl[op])(op) >> 16;
 				cpu_cycles = adjust_cycles(cpu_cycles);
 				do_cycles(cpu_cycles);
+				r->instruction_cnt++;
 
 				if (r->spcflags) {
 					if (do_specialties(cpu_cycles))
