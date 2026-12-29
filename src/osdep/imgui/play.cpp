@@ -22,6 +22,7 @@
 #include "rommgr.h"
 #include "display_catalog.h"
 #include "target.h"
+#include "uae.h"
 
 namespace {
 
@@ -837,10 +838,10 @@ void render_content_picker()
 	if (AmigaButton(ICON_FA_FOLDER_OPEN " Choose content...", ImVec2(BUTTON_WIDTH * 2.0f, BUTTON_HEIGHT))) {
 		OpenFileDialogKey("PLAY_CONTENT", "Choose Amiga content",
 			"Amiga Content (*.uae,*.rp9,*.adf,*.adz,*.dms,*.fdi,*.scp,*.wrp,*.dsq,*.ipf,*.zip,*.7z,*.lha,*.lzh,*.lzx,*.cue,*.bin,*.iso,*.ccd,*.mds,*.chd,*.nrg,*.hdf,*.hdz,*.hda,*.vhd,*.img,*.gz,*.xz){.uae,.rp9,.adf,.adz,.dms,.fdi,.scp,.wrp,.dsq,.ipf,.zip,.7z,.lha,.lzh,.lzx,.cue,.bin,.iso,.ccd,.mds,.chd,.nrg,.hdf,.hdz,.hda,.vhd,.img,.gz,.xz},All Files (*){.*}",
-			get_floppy_path());
+			home_dir);
 	}
 	if (AmigaButton(ICON_FA_FOLDER_OPEN " Choose folder...", ImVec2(BUTTON_WIDTH * 2.0f, BUTTON_HEIGHT)))
-		OpenDirDialogKey("PLAY_CONTENT_DIR", get_floppy_path());
+		OpenDirDialogKey("PLAY_CONTENT_DIR", home_dir);
 
 	std::string selected_path;
 	if (ConsumeFileDialogResultKey("PLAY_CONTENT", selected_path) ||
