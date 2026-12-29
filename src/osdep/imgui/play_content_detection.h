@@ -11,6 +11,7 @@ enum class PlayContentType
 	Floppy,
 	Cd,
 	Hardfile,
+	Savestate,
 	Unknown,
 	Ambiguous
 };

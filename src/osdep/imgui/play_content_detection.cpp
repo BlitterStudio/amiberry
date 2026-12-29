@@ -95,6 +95,10 @@ PlayContentDetection play_detect_content(const std::string& path, bool is_direct
 		detection.type = PlayContentType::Rp9;
 		return detection;
 	}
+	if (extension == ".uss") {
+		detection.type = PlayContentType::Savestate;
+		return detection;
+	}
 
 	if (is_one_of(extension, { ".adf", ".adz", ".ipf", ".dms", ".fdi", ".scp", ".wrp", ".dsq", ".gz", ".xz" })) {
 		detection.type = PlayContentType::Floppy;
@@ -184,6 +188,8 @@ const char* play_content_type_name(const PlayContentType type)
 			return "CD";
 		case PlayContentType::Hardfile:
 			return "Hardfile";
+		case PlayContentType::Savestate:
+			return "Savestate";
 		case PlayContentType::Unknown:
 			return "Unknown";
 		case PlayContentType::Ambiguous:

@@ -1969,16 +1969,26 @@ void gui_show_panel(const char* id, const bool enable_expert_settings)
 	last_active_panel = index;
 }
 
+static void show_reboot_needed_message()
+{
+	ShowMessageBox("Reboot needed", "This memory change needs a Reboot. Choose Reboot, or Quit.");
+}
+
 void gui_start_from_current_config()
 {
-	if (start_disabled)
+	if (start_disabled) {
+		show_reboot_needed_message();
 		return;
+	}
 
 	const bool has_play_selection = play_has_content_selection();
 	if (has_play_selection && !play_prepare_selected_content_for_start())
 		return;
 
-	uae_reset(0, 1);
+	if (play_has_savestate_selection())
+		uae_reset_for_restore();
+	else
+		uae_reset(0, 1);
 	gui_running = false;
 }
 
@@ -2045,7 +2055,7 @@ static void gui_android_back(const bool imgui_cancels_itself)
 		uae_quit();
 		gui_running = false;
 	} else if (start_disabled) {
-		ShowMessageBox("Reboot needed", "This memory change needs a Reboot. Choose Reboot, or Quit.");
+		show_reboot_needed_message();
 	} else {
 		gui_running = false;
 	}
@@ -3362,6 +3372,9 @@ void run_gui()
 		}
 	}
 
+	// A state is a one-shot request, not attached media. Resume also cancels it.
+	if (play_has_savestate_selection())
+		play_clear_content_selection();
 	MediaRequestDialog_Reset();
 	amiberry_gui_halt();
 

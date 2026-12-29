@@ -381,6 +381,7 @@ std::string current_attachment_path_for_type(const PlayContentType type)
 		return current_hardfile_attachment_path();
 	case PlayContentType::Configuration:
 		return selected_content.original_path;
+	case PlayContentType::Savestate:
 	case PlayContentType::Ambiguous:
 	case PlayContentType::Unknown:
 		return {};
@@ -613,6 +614,7 @@ bool apply_selected_content(const PlayContentType type)
 		return apply_cd_content();
 	case PlayContentType::Hardfile:
 		return apply_hardfile_content();
+	case PlayContentType::Savestate:
 	case PlayContentType::Ambiguous:
 	case PlayContentType::Unknown:
 		ShowMessageBox("Play", "Choose a supported content type first.");
@@ -837,7 +839,7 @@ void render_content_picker()
 {
 	if (AmigaButton(ICON_FA_FOLDER_OPEN " Choose content...", ImVec2(BUTTON_WIDTH * 2.0f, BUTTON_HEIGHT))) {
 		OpenFileDialogKey("PLAY_CONTENT", "Choose Amiga content",
-			"Amiga Content (*.uae,*.rp9,*.adf,*.adz,*.dms,*.fdi,*.scp,*.wrp,*.dsq,*.ipf,*.zip,*.7z,*.lha,*.lzh,*.lzx,*.cue,*.bin,*.iso,*.ccd,*.mds,*.chd,*.nrg,*.hdf,*.hdz,*.hda,*.vhd,*.img,*.gz,*.xz){.uae,.rp9,.adf,.adz,.dms,.fdi,.scp,.wrp,.dsq,.ipf,.zip,.7z,.lha,.lzh,.lzx,.cue,.bin,.iso,.ccd,.mds,.chd,.nrg,.hdf,.hdz,.hda,.vhd,.img,.gz,.xz},All Files (*){.*}",
+			"Amiga Content (*.uae,*.rp9,*.uss,*.adf,*.adz,*.dms,*.fdi,*.scp,*.wrp,*.dsq,*.ipf,*.zip,*.7z,*.lha,*.lzh,*.lzx,*.cue,*.bin,*.iso,*.ccd,*.mds,*.chd,*.nrg,*.hdf,*.hdz,*.hda,*.vhd,*.img,*.gz,*.xz){.uae,.rp9,.uss,.adf,.adz,.dms,.fdi,.scp,.wrp,.dsq,.ipf,.zip,.7z,.lha,.lzh,.lzx,.cue,.bin,.iso,.ccd,.mds,.chd,.nrg,.hdf,.hdz,.hda,.vhd,.img,.gz,.xz},All Files (*){.*}",
 			home_dir);
 	}
 	if (AmigaButton(ICON_FA_FOLDER_OPEN " Choose folder...", ImVec2(BUTTON_WIDTH * 2.0f, BUTTON_HEIGHT)))
@@ -852,6 +854,20 @@ void render_content_picker()
 		ImGui::Spacing();
 		render_setup_status_row("Selected:", selected_content.display_name.c_str());
 		render_setup_status_row("Detected as:", play_content_type_name(selected_content.type));
+		if (play_has_savestate_selection()) {
+			render_setup_status_row("Next step:", emulating
+				? "Restore replaces the running session. Resume keeps it."
+				: "Choose Start to restore this savestate.");
+			ImGui::Spacing();
+			if (emulating) {
+				if (AmigaButton("Restore state", ImVec2(BUTTON_WIDTH * 1.7f, BUTTON_HEIGHT)))
+					gui_start_from_current_config();
+				ImGui::SameLine();
+			}
+			if (AmigaButton("Clear selection", ImVec2(BUTTON_WIDTH * 1.7f, BUTTON_HEIGHT)))
+				play_clear_content_selection();
+			return;
+		}
 		render_setup_status_row("Next step:", follow_up_text(selected_content.follow_up));
 
 		if (selected_content.type == PlayContentType::Ambiguous) {
@@ -961,6 +977,11 @@ bool play_has_content_selection()
 	return has_selected_content && !selected_content_applied;
 }
 
+bool play_has_savestate_selection()
+{
+	return selected_action_type() == PlayContentType::Savestate;
+}
+
 void play_clear_content_selection()
 {
 	selected_content = PlayContentDetection{};
@@ -983,6 +1004,8 @@ bool play_prepare_selected_content_for_start()
 	const PlayContentType action_type = selected_action_type();
 	if (action_type == PlayContentType::Unknown)
 		return true;
+	if (action_type == PlayContentType::Savestate)
+		return gui_queue_savestate_restore(selected_content.original_path);
 
 	return apply_selected_content(action_type);
 }

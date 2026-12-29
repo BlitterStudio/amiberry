@@ -748,6 +748,11 @@ static bool apply_disk_selection(const int shortcut, uae_prefs* prefs, const std
 }
 
 #ifdef USE_IMGUI
+bool gui_queue_savestate_restore(const std::string& path)
+{
+	return apply_disk_selection(4, &changed_prefs, path);
+}
+
 void request_disk_selection(const int shortcut, const bool close_gui, std::function<void()> after)
 {
 	std::string title, start;

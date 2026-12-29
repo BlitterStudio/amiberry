@@ -94,12 +94,6 @@ void render_panel_savestates() {
         force_reload = true;
     }
 
-    if (force_reload) {
-        ClearScreenshotTexture();
-    }
-
-    UpdateScreenshotTexture(current_state_num);
-
     if (ImGui::BeginTable("SavestatesTable", 2, ImGuiTableFlags_SizingStretchProp)) {
         // --- Left Column: Slots ---
         ImGui::TableSetupColumn("Slots", ImGuiTableColumnFlags_WidthFixed, BUTTON_WIDTH);
@@ -113,12 +107,17 @@ void render_panel_savestates() {
             if (AmigaRadioButton(std::to_string(i).c_str(), &current_state_num, i)) {
                 gui_update();
                 last_state_num = current_state_num;
-                ClearScreenshotTexture();
+                force_reload = true;
             }
         }
 
         // --- Right Column: Details & Actions ---
         ImGui::TableNextColumn();
+        // Different files loaded outside the panel share the same non-slot number.
+        const bool path_changed = strncmp(ss_info_path, savestate_fname, MAX_DPATH) != 0;
+        if (force_reload || path_changed)
+            ClearScreenshotTexture();
+        UpdateScreenshotTexture(current_state_num);
         ImGui::TextDisabled("State screenshot");
         if (ImGui::BeginChild("ScreenshotArea", ImVec2(0, 360), true)) {
             if (savestate_screenshot_tex != ImTextureID_Invalid) {
@@ -133,7 +132,7 @@ void render_panel_savestates() {
 
         ImGui::Spacing();
 
-        if (ss_info_dirty || strncmp(ss_info_path, savestate_fname, MAX_DPATH) != 0) {
+        if (ss_info_dirty || path_changed) {
             strncpy(ss_info_path, savestate_fname, MAX_DPATH);
             ss_info_path[MAX_DPATH - 1] = '\0';
             ss_info_dirty = false;

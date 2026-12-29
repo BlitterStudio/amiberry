@@ -1,4 +1,5 @@
 #include <iostream>
+#include <string>
 #include <vector>
 
 #include "imgui/play_content_detection.h"
@@ -180,6 +181,27 @@ static void test_directories_are_whdload_candidates()
 	expect_eq(detection.suggested_compatibility, 1, "directories must keep compatibility level 1");
 }
 
+static void test_savestates_keep_existing_model_without_follow_up()
+{
+	const auto detection = play_detect_content("Game.USS", false);
+
+	expect_eq(detection.type, PlayContentType::Savestate, ".USS must be detected as a savestate");
+	expect_eq(detection.suggested_model, PlaySuggestedModel::KeepExisting,
+		"savestates must keep the existing model");
+	expect_eq(detection.follow_up, PlayFollowUp::None, "savestates must not ask for a follow-up");
+	expect_eq(std::string(play_content_type_name(detection.type)), std::string("Savestate"),
+		"savestates must be labelled Savestate");
+}
+
+static void test_uss_in_name_only_is_not_a_savestate()
+{
+	const auto directory = play_detect_content("Games/Saves.uss", true);
+	const auto config = play_detect_content("Game.uss.uae", false);
+
+	expect_eq(directory.type, PlayContentType::WhdLoad, ".uss-named directories must stay WHDLoad candidates");
+	expect_eq(config.type, PlayContentType::Configuration, ".uss.uae must stay a configuration");
+}
+
 int main()
 {
 	test_configurations_keep_existing_model();
@@ -198,6 +220,8 @@ int main()
 	test_aga_ambiguous_floppy_actions_suggest_a1200();
 	test_direct_aga_floppy_action_keeps_a1200();
 	test_directories_are_whdload_candidates();
+	test_savestates_keep_existing_model_without_follow_up();
+	test_uss_in_name_only_is_not_a_savestate();
 
 	return failures == 0 ? 0 : 1;
 }
