@@ -8,6 +8,7 @@
 
 #ifdef BSDSOCKET
 #include <algorithm>
+#include <atomic>
 #include <vector>
 #include "options.h"
 #include "memory.h"
@@ -20,6 +21,7 @@ struct socket_wait_request {
 	std::vector<bsdsock_pollfd> fds;
 	bsdsock_deadline deadline;
 	int result, error;
+	std::atomic<bool> finished;	/* set before the worker signals the guest */
 };
 
 int bsdsock_wait_until(bsdsock_wait *wait, bsdsock_pollfd *fds,
@@ -37,8 +39,30 @@ static int wait_for_sockets(void *argument)
 	socket_wait_request *request = (socket_wait_request*)argument;
 	request->result = bsdsock_wait_until(request->native, request->fds.data(),
 		(unsigned int)request->fds.size(), request->deadline, &request->error);
+	request->finished = true;
 	addtosigqueue(request->base, 0);
 	return 0;
+}
+
+/* Wait() until the worker finishes, or a break or one of the wanted signals
+ * arrives, then stop the worker. The socket signal says little by itself: when
+ * another signal ends a call, the worker's own signal can still be on its way
+ * and then arrives during a later call. Taking it for completion would cancel
+ * that call and report EINTR without a break. */
+static uae_u32 wait_for_worker(TrapContext *ctx, SB,
+	socket_wait_request *request, uae_thread_id *thread, uae_u32 wanted)
+{
+	const uae_u32 others = sb->eintrsigs | wanted;
+	uae_u32 signals;
+	do {
+		trap_call_add_dreg(ctx, 0, (1U << sb->signal) | others);
+		signals = trap_call_lib(ctx, sb->sysbase, -0x13e); /* Wait */
+	} while (!(signals & others) && !request->finished && !trap_cancelled(ctx));
+	host_wait_cancel(request->native);
+	uae_wait_thread(thread);
+	host_wait_destroy(request->native);
+	cancelsig(ctx, sb);
+	return signals;
 }
 
 bool bsdsock_wait_io(TrapContext *ctx, SB, SOCKET_TYPE socket,
@@ -59,12 +83,7 @@ bool bsdsock_wait_io(TrapContext *ctx, SB, SOCKET_TYPE socket,
 		bsdsocklib_seterrno(ctx, sb, 12);
 		return false;
 	}
-	trap_call_add_dreg(ctx, 0, (1U << sb->signal) | sb->eintrsigs);
-	uae_u32 signals = trap_call_lib(ctx, sb->sysbase, -0x13e);
-	host_wait_cancel(request.native);
-	uae_wait_thread(&thread);
-	host_wait_destroy(request.native);
-	cancelsig(ctx, sb);
+	uae_u32 signals = wait_for_worker(ctx, sb, &request, &thread, 0);
 	sb->eintr = (signals & sb->eintrsigs) != 0;
 	if (sb->eintr) {
 		trap_call_add_dreg(ctx, 0, signals & sb->eintrsigs);
@@ -160,12 +179,7 @@ void host_WaitSelect(TrapContext *ctx, SB, uae_u32 nfds,
 				bsdsocklib_seterrno(ctx, sb, 12);
 				return;
 			}
-			trap_call_add_dreg(ctx, 0, (1U << sb->signal) | sb->eintrsigs | wanted);
-			signals = trap_call_lib(ctx, sb->sysbase, -0x13e);
-			host_wait_cancel(request.native);
-			uae_wait_thread(&thread);
-			host_wait_destroy(request.native);
-			cancelsig(ctx, sb);
+			signals = wait_for_worker(ctx, sb, &request, &thread, wanted);
 		}
 	}
 	if (signal_address)
