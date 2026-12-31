@@ -120,6 +120,25 @@ std::string select_linux_release_asset(const std::vector<std::string>& asset_nam
 	return {};
 }
 
+bool is_macos_release_dmg(const std::string& asset_name)
+{
+	return asset_name.rfind("Amiberry-", 0) == 0
+		&& ends_with(asset_name, "-macOS-universal.dmg");
+}
+
+std::string find_macos_dmg_sha256(const std::string& sums, const std::string& asset_name)
+{
+	auto digest = find_release_asset_sha256(sums, asset_name);
+	const auto pre = asset_name.rfind(".pre");
+	if (digest.empty() && pre != std::string::npos)
+	{
+		auto built_name = asset_name;
+		built_name[pre] = '~';
+		digest = find_release_asset_sha256(sums, built_name);
+	}
+	return digest;
+}
+
 std::string find_release_asset_sha256(const std::string& sums, const std::string& asset_name)
 {
 	size_t line_start = 0;

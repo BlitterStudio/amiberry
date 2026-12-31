@@ -30,3 +30,8 @@ std::string select_linux_release_asset(const std::vector<std::string>& asset_nam
 	linux_release_arch architecture, linux_installation_kind installation_kind);
 
 std::string find_release_asset_sha256(const std::string& sums, const std::string& asset_name);
+
+bool is_macos_release_dmg(const std::string& asset_name);
+
+// Allow a preview's ~preN separator to appear as .preN in the download name.
+std::string find_macos_dmg_sha256(const std::string& sums, const std::string& asset_name);

@@ -31,6 +31,7 @@ struct UpdateInfo {
 	int64_t asset_size = 0;          // Download size in bytes
 	std::string sha256_expected;     // Expected SHA256 hash (from SHA256SUMS asset)
 	bool is_prerelease = false;
+	bool download_pending = false;   // Newer release whose download is not published yet (macOS)
 	std::string error_message;       // Non-empty if check failed
 };
 

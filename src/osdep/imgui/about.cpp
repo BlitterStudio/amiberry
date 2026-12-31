@@ -232,6 +232,11 @@ static void render_update_section()
 				}
 			}
 		}
+		else if (s_cached_update_info.download_pending)
+		{
+			ImGui::TextWrapped("Amiberry %s has been released, but its download is not available yet. Check again later.",
+				s_cached_update_info.latest_version.c_str());
+		}
 		else
 		{
 			ImGui::TextUnformatted("You are running the latest version.");
