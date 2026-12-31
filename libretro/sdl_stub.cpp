@@ -342,6 +342,22 @@ bool SDL_GetDisplayBounds(SDL_DisplayID displayID, SDL_Rect* rect)
 	}
 	return true;
 }
+/* One virtual display with no taskbar or docks: all of it is usable, and it is
+   the closest display to any point or rectangle. */
+bool SDL_GetDisplayUsableBounds(SDL_DisplayID displayID, SDL_Rect* rect)
+{
+	return SDL_GetDisplayBounds(displayID, rect);
+}
+SDL_DisplayID SDL_GetDisplayForPoint(const SDL_Point* point)
+{
+	(void)point;
+	return SDL_GetPrimaryDisplay();
+}
+SDL_DisplayID SDL_GetDisplayForRect(const SDL_Rect* rect)
+{
+	(void)rect;
+	return SDL_GetPrimaryDisplay();
+}
 const SDL_DisplayMode* SDL_GetDesktopDisplayMode(SDL_DisplayID displayID)
 {
 	(void)displayID;
@@ -445,6 +461,17 @@ int SDL_IntersectRect(const SDL_Rect* a, const SDL_Rect* b, SDL_Rect* result)
 	result->w = x2 - x1;
 	result->h = y2 - y1;
 	return SDL_TRUE;
+}
+
+bool SDL_RectEmpty(const SDL_Rect* r)
+{
+	return !r || r->w <= 0 || r->h <= 0;
+}
+
+bool SDL_HasRectIntersection(const SDL_Rect* a, const SDL_Rect* b)
+{
+	SDL_Rect overlap;
+	return SDL_IntersectRect(a, b, &overlap);
 }
 
 SDL_Mutex* SDL_CreateMutex(void)
@@ -1023,6 +1050,16 @@ bool SDL_GetWindowSize(SDL_Window* window, int* w, int* h)
 {
 	if (w) *w = window ? window->w : 0;
 	if (h) *h = window ? window->h : 0;
+	return true;
+}
+/* The frontend's viewport has no window decorations. */
+bool SDL_GetWindowBordersSize(SDL_Window* window, int* top, int* left, int* bottom, int* right)
+{
+	(void)window;
+	if (top) *top = 0;
+	if (left) *left = 0;
+	if (bottom) *bottom = 0;
+	if (right) *right = 0;
 	return true;
 }
 float SDL_GetWindowPixelDensity(SDL_Window* window)

@@ -838,6 +838,8 @@ typedef enum SDL_ScaleMode {
 
 int SDL_PointInRect(const SDL_Point* p, const SDL_Rect* r);
 int SDL_IntersectRect(const SDL_Rect* a, const SDL_Rect* b, SDL_Rect* result);
+bool SDL_RectEmpty(const SDL_Rect* r);
+bool SDL_HasRectIntersection(const SDL_Rect* a, const SDL_Rect* b);
 
 const char* SDL_GetError(void);
 void SDL_Log(const char* fmt, ...);
@@ -900,6 +902,9 @@ int SDL_GetNumVideoDisplays(void);
 SDL_DisplayID* SDL_GetDisplays(int* count);
 SDL_DisplayID SDL_GetPrimaryDisplay(void);
 bool SDL_GetDisplayBounds(SDL_DisplayID displayID, SDL_Rect* rect);
+bool SDL_GetDisplayUsableBounds(SDL_DisplayID displayID, SDL_Rect* rect);
+SDL_DisplayID SDL_GetDisplayForPoint(const SDL_Point* point);
+SDL_DisplayID SDL_GetDisplayForRect(const SDL_Rect* rect);
 const SDL_DisplayMode* SDL_GetDesktopDisplayMode(SDL_DisplayID displayID);
 const SDL_DisplayMode* SDL_GetCurrentDisplayMode(SDL_DisplayID displayID);
 const SDL_DisplayMode* SDL_GetDisplayMode(SDL_DisplayID displayID, int modeIndex);
@@ -987,6 +992,7 @@ SDL_WindowID SDL_GetWindowID(SDL_Window* window);
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window* window);
 bool SDL_GetWindowPosition(SDL_Window* window, int* x, int* y);
 bool SDL_GetWindowSize(SDL_Window* window, int* w, int* h);
+bool SDL_GetWindowBordersSize(SDL_Window* window, int* top, int* left, int* bottom, int* right);
 void SDL_SetWindowGrab(SDL_Window* window, SDL_bool grabbed);
 bool SDL_SetWindowMouseGrab(SDL_Window* window, SDL_bool grabbed);
 bool SDL_SetWindowKeyboardGrab(SDL_Window* window, SDL_bool grabbed);

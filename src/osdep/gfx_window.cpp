@@ -164,6 +164,14 @@ void release_shared_window(struct AmigaMonitor* mon)
 	mon->amiga_window = nullptr;
 }
 
+// The renderer and absolute pointer input offset by the difference between
+// these sizes, so full-window modes always set both.
+static void set_fullwindow_size(AmigaMonitor* mon, const SDL_Rect& rect)
+{
+	mon->currentmode.native_width = mon->currentmode.current_width = rect.w;
+	mon->currentmode.native_height = mon->currentmode.current_height = rect.h;
+}
+
 void updatemodes(struct AmigaMonitor* mon)
 {
 	SDL_WindowFlags flags = 0;
@@ -174,11 +182,8 @@ void updatemodes(struct AmigaMonitor* mon)
 
 	mon->currentmode.flags = flags;
 	if (isfullscreen() < 0) {
-		const SDL_Rect rc = getdisplay(&currprefs, mon->monitor_id)->rect;
-		mon->currentmode.native_width = rc.w;
-		mon->currentmode.native_height = rc.h;
-		mon->currentmode.current_width = mon->currentmode.native_width;
-		mon->currentmode.current_height = mon->currentmode.native_height;
+		const struct MultiDisplay* md = getdisplay(&currprefs, mon->monitor_id);
+		set_fullwindow_size(mon, amiberry_window_fullscreen_rect(md->display_id, md->rect));
 	} else {
 		mon->currentmode.native_width = mon->currentmode.current_width;
 		mon->currentmode.native_height = mon->currentmode.current_height;
@@ -719,6 +724,7 @@ static int create_windows(struct AmigaMonitor* mon)
 		if (md2)
 			md = md2;
 	}
+	const bool display_selected = mon->md && mon->md != md;
 	mon->md = md;
 	SDL_Rect bounds;
 	const SDL_DisplayID target_display = amiberry_window_display_bounds(md ? md->display_id : 0,
@@ -728,7 +734,9 @@ static int create_windows(struct AmigaMonitor* mon)
 	}
 	mon->desktop_width = 0;
 	mon->desktop_height = 0;
-	if (target_display) {
+	// Without an SDL display ID (libretro's virtual display) there is no
+	// desktop mode an exclusive fullscreen picture could be stretched to.
+	if (target_display && md && md->display_id) {
 		const SDL_DisplayMode* desktop_mode = SDL_GetDesktopDisplayMode(target_display);
 		if (desktop_mode) {
 			mon->desktop_width = desktop_mode->w;
@@ -736,6 +744,9 @@ static int create_windows(struct AmigaMonitor* mon)
 			sdl_mode = *desktop_mode;
 		}
 	}
+	// A secondary monitor's display can differ from the one updatemodes() used.
+	if (target_display && isfullscreen() < 0)
+		set_fullwindow_size(mon, bounds);
 
 #ifdef __ANDROID__
 	// Android windows have no non-client area. Keeping desktop frame deltas
@@ -808,7 +819,8 @@ static int create_windows(struct AmigaMonitor* mon)
 					if (amiberry_window_display_bounds(SDL_GetDisplayForWindow(mon->amiga_window), current, !borderless))
 						bounds = current;
 				}
-				if (!SDL_HasRectIntersection(&window, &bounds))
+				if (amiberry_gfx_window_needs_placement({window.x, window.y, window.w, window.h},
+					{bounds.x, bounds.y, bounds.w, bounds.h}, display_selected))
 					place_window(mon->amiga_window, window, bounds);
 			}
 			nx = window.x;
@@ -1148,12 +1160,6 @@ bool doInit(AmigaMonitor* mon)
 
 	for (;;) {
 		updatemodes(mon);
-
-		if (isfullscreen() < 0) {
-			const SDL_Rect rc = getdisplay(&currprefs, mon->monitor_id)->rect;
-			mon->currentmode.native_width = rc.w;
-			mon->currentmode.native_height = rc.h;
-		}
 
 	IRenderer* renderer = get_renderer(mon->monitor_id);
 		if (renderer) {

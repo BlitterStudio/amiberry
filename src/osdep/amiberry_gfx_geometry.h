@@ -38,6 +38,14 @@ static inline bool amiberry_gfx_window_visible(
 		&& dy < bounds.h && dy + window.h > 0;
 }
 
+// A resize leaves a window straddling two displays alone, but selecting another
+// display must bring it over even if it already overlaps that one.
+static inline bool amiberry_gfx_window_needs_placement(
+	const AmiberryGfxRect& window, const AmiberryGfxRect& bounds, const bool display_selected)
+{
+	return display_selected || !amiberry_gfx_window_visible(window, bounds);
+}
+
 static inline void amiberry_gfx_aspect_fit_dimensions(
 	const int available_width, const int available_height,
 	const float target_aspect, int& width, int& height)

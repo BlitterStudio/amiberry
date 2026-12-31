@@ -628,6 +628,22 @@ static void test_window_visibility_requires_positive_overlap()
 		"an empty window has no visible area");
 }
 
+static void test_selected_display_moves_a_straddling_window()
+{
+	const AmiberryGfxRect second{1920, 0, 1920, 1080};
+	const AmiberryGfxRect straddling{1201, 100, 720, 568};
+	expect_int_eq(amiberry_gfx_window_needs_placement(straddling, second, false), false,
+		"a resize must leave a window with one column on the display alone");
+	expect_int_eq(amiberry_gfx_window_needs_placement(straddling, second, true), true,
+		"selecting a display must move a window straddling onto it");
+	expect_rect_eq(amiberry_gfx_place_window(straddling, second),
+		2520, 256, 720, 568, "the straddling window must end up on the selected display");
+	expect_rect_eq(amiberry_gfx_place_window({2000, 100, 720, 568}, second),
+		2000, 100, 720, 568, "a window already inside the selected display stays put");
+	expect_int_eq(amiberry_gfx_window_needs_placement({1200, 100, 720, 568}, second, false), true,
+		"a window entirely off the display needs placing without a selection");
+}
+
 static void test_window_placement_survives_extreme_stored_offsets()
 {
 	const AmiberryGfxRect display{0, 0, 1920, 1080};
@@ -677,5 +693,6 @@ int main()
 	test_window_placement_pins_oversized_axes_to_origin();
 	test_window_visibility_requires_positive_overlap();
 	test_window_placement_survives_extreme_stored_offsets();
+	test_selected_display_moves_a_straddling_window();
 	return failures == 0 ? 0 : 1;
 }

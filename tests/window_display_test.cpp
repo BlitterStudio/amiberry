@@ -35,6 +35,17 @@ int main()
 		std::fprintf(stderr, "A reconnected display must supply its live work area\n");
 		return 1;
 	}
+	const SDL_Rect cached{expected.x, expected.y, expected.w / 2, expected.h / 2};
+	actual = amiberry_window_fullscreen_rect(previous, cached);
+	if (!SDL_RectsEqual(&actual, &expected)) {
+		std::fprintf(stderr, "Full-window mode must use the reconnected display's live size\n");
+		return 1;
+	}
+	actual = amiberry_window_fullscreen_rect(0, cached);
+	if (!SDL_RectsEqual(&actual, &cached)) {
+		std::fprintf(stderr, "A display without an SDL ID must keep its enumerated size\n");
+		return 1;
+	}
 	SDL_Quit();
 	if (amiberry_window_display_bounds(primary, actual) || !SDL_RectEmpty(&actual)) {
 		std::fprintf(stderr, "Without a display, don't reuse the last known desktop\n");
