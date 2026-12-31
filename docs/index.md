@@ -17,6 +17,12 @@
     <a href="https://nightly.link/BlitterStudio/amiberry/workflows/c-cpp.yml/master">
       <img src="https://img.shields.io/badge/Dev%20Builds-nightly.link-orange" alt="Development Builds"/>
     </a>
+    <a href="https://github.com/BlitterStudio/amiberry/actions/workflows/macos.yml">
+      <img src="https://github.com/BlitterStudio/amiberry/actions/workflows/macos.yml/badge.svg" alt="macOS builds"/>
+    </a>
+    <a href="https://nightly.link/BlitterStudio/amiberry/workflows/macos.yml/master">
+      <img src="https://img.shields.io/badge/macOS%20Dev%20Builds-nightly.link-orange" alt="macOS Development Builds"/>
+    </a>
     <a href="https://discord.gg/wWndKTGpGV">
       <img src="https://img.shields.io/badge/Discord-Chat-5865F2?logo=discord&logoColor=white" alt="Discord"/>
     </a>

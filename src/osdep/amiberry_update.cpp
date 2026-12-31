@@ -366,23 +366,15 @@ static linux_release_arch get_linux_release_arch()
 }
 
 #else
-static std::string get_platform_asset_suffix()
-{
-#if defined(_WIN32)
-	return "win64";
-#elif defined(AMIBERRY_MACOS)
-	return "macOS-universal";
-#else
-	return "";
-#endif
-}
-
 static bool matches_platform_asset(const std::string& name)
 {
-	const std::string suffix = get_platform_asset_suffix();
-	if (suffix.empty())
-		return true;
-	return name.find(suffix) != std::string::npos;
+#if defined(_WIN32)
+	return name.find("win64") != std::string::npos;
+#elif defined(AMIBERRY_MACOS)
+	return is_macos_release_dmg(name);
+#else
+	return true;
+#endif
 }
 #endif
 
@@ -607,7 +599,11 @@ static bool parse_release_json(const nlohmann::json& rel, UpdateInfo& out, std::
 		(void)cancel_flag;
 		if (false) {
 #endif
+#ifdef AMIBERRY_MACOS
+			out.sha256_expected = find_macos_dmg_sha256(sums_body, out.asset_name);
+#else
 			out.sha256_expected = find_release_asset_sha256(sums_body, out.asset_name);
+#endif
 		}
 	}
 
@@ -773,6 +769,14 @@ UpdateInfo check_for_updates(UpdateChannel channel)
 	if (!info.update_available) {
 		write_log("Updater: current %s is up to date with %s\n", info.current_version.c_str(), info.latest_version.c_str());
 	}
+#ifdef AMIBERRY_MACOS
+	// The DMG and its checksum are attached after the release is published.
+	else if (info.download_url.empty() || info.sha256_expected.empty()) {
+		write_log("Updater: %s has no DMG and checksum yet\n", info.latest_version.c_str());
+		info.update_available = false;
+		info.download_pending = true;
+	}
+#endif
 #else
 	info.error_message = "Update checks are not available (no CURL)";
 #endif

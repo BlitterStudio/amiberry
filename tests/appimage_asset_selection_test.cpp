@@ -96,6 +96,25 @@ int main()
 	expect_equal(find_release_asset_sha256(sums, "missing.AppImage"), "",
 		"missing checksum filename");
 
+	expect_equal(is_macos_release_dmg("Amiberry-8.6.2-macOS-universal.dmg") ? "dmg" : "other", "dmg",
+		"macOS release DMG");
+	expect_equal(is_macos_release_dmg("amiberry-libretro-macOS-arm64.dylib") ? "dmg" : "other", "other",
+		"macOS libretro core is not the app download");
+	expect_equal(is_macos_release_dmg("Amiberry-8.6.2-macOS-universal.dmg.sha256") ? "dmg" : "other", "other",
+		"macOS DMG sidecar is not the app download");
+
+	const std::string digest(64, 'c');
+	expect_equal(
+		find_macos_dmg_sha256(digest + "  Amiberry-8.7.0~pre2-macOS-universal.dmg\n",
+			"Amiberry-8.7.0.pre2-macOS-universal.dmg"),
+		digest,
+		"preview DMG checksummed under its pre-upload name");
+	expect_equal(
+		find_macos_dmg_sha256(digest + "  Amiberry-8.6.1-macOS-universal.dmg\n",
+			"Amiberry-8.6.2-macOS-universal.dmg"),
+		"",
+		"checksum of another DMG does not count");
+
 	const auto root = std::filesystem::temp_directory_path() / "amiberry-appimage-payload-test";
 	std::error_code error;
 	std::filesystem::remove_all(root, error);
