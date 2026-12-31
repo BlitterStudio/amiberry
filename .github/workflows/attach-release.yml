@@ -1,0 +1,71 @@
+name: Attach release packages
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      artifacts:
+        type: string
+        required: true
+
+jobs:
+  # Don't take the checksum lock until the main workflow has published.
+  # Otherwise a fast platform can block the very job it's waiting for.
+  wait-for-release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    permissions:
+      contents: read
+    steps:
+      - name: Wait for the release and its initial checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          until gh release view "$TAG" --json assets,isDraft --jq 'select(.isDraft == false) | .assets[].name' | grep -qx SHA256SUMS; do
+            if (( SECONDS >= 7200 )); then
+              echo "::error::Re-run this job once the release for $TAG is published."
+              exit 1
+            fi
+            sleep 60
+          done
+
+  attach:
+    needs: wait-for-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: release-assets-${{ github.ref_name }}
+      queue: max
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download platform packages
+        uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifacts }}
+          path: packages
+          merge-multiple: true
+
+      - name: Download corresponding sources for the universal app
+        if: inputs.platform == 'macos'
+        uses: actions/download-artifact@v8
+        with:
+          name: amiberry-third-party-sources
+          path: packages
+
+      - name: Attach packages and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PLATFORM: ${{ inputs.platform }}
+        run: bash .github/scripts/attach-release-assets.sh "$GITHUB_REF_NAME" "$PLATFORM" packages

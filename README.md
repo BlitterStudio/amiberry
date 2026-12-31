@@ -2,6 +2,8 @@
 
 [![Build and release](https://github.com/BlitterStudio/amiberry/actions/workflows/c-cpp.yml/badge.svg)](https://github.com/BlitterStudio/amiberry/actions/workflows/c-cpp.yml)
 [![Development Builds](https://img.shields.io/badge/Dev%20Builds-nightly.link-orange)](https://nightly.link/BlitterStudio/amiberry/workflows/c-cpp.yml/master)
+[![macOS builds](https://github.com/BlitterStudio/amiberry/actions/workflows/macos.yml/badge.svg)](https://github.com/BlitterStudio/amiberry/actions/workflows/macos.yml)
+[![macOS Development Builds](https://img.shields.io/badge/macOS%20Dev%20Builds-nightly.link-orange)](https://nightly.link/BlitterStudio/amiberry/workflows/macos.yml/master)
 [![Discord](https://img.shields.io/badge/Discord-Chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/wWndKTGpGV)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/X8X4FHDY4)
 
