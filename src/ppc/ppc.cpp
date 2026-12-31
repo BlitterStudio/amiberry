@@ -107,8 +107,12 @@ void uae_ppc_spinlock_get(void)
 #endif
 }
 
+static void request_qemu_ppc_jit_flush(void);
+
 void uae_ppc_spinlock_release(void)
 {
+	// The PPC can resume as soon as the lock is free, even outside the scheduler.
+	request_qemu_ppc_jit_flush();
 #if SPINLOCK_DEBUG
 	if (spinlock_cnt != 1)
 		write_log(_T("uae_ppc_spinlock_release %d!\n"), spinlock_cnt);
@@ -698,7 +702,6 @@ static int ppc_thread(void *v)
 void uae_ppc_execute_check(void)
 {
 	if (ppc_spinlock_waiting.load(std::memory_order_relaxed)) {
-		request_qemu_ppc_jit_flush();
 		uae_ppc_spinlock_release();
 		uae_ppc_spinlock_get();
 	}
@@ -706,7 +709,6 @@ void uae_ppc_execute_check(void)
 
 void uae_ppc_execute_quick()
 {
-	request_qemu_ppc_jit_flush();
 	uae_ppc_spinlock_release();
 	const int sleep_ms = qemu_ppc_quick_handoff_sleep_ms();
 	if (sleep_ms > 0) {

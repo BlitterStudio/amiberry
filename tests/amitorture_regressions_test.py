@@ -4072,6 +4072,30 @@ int main() {
 }
 """)
 
+    def test_cia_cnt_underflows_toggle_port_b(self):
+        cia = source("src/cia.cpp")
+        flags = cia[cia.index("#define CR_START"):cia.index("#define ICR_A ")]
+        run_cpp(flags + r"""
+constexpr int ICR_A = 1, ICR_B = 2, CIA_PIPE_CLR1 = 1, CIA_PIPE_CLR2 = 2;
+struct CIATimer { uae_u32 timer, latch, timerval_prev, inputpipe; uae_u8 cr, toggle; };
+struct CIA { CIATimer t[2]; } cia[2];
+bool acc_mode() { return false; }
+""" + function(cia, "static void timer_reset(") + function(cia, "static uae_u8 cia_inmode_cnt(") +
+                function(cia, "static uae_u8 CIA_PBON(") + r"""
+int main() {
+    auto &c = cia[1];
+    const int mode = CR_PBON | CR_OUTMODE | CR_START;
+    c.t[0].cr = mode | CR_INMODE;
+    c.t[1].cr = mode | CR_INMODE1 | CR_RUNMODE;
+    c.t[0].toggle = c.t[1].toggle = 1;
+    assert(CIA_PBON(&c, 3) == 0xc3);
+    assert(cia_inmode_cnt(1) == (ICR_A | ICR_B));
+    assert(CIA_PBON(&c, 3) == 3);
+    assert(cia_inmode_cnt(1) == ICR_A);
+    assert(CIA_PBON(&c, 3) == 0x43);
+}
+""")
+
     def test_cia_tod_reads_keep_independent_alarm_deadlines(self):
         cia = source("src/cia.cpp")
         timing = cia[cia.index("#define TOD_INC_DELAY"):cia.index("void CIAA_tod_handler(")]
@@ -6527,6 +6551,69 @@ int main() {
     now += 5;
     MISC_handler();
     assert(calls[1] == 3 && !eventtab2[1].active);
+}
+""")
+
+    def test_mmu030_movem_postincrement_load_restarts_after_prefetch_fault(self):
+        # In prefetch mode a fault on the prefetch that ends the instruction
+        # restarts it from scratch, so An must not have advanced yet.
+        handlers = "\n".join(
+            function(source(f"src/cpuemu_{variant}.cpp"),
+                     f"{result} REGPARAM2 op_{opcode}_{variant}_ff(uae_u32 opcode)")
+            for variant, result in (("34", "uae_u32"), ("35", "void"))
+            for opcode in ("4c98", "4cd8"))
+        run_cpp(r"""
+#define REGPARAM2
+#define CYCLE_UNIT 512
+#define MMU030_STATEFLAG1_MOVEM1 1
+#define MMU030_STATEFLAG1_MOVEM2 2
+#define m68k_areg(r, n) ((r).a[n])
+#define m68k_dreg(r, n) ((r).d[n])
+struct { uae_u32 d[8], a[8], irc; } regs;
+int movem_index1[256], movem_next[256];
+uae_u16 mmu030_state[2];
+uae_u32 mmu030_data_buffer_out;
+bool prefetch_faults;
+struct PrefetchFault {};
+uae_u16 get_iword_mmu030c_state(int) { return 0x0301; } // D0/A0/A1, including the base
+uae_u32 get_iword_mmu030c_opcode_state(int) {
+    if (prefetch_faults)
+        throw PrefetchFault();
+    return 0x4e71;
+}
+uaecptr state_store_mmu030(uaecptr a) { return a; }
+uae_u32 get_word_mmu030c(uaecptr) { return 1; }
+uae_u32 get_long_mmu030c(uaecptr) { return 1; }
+void m68k_incpci(int) {}
+""" + handlers + r"""
+template <typename Handler> void check(Handler handler, uae_u32 size) {
+    regs = {};
+    regs.a[1] = 0x1000;
+    for (bool fault : {true, false}) {
+        mmu030_state[0] = mmu030_state[1] = 0;
+        prefetch_faults = fault;
+        try {
+            handler(0x4cd9); // (A1)+
+            assert(!fault);
+        } catch (const PrefetchFault &) {
+            assert(fault);
+        }
+        assert(regs.d[0] == 1 && regs.a[0] == 1);
+        assert(regs.a[1] == (fault ? 0x1000u : 0x1000u + 3 * size));
+    }
+}
+int main() {
+    for (int i = 1; i < 256; i++) {
+        int bit = 0;
+        while (!(i & (1 << bit)))
+            bit++;
+        movem_index1[i] = bit;
+        movem_next[i] = i & ~(1 << bit);
+    }
+    check(op_4c98_34_ff, 2);
+    check(op_4cd8_34_ff, 4);
+    check(op_4c98_35_ff, 2);
+    check(op_4cd8_35_ff, 4);
 }
 """)
 

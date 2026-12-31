@@ -1260,8 +1260,11 @@ static void fp_from_pack (fpdata *src, uae_u32 *wrd, int kfactor)
 
 static void fp_to_pack (fpdata *fpd, uae_u32 *wrd, int dummy)
 {
-	fptype d;
-	char *cp;
+	int i;
+	uae_s32 exp;
+	uae_s64 mant;
+	uae_u32 pack_exp, pack_int, pack_se, pack_sm;
+	uae_u64 pack_frac;
 	char str[100];
 
     if (((wrd[0] >> 16) & 0x7fff) == 0x7fff) {
@@ -1277,36 +1280,34 @@ static void fp_to_pack (fpdata *fpd, uae_u32 *wrd, int dummy)
         return;
     }
 
-	cp = str;
-	if (wrd[0] & 0x80000000)
-		*cp++ = '-';
-	*cp++ = (wrd[0] & 0xf) + '0';
-	*cp++ = '.';
-	*cp++ = ((wrd[1] >> 28) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 24) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 20) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 16) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 12) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 8) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 4) & 0xf) + '0';
-	*cp++ = ((wrd[1] >> 0) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 28) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 24) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 20) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 16) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 12) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 8) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 4) & 0xf) + '0';
-	*cp++ = ((wrd[2] >> 0) & 0xf) + '0';
-	*cp++ = 'E';
-	if (wrd[0] & 0x40000000)
-		*cp++ = '-';
-	*cp++ = ((wrd[0] >> 24) & 0xf) + '0';
-	*cp++ = ((wrd[0] >> 20) & 0xf) + '0';
-	*cp++ = ((wrd[0] >> 16) & 0xf) + '0';
-	*cp = 0;
-	sscanf (str, "%le", &d);
-	fp_from_native(d, fpd);
+	pack_exp = (wrd[0] >> 16) & 0xFFF;              // packed exponent
+	pack_int = wrd[0] & 0xF;                        // packed integer part
+	pack_frac = ((uae_u64)wrd[1] << 32) | wrd[2];   // packed fraction
+	pack_se = (wrd[0] >> 30) & 1;                   // sign of packed exponent
+	pack_sm = (wrd[0] >> 31) & 1;                   // sign of packed significand
+	exp = 0;
+
+	// a digit above 9 counts with its value, as in the softfloat core
+	for (i = 0; i < 3; i++) {
+		exp *= 10;
+		exp += (pack_exp >> (8 - i * 4)) & 0xF;
+	}
+
+	if (pack_se) {
+		exp = -exp;
+	}
+
+	exp -= 16;
+
+	mant = pack_int;
+
+	for (i = 0; i < 16; i++) {
+		mant *= 10;
+		mant += (pack_frac >> (60 - i * 4)) & 0xF;
+	}
+
+	snprintf(str, sizeof str, "%s%llde%d", pack_sm ? "-" : "", (long long)mant, exp);
+	fp_from_native(std::strtod(str, nullptr), fpd);
 }
 
 
