@@ -90,6 +90,68 @@ static void test_rdb_mount()
 	currprefs.mountitems = 0;
 }
 
+static void drain_native_messages()
+{
+	while (comm_pipe_has_data(&native2amiga_pending))
+		read_comm_pipe_u32_blocking(&native2amiga_pending);
+}
+
+// A queued or late message is only accepted by the registration it was sent for.
+static void test_notify_registrations(UnitInfo *ui, Unit *u)
+{
+	constexpr uaecptr nr = 0xc01000;
+	dpacket packet{};
+	packet.packet_data = packet.packet_array;
+	put_long_host(packet.packet_data + dp_Arg1, nr);
+	put_long_host(packet.packet_data + dp_Type, ACTION_REMOVE_NOTIFY);
+	const uae_u32 first = new_notify(u, my_strdup("TestVolume:n"), nr)->id;
+	CHECK(notify_active(u, nr, first));
+	u->inhibited = true;
+	handle_packet(nullptr, u, &packet, 0, true);
+	u->inhibited = false;
+	CHECK(GET_PCK_RES1(&packet) == DOS_TRUE);
+	CHECK(!notify_active(u, nr, first));
+
+	// The same request memory registered again
+	Notify *n = new_notify(u, my_strdup("TestVolume:n"), nr);
+	const uae_u32 second = n->id;
+	uae_u8 buf[64];
+	auto *end = save_notify(ui, buf, n);
+	handle_packet(nullptr, u, &packet, 0, false);
+	CHECK(GET_PCK_RES1(&packet) == DOS_TRUE && !notify_active(u, nr, second));
+	CHECK(restore_notify(ui, u, buf, true) == end);
+	CHECK(notify_active(u, nr, second) && !notify_active(u, nr, first));
+	action_remove_notify(nullptr, u, &packet);
+}
+
+// Freeing one record grants every queued request that no longer collides.
+static void test_record_waiters(Unit *u, a_inode *file)
+{
+	constexpr uaecptr low = 0xc02000, high = 0xc02100;
+	Key holder{}, waiter{}, other{};
+	holder.aino = waiter.aino = other.aino = file;
+	holder.uniq = 1;
+	waiter.uniq = 2;
+	other.uniq = 3;
+	dpacket packet{};
+	packet.packet_data = packet.packet_array;
+	CHECK(record_lock(u, &packet, &holder, 0, 30, REC_EXCLUSIVE, 0, 0) == 1);
+	packet.packet_addr = low;
+	CHECK(record_lock(u, &packet, &waiter, 0, 10, REC_EXCLUSIVE, 500, low + 64) == -1);
+	packet.packet_addr = high;
+	CHECK(record_lock(u, &packet, &other, 20, 10, REC_EXCLUSIVE, 500, high + 64) == -1);
+	record_free(nullptr, u, &packet, &holder, 0, 30);
+	CHECK(GET_PCK_RES1(&packet) == DOS_TRUE);
+	for (uaecptr addr : { low, high }) {
+		CHECK(trap_get_long(nullptr, addr + dp_Res1) == DOS_TRUE);
+		CHECK(trap_get_long(nullptr, addr + 64 + 4) == 0xfffffffe);
+	}
+	record_release_key(nullptr, u, &waiter);
+	record_release_key(nullptr, u, &other);
+	CHECK(!u->lockrecords);
+	drain_native_messages();
+}
+
 void test_filesystem()
 {
 	Unit *u = xcalloc(Unit, 1);
@@ -150,12 +212,15 @@ void test_filesystem()
 		uae_u8 buf[64], *dst = buf;
 		save_u32(123);
 		save_string(path);
-		CHECK(restore_notify(&ui, u, buf) == dst);
+		CHECK(restore_notify(&ui, u, buf, false) == dst);
+		CHECK(notify_active(u, 123, 0) && !notify_active(u, 123, 1));
 		auto *entry = u->notifyhash[notifyhash(part)];
 		CHECK(entry && !strcmp(entry->partname, part) && !strcmp(entry->fullname, full));
 	};
 	notify("f", "f", "TestVolume:f");
 	notify("d/g", "g", "TestVolume:d/g");
+	test_notify_registrations(&ui, u);
+	test_record_waiters(u, file);
 	test_cd_mount();
 	test_rdb_mount();
 }

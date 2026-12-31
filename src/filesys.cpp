@@ -87,7 +87,7 @@ int log_filesys = 0;
 #define TRACEI(x) if (log_filesys > 0) { write_log x; }
 #define TRACE2(x) if (log_filesys >= 2) { write_log x; }
 #define TRACE3(x) if (log_filesys >= 3) { write_log x; }
-#define TRACE_RECORD(x) if (log_filesys >= 0) { write_log x; }
+#define TRACE_RECORD(x) if (log_filesys > 0) { write_log x; }
 #define DUMPLOCK(c,u,x) dumplock(c,u,x)
 #else
 #define TRACE(x)
@@ -440,6 +440,7 @@ typedef struct key {
 typedef struct notify {
 	struct notify *next;
 	uaecptr notifyrequest;
+	uae_u32 id; // registration, copied to nm_DoNotTouch of its messages
 	TCHAR *fullname;
 	TCHAR *partname;
 } Notify;
@@ -504,6 +505,7 @@ typedef struct _unit {
 	unsigned int nr_cache_lookups;
 
 	struct notify *notifyhash[NOTIFY_HASH_SIZE];
+	uae_u32 notify_id;
 
 	int volflags;
 	uae_u32 lockkey;
@@ -3292,38 +3294,57 @@ static TCHAR *notify_partname (const TCHAR *name)
 	return my_strdup (p);
 }
 
-static Notify *new_notify (Unit *unit, TCHAR *name)
+/* The filesystem threads change the notify hashes. check_notify() and the state
+ * saver read them from other threads, under notify_sem. */
+static uae_sem_t notify_sem;
+
+static Notify *new_notify (Unit *unit, TCHAR *fullname, uaecptr request, const uae_u32 *restored_id = nullptr)
 {
 	Notify *n = xmalloc (Notify, 1);
-	uae_u32 hash = notifyhash (name);
+	n->notifyrequest = request;
+	n->fullname = fullname;
+	n->partname = notify_partname (fullname);
+	const uae_u32 hash = notifyhash (n->partname);
+	uae_sem_wait(&notify_sem);
+	n->id = restored_id ? *restored_id : ++unit->notify_id;
 	n->next = unit->notifyhash[hash];
 	unit->notifyhash[hash] = n;
-	n->partname = name;
+	uae_sem_post(&notify_sem);
 	return n;
 }
 
-#if 0
-static void free_notify_item (Notify *n)
+static void free_notify (Unit *unit, int hash, Notify *n)
 {
+	uae_sem_wait(&notify_sem);
+	for (Notify **np = &unit->notifyhash[hash]; *np; np = &(*np)->next) {
+		if (*np == n) {
+			*np = n->next;
+			break;
+		}
+	}
+	uae_sem_post(&notify_sem);
 	xfree (n->fullname);
 	xfree (n->partname);
 	xfree (n);
 }
-#endif
 
-static void free_notify (Unit *unit, int hash, Notify *n)
+static bool notify_active(Unit *unit, uaecptr request, uae_u32 id)
 {
-	Notify *n1, *prev = 0;
-	for (n1 = unit->notifyhash[hash]; n1; n1 = n1->next) {
-		if (n == n1) {
-			if (prev)
-				prev->next = n->next;
-			else
-				unit->notifyhash[hash] = n->next;
-			break;
-		}
-		prev = n1;
+	bool active = false;
+	uae_sem_wait(&notify_sem);
+	for (int hash = 0; hash < NOTIFY_HASH_SIZE && !active; hash++) {
+		for (Notify *n = unit->notifyhash[hash]; n && !active; n = n->next)
+			active = n->notifyrequest == request && n->id == id;
 	}
+	uae_sem_post(&notify_sem);
+	return active;
+}
+
+// filesys.asm checknotify: is the registration behind a message still there?
+static uae_u32 check_notify(TrapContext *ctx)
+{
+	Unit *unit = find_unit(trap_get_areg(ctx, 2));
+	return unit && notify_active(unit, trap_get_areg(ctx, 1), trap_get_dreg(ctx, 1));
 }
 
 static void startup_update_unit (Unit *unit, UnitInfo *uinfo)
@@ -3874,7 +3895,6 @@ static uaecptr make_lock(TrapContext *ctx, Unit *unit, uae_u32 uniq, uae_u32 mod
 #define NRF_SEND_SIGNAL 2
 #define NRF_WAIT_REPLY 8
 #define NRF_NOTIFY_INITIAL 16
-#define NRF_MAGIC (1 << 31)
 
 static void notify_send(TrapContext *ctx, Unit *unit, Notify *n)
 {
@@ -3882,11 +3902,8 @@ static void notify_send(TrapContext *ctx, Unit *unit, Notify *n)
 	int flags = trap_get_long(ctx, nr + 12);
 
 	if (flags & NRF_SEND_MESSAGE) {
-		if (!(flags & NRF_WAIT_REPLY) || ((flags & NRF_WAIT_REPLY) && !(flags & NRF_MAGIC))) {
-			uae_NotificationHack (unit->port, nr);
-		} else if (flags & NRF_WAIT_REPLY) {
-			trap_put_long(ctx, nr + 12, trap_get_long(ctx, nr + 12) | NRF_MAGIC);
-		}
+		// filesys.asm applies NRF_WAIT_REPLY and counts the messages out
+		uae_NotificationSend (unit->port, nr, n->id);
 	} else if (flags & NRF_SEND_SIGNAL) {
 		uae_Signal (trap_get_long(ctx, nr + 16), 1 << trap_get_byte(ctx, nr + 20));
 	}
@@ -3926,17 +3943,19 @@ static void action_add_notify(TrapContext *ctx, Unit *unit, dpacket *packet)
 	Notify *n;
 	TCHAR *name;
 
-	TRACE((_T("ACTION_ADD_NOTIFY\n")));
-
-	name = char1(ctx, trap_get_long(ctx, nr + 4));
 	flags = trap_get_long(ctx, nr + 12);
 
-	if (!(flags & (NRF_SEND_MESSAGE | NRF_SEND_SIGNAL))) {
+	TRACE((_T("ACTION_ADD_NOTIFY\n")));
+
+	// exactly one of NRF_SEND_MESSAGE and NRF_SEND_SIGNAL
+	const int send = flags & (NRF_SEND_MESSAGE | NRF_SEND_SIGNAL);
+	if (send != NRF_SEND_MESSAGE && send != NRF_SEND_SIGNAL) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
 		PUT_PCK_RES2 (packet, ERROR_BAD_NUMBER);
 		return;
 	}
 
+	name = char1(ctx, trap_get_long(ctx, nr + 4));
 #if 0
 	write_log (_T("Notify:\n"));
 	write_log (_T("nr_Name '%s'\n"), char1 (trap_get_long(ctx, nr + 0)));
@@ -3952,9 +3971,8 @@ static void action_add_notify(TrapContext *ctx, Unit *unit, dpacket *packet)
 	}
 #endif
 
-	n = new_notify (unit, notify_partname (name));
-	n->notifyrequest = nr;
-	n->fullname = name;
+	n = new_notify (unit, name, nr);
+	trap_put_long(ctx, nr + 40, 0); // nr_MsgCount
 	if (flags & NRF_NOTIFY_INITIAL) {
 		int err;
 		a_inode *a = find_aino(ctx, unit, 0, n->fullname, &err);
@@ -3974,8 +3992,6 @@ static void	action_remove_notify(TrapContext *ctx, Unit *unit, dpacket *packet)
 		for (n = unit->notifyhash[hash]; n; n = n->next) {
 			if (n->notifyrequest == nr) {
 				//write_log (_T("NotifyRequest %08X freed\n"), n->notifyrequest);
-				xfree (n->fullname);
-				xfree (n->partname);
 				free_notify (unit, hash, n);
 				PUT_PCK_RES1 (packet, DOS_TRUE);
 				return;
@@ -5118,9 +5134,13 @@ static uae_u32 REGPARAM2 fsmisc_helper(TrapContext *ctx)
 	case 2:
 	return filesys_media_change_reply (1);
 	case 3:
-		uae_u32 t = getlocaltime ();
-		uae_u32 secs = (uae_u32)t - (8 * 365 + 2) * 24 * 60 * 60;
-		return secs;
+		{
+			uae_u32 t = getlocaltime ();
+			uae_u32 secs = (uae_u32)t - (8 * 365 + 2) * 24 * 60 * 60;
+			return secs;
+		}
+	case 4:
+		return check_notify(ctx);
 	}
 	return 0;
 }
@@ -7161,9 +7181,10 @@ static uae_u32 REGPARAM2 exter_int_helper(TrapContext *ctx)
 				trap_set_areg(ctx, 1, read_comm_pipe_u32_blocking(&native2amiga_pending));
 				return 4;
 
-				case 4: /* NotifyHack() */
+				case 4: /* NotificationSend() */
 				trap_set_areg(ctx, 0, read_comm_pipe_u32_blocking(&native2amiga_pending));
 				trap_set_areg(ctx, 1, read_comm_pipe_u32_blocking(&native2amiga_pending));
+				trap_set_dreg(ctx, 1, read_comm_pipe_u32_blocking(&native2amiga_pending));
 				return 5;
 
 				case 5: /* shell execute */
@@ -7258,14 +7279,14 @@ static int handle_packet(TrapContext *ctx, Unit *unit, dpacket *pck, uae_u32 msg
 	TRACE((_T("unit=%p packet=%d\n"), unit, type));
 	if (unit->inhibited && isvolume
 		&& type != ACTION_INHIBIT && type != ACTION_MORE_CACHE
-		&& type != ACTION_DISK_INFO) {
+		&& type != ACTION_DISK_INFO && type != ACTION_REMOVE_NOTIFY) {
 			fail_packet (pck, type, ERROR_NOT_A_DOS_DISK);
 			return 1;
 	}
 	if (type != ACTION_INHIBIT && type != ACTION_CURRENT_VOLUME
 		&& type != ACTION_IS_FILESYSTEM && type != ACTION_MORE_CACHE
 		&& type != ACTION_WRITE_PROTECT && type != ACTION_DISK_INFO
-		&& !isvolume) {
+		&& type != ACTION_REMOVE_NOTIFY && !isvolume) {
 			fail_packet (pck, type, unit->ui.unknown_media ? ERROR_NOT_A_DOS_DISK : ERROR_NO_DISK);
 			return 1;
 	}
@@ -7606,6 +7627,10 @@ void filesys_free_handles (void)
 			xfree (lr);
 		}
 		u->lockrecords = NULL;
+		for (int i = 0; i < NOTIFY_HASH_SIZE; i++) {
+			while (u->notifyhash[i])
+				free_notify (u, i, u->notifyhash[i]);
+		}
 		free_all_ainos (u, &u->rootnode);
 		u->rootnode.next = u->rootnode.prev = &u->rootnode;
 		u->aino_cache_size = 0;
@@ -9718,6 +9743,7 @@ void filesys_cleanup(void)
 	uae_sem_destroy(&singlethread_int_sem);
 	uae_sem_destroy(&shellexec_sem);
 	uae_sem_destroy(&record_sem);
+	uae_sem_destroy(&notify_sem);
 	shell_execute_data = 0;
 	free_shellexecute();
 }
@@ -9739,6 +9765,8 @@ void filesys_install (void)
 		uae_sem_init(&shellexec_sem, 0, 1);
 	if (!record_sem)
 		uae_sem_init(&record_sem, 0, 1);
+	if (!notify_sem)
+		uae_sem_init(&notify_sem, 0, 1);
 	init_comm_pipe(&shellexecute_pipe, 100, 1);
 
 	ROM_filesys_resname = ds_ansi ("UAEfs.resource");
@@ -10186,17 +10214,17 @@ static uae_u8 *restore_key (UnitInfo *ui, Unit *u, uae_u8 *src)
 	return src;
 }
 
-static uae_u8 *restore_notify (UnitInfo *ui, Unit *u, uae_u8 *src)
+static uae_u8 *restore_notify (UnitInfo *ui, Unit *u, uae_u8 *src, bool has_ids)
 {
 	const uaecptr request = restore_u32 ();
+	// The older boot ROM allocated cleared messages and left nm_DoNotTouch at zero.
+	const uae_u32 id = has_ids ? restore_u32() : 0;
 	TCHAR *s = restore_string ();
 	const size_t size = uaetcslen (ui->volname) + 1 + uaetcslen (s) + 1;
 	TCHAR *fullname = xmalloc (TCHAR, size);
 	_sntprintf (fullname, size, _T("%s:%s"), ui->volname, s);
 	xfree (s);
-	Notify *n = new_notify (u, notify_partname (fullname));
-	n->notifyrequest = request;
-	n->fullname = fullname;
+	Notify *n = new_notify (u, fullname, request, &id);
 	write_log (_T("FS: notify %08X '%s' '%s'\n"), n->notifyrequest, n->fullname, n->partname);
 	return src;
 }
@@ -10209,7 +10237,7 @@ static uae_u8 *restore_exkey (UnitInfo *ui, Unit *u, uae_u8 *src)
 	return src;
 }
 
-static uae_u8 *restore_filesys_virtual (UnitInfo *ui, uae_u8 *src, int num)
+static uae_u8 *restore_filesys_virtual (UnitInfo *ui, uae_u8 *src, int num, bool has_ids)
 {
 	Unit *u = startup_create_unit(NULL, ui, num);
 	int cnt;
@@ -10236,10 +10264,11 @@ static uae_u8 *restore_filesys_virtual (UnitInfo *ui, uae_u8 *src, int num)
 	while (cnt-- > 0)
 		src = restore_key (ui, u, src);
 
+	u->notify_id = has_ids ? restore_u32() : 0;
 	cnt = restore_u32();
 	write_log (_T("FS: restoring %d notifications\n"), cnt);
 	while (cnt-- > 0)
-		src = restore_notify (ui, u, src);
+		src = restore_notify (ui, u, src, has_ids);
 
 	cnt = restore_u32();
 	write_log (_T("FS: restoring %d exkeys\n"), cnt);
@@ -10336,6 +10365,7 @@ static uae_u8 *save_notify (UnitInfo *ui, uae_u8 *dst, Notify *n)
 {
 	TCHAR *s;
 	save_u32 (n->notifyrequest);
+	save_u32 (n->id);
 	s = n->fullname;
 	if (uaetcslen (s) >= uaetcslen (ui->volname) && !_tcsncmp (n->fullname, ui->volname, uaetcslen (ui->volname)))
 		s = n->fullname + uaetcslen (ui->volname) + 1;
@@ -10380,6 +10410,9 @@ static uae_u8 *save_filesys_virtual (UnitInfo *ui, uae_u8 *dst)
 	write_log (_T("%d open files\n"), cnt);
 	for (k = u->keys; k; k = k->next)
 		dst = save_key (dst, k);
+	uae_sem_wait(&notify_sem);
+	// A reply to a removed registration can still be in guest memory.
+	save_u32(u->notify_id);
 	for (j = 0; j < 2; j++) {
 		cnt = 0;
 		for (i = 0; i < NOTIFY_HASH_SIZE; i++) {
@@ -10396,6 +10429,7 @@ static uae_u8 *save_filesys_virtual (UnitInfo *ui, uae_u8 *dst)
 			write_log (_T("%d notify requests\n"), cnt);
 		}
 	}
+	uae_sem_post(&notify_sem);
 	for (j = 0; j < 2; j++) {
 		cnt = 0;
 		for (i = 0; i < EXKEYS; i++) {
@@ -10487,7 +10521,7 @@ uae_u8 *save_filesys(int num, size_t *len)
 		return NULL;
 	write_log (_T("FS_FILESYS: '%s' '%s'\n"), ui->devname, ui->volname ? ui->volname : _T("<no name>"));
 	dstbak = dst = xmalloc (uae_u8, 100000);
-	save_u32 (2); /* version */
+	save_u32 (type == FILESYS_VIRTUAL || type == FILESYS_CD ? 3 : 2);
 	save_u32 (ui->devno);
 	save_u16 (type);
 	if (type == FILESYS_VIRTUAL || type == FILESYS_CD)
@@ -10542,7 +10576,8 @@ static bool restore_filesys_host_mount (struct uaedev_config_info *ci, restore_m
 
 uae_u8 *restore_filesys(uae_u8 *src, const TCHAR *relative)
 {
-	if (restore_u32() != 2)
+	const uae_u32 version = restore_u32();
+	if (version != 2 && version != 3)
 		return src;
 	const uae_u32 devno = restore_u32 ();
 	const int type = restore_u16 ();
@@ -10602,7 +10637,7 @@ uae_u8 *restore_filesys(uae_u8 *src, const TCHAR *relative)
 			if (mounted == FILESYS_HARDFILE_RDB || mounted == FILESYS_HARDDRIVE)
 				restore_rdb_geometry (ui);
 			if (type == FILESYS_VIRTUAL || type == FILESYS_CD)
-				src = restore_filesys_virtual (ui, src, devno);
+				src = restore_filesys_virtual (ui, src, devno, version == 3);
 			write_log (_T("'%s' restored\n"), rootdir);
 		}
 	}

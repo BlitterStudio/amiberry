@@ -169,9 +169,9 @@ void uae_Signal_with_Func(uaecptr task, uae_u32 mask, UAE_PROCESSED state)
 	queue_native_message({msg_value(0x80), msg_pointer((void*)state), msg_value(task), msg_value(mask)});
 }
 
-void uae_NotificationHack(uaecptr port, uaecptr nr)
+void uae_NotificationSend(uaecptr port, uaecptr nr, uae_u32 id)
 {
-	queue_native_message({msg_value(4), msg_value(port), msg_value(nr)});
+	queue_native_message({msg_value(4), msg_value(port), msg_value(nr), msg_value(id)});
 }
 
 void uae_ShellExecute(TCHAR *command)
