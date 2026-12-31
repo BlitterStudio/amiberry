@@ -2510,35 +2510,30 @@ uae_u8 *save_cd (int num, size_t *len)
 
 uae_u8 *restore_cd (int num, uae_u8 *src)
 {
-	struct blkdevstate *st = &state[num];
-	uae_u32 flags;
-	TCHAR *s;
+	if (num < 0 || num >= MAX_TOTAL_SCSI_DEVICES)
+		return nullptr;
 
-	if (num >= MAX_TOTAL_SCSI_DEVICES)
-		return NULL;
-	flags = restore_u32 ();
-	s = restore_path (SAVESTATE_PATH_CD);
-	int type = restore_u32 ();
+	// Restore playback only. A state cannot select an image or a host drive.
+	const auto& slot = currprefs.cdslots[num];
+	const uae_u32 flags = restore_u32();
+	TCHAR *name = restore_string();
+	const int type = restore_u32();
 	restore_u32 ();
+	uae_u8 *playback = src;
+	if (flags & 8)
+		src += 4 + SUBQ_SIZE + 4;
+	const TCHAR *relative = (flags & 16) ? restore_media_key(&src) : nullptr;
+	const bool matches = slot.inuse && slot.type == type && savestate_media_matches(slot.name, name, relative);
+	xfree(name);
+	if (!matches)
+		return nullptr;
 	if (flags & 8) {
-		restore_u32 ();
-		for (int i = 0; i < SUBQ_SIZE; i++)
-			st->play_qcode[i] = restore_u8 ();
-		st->play_end_pos = restore_u32 ();
+		auto& st = state[num];
+		playback += 4;
+		memcpy(st.play_qcode, playback, SUBQ_SIZE);
+		playback += SUBQ_SIZE;
+		st.play_end_pos = restore_u32_func(&playback);
 	}
-	if (flags & 16) {
-		xfree(s);
-		s = restore_path_full();
-	}
-	if (flags & 4) {
-		if (currprefs.cdslots[num].name[0] == 0 || zfile_exists(s)) {
-			_tcscpy(changed_prefs.cdslots[num].name, s);
-			_tcscpy(currprefs.cdslots[num].name, s);
-		}
-		changed_prefs.cdslots[num].type = currprefs.cdslots[num].type = type;
-		changed_prefs.cdslots[num].temporary = currprefs.cdslots[num].temporary = true;
-	}
-	xfree(s);
 	return src;
 }
 

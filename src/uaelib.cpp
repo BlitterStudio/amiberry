@@ -17,6 +17,7 @@
 #include <memory>
 
 #include "options.h"
+#include "guest_permissions.h"
 #include "uae.h"
 #include "memory.h"
 #include "newcpu.h"
@@ -203,10 +204,13 @@ static uae_u32 emulib_InsertDisk(TrapContext *ctx, uaecptr name, uae_u32 drive)
 		return 0; /* ENAMETOOLONG */
 
 	s = au (real_name);
-	_tcscpy (changed_prefs.floppyslots[drive].df, s);
+	const bool native = guest_permissions::native_access(currprefs.native_code, changed_prefs.native_code);
+	const bool allowed = guest_permissions::can_insert(s, currprefs.floppyslots[drive].df, currprefs.dfxlist, native);
+	if (allowed)
+		_tcscpy (changed_prefs.floppyslots[drive].df, s);
 	xfree (s);
 
-	return 1;
+	return allowed;
 }
 
 /*

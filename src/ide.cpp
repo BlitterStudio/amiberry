@@ -1815,7 +1815,12 @@ struct ide_hdf *add_ide_unit (struct ide_hdf **idetable, int max, int ch, struct
 uae_u8 *ide_save_state(uae_u8 *dst, struct ide_hdf *ide)
 {
 	save_u64 (ide->hdhfd.size);
-	save_string (ide->hdhfd.hfd.ci.rootdir);
+	// IDE has only one name field, unlike the floppy and FSYP records.
+	TCHAR path[MAX_DPATH];
+	_tcscpy(path, ide->hdhfd.hfd.ci.rootdir);
+	if (target_isrelativemode() && !ios_external_hdf::is_path(path))
+		fullpath(path, MAX_DPATH, true);
+	save_string (path);
 	save_u32 (ide->hdhfd.hfd.ci.blocksize);
 	save_u32 (ide->hdhfd.hfd.ci.readonly);
 	save_u8 (ide->multiple_mode);

@@ -2394,7 +2394,7 @@ uae_u8 *save_gayle_ide(int num, size_t *len, uae_u8 *dstptr)
 	if (dstptr)
 		dstbak = dst = dstptr;
 	else
-		dstbak = dst = xmalloc (uae_u8, 1000);
+		dstbak = dst = xmalloc (uae_u8, MAX_DPATH + 100);
 	save_u32 (num);
 	dst = ide_save_state(dst, ide);
 	*len = dst - dstbak;
@@ -2403,24 +2403,30 @@ uae_u8 *save_gayle_ide(int num, size_t *len, uae_u8 *dstptr)
 
 uae_u8 *restore_gayle_ide (uae_u8 *src)
 {
-	int num, readonly, blocksize;
-	uae_u64 size;
-	TCHAR *path;
-	struct ide_hdf *ide;
+	const uae_u32 num = restore_u32();
+	restore_u64(); // size
+	TCHAR *path = restore_string();
+	restore_u32(); // block size
+	const bool readonly = restore_u32() != 0;
+	for (int i = 0; num < 4 && i < currprefs.mountitems; i++) {
+		const auto& mount = currprefs.mountconfig[i].ci;
+		if (mount.type != UAEDEV_HDF || mount.controller_unit != num ||
+			mount.controller_type < HD_CONTROLLER_TYPE_IDE_FIRST ||
+			mount.controller_type > HD_CONTROLLER_TYPE_IDE_LAST ||
+			!mount.rootdir[0] || !savestate_media_matches(mount.rootdir, path, path))
+			continue;
 
-	alloc_ide_mem (idedrive, TOTAL_IDE * 2, NULL);
-	num = restore_u32 ();
-	ide = idedrive[num];
-	size = restore_u64 ();
-	path = restore_string ();
-	_tcscpy (ide->hdhfd.hfd.ci.rootdir, path);
-	blocksize = restore_u32 ();
-	readonly = restore_u32 ();
-	src = ide_restore_state(src, ide);
-	if (ide->hdhfd.hfd.virtual_size)
-		gayle_add_ide_unit (num, NULL, NULL);
-	else
-		gayle_add_ide_unit (num, NULL, NULL);
-	xfree (path);
-	return src;
+		xfree(path);
+		auto ci = mount;
+		ci.readonly |= readonly;
+		alloc_ide_mem(idedrive, TOTAL_IDE * 2, nullptr);
+		src = ide_restore_state(src, idedrive[num]);
+		gayle_add_ide_unit(num, &ci, nullptr);
+		return src;
+	}
+	xfree(path);
+	write_log(_T("State: ignoring unconfigured IDE unit %u\n"), num);
+	// Rewind stores the next device immediately after these registers.
+	ide_hdf discarded{};
+	return ide_restore_state(src, &discarded);
 }

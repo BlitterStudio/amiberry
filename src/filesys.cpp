@@ -54,6 +54,8 @@
 #include "keybuf.h"
 #include "amiberry_whd_splash.h"
 #include "keymap_typing.h"
+#include "restore_mount.h"
+#include "host_fs.h"
 #include "consolehook.h"
 #include "blkdev.h"
 #include "isofs_api.h"
@@ -2783,8 +2785,12 @@ static a_inode *lookup_aino (Unit *unit, uae_u32 uniq)
 	aino_test (a);
 	return a;
 }
+/* A zero lock is the root. Returns NULL for a lock whose object is unknown,
+ * for example because it could not be restored from a state file. */
 static a_inode *aino_from_lock(TrapContext *ctx, Unit *unit, uaecptr lock)
 {
+	if (!lock)
+		return &unit->rootnode;
 	return lookup_aino (unit, trap_get_long(ctx, lock + 4));
 }
 
@@ -3774,21 +3780,14 @@ static void dumplock(TrapContext *ctx, Unit *unit, uaecptr lock)
 
 static a_inode *find_aino(TrapContext* ctx, Unit *unit, uaecptr lock, const TCHAR *name, int *err)
 {
-	a_inode *a;
+	a_inode *base = aino_from_lock(ctx, unit, lock);
 
-	if (lock) {
-		a_inode *olda = aino_from_lock(ctx, unit, lock);
-		if (olda == 0) {
-			/* That's the best we can hope to do. */
-			a = get_aino (unit, &unit->rootnode, name, err);
-		} else {
-			TRACE((_T("aino: 0x%08lx"), (unsigned long int)olda->uniq));
-			TRACE((_T(" \"%s\"\n"), olda->nname));
-			a = get_aino (unit, olda, name, err);
-		}
-	} else {
-		a = get_aino (unit, &unit->rootnode, name, err);
+	if (!base) {
+		*err = ERROR_INVALID_LOCK;
+		return NULL;
 	}
+	TRACE((_T("aino: 0x%08lx \"%s\"\n"), (unsigned long int)base->uniq, base->nname));
+	a_inode *a = get_aino (unit, base, name, err);
 	if (a) {
 		TRACE((_T("aino=\"%s\"\n"), a->nname));
 	}
@@ -4111,7 +4110,7 @@ static void action_make_link(TrapContext *ctx, Unit *unit, dpacket *packet)
 			a1 ? a1->aname : _T("?"), tmp, link);
 		if (!a1) {
 			PUT_PCK_RES1 (packet, DOS_FALSE);
-			PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
+			PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
 			return;
 		}
 		// try to find softlink target
@@ -4164,7 +4163,7 @@ static void action_read_link(TrapContext *ctx, Unit *unit, dpacket *packet)
 			}
 		}
 	}
-	if (!a->softlink)
+	if (err == 0 && !a->softlink)
 		err = ERROR_OBJECT_WRONG_TYPE;
 	if (err != 0) {
 		xfree(extrapath);
@@ -4233,10 +4232,11 @@ static void action_free_lock(TrapContext *ctx, Unit *unit, dpacket *packet)
 	TRACE((_T("ACTION_FREE_LOCK(0x%x)\n"), lock));
 	DUMPLOCK(ctx, unit, lock);
 
-	a = aino_from_lock(ctx, unit, lock);
+	// a zero lock holds no reference on the root
+	a = lock ? aino_from_lock(ctx, unit, lock) : NULL;
 	if (a == 0) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
-		PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
+		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
 		return;
 	}
 	if (!release_aino_lock(a, _T("ACTION_FREE_LOCK"))) {
@@ -4258,7 +4258,7 @@ static uaecptr action_dup_lock_2(TrapContext *ctx, Unit *unit, dpacket *packet, 
 	a = lookup_aino (unit, uniq);
 	if (a == 0) {
 		PUT_PCK_RES1 (packet, DOS_FALSE);
-		PUT_PCK_RES2 (packet, ERROR_OBJECT_NOT_AROUND);
+		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
 		return 0;
 	}
 	/* DupLock()ing exclusive locks isn't possible, says the Autodoc, but
@@ -4471,6 +4471,9 @@ static void get_fileinfo(TrapContext *ctx, Unit *unit, dpacket *packet, uaecptr 
 int get_native_path(TrapContext *ctx, uae_u32 lock, TCHAR *out)
 {
 	int i = 0;
+	// a zero lock does not say which volume's root is meant
+	if (!lock)
+		return -1;
 	for (i = 0; i < MAX_FILESYSTEM_UNITS; i++) {
 		if (mountinfo.ui[i].self) {
 			a_inode *a = aino_from_lock(ctx, mountinfo.ui[i].self, lock << 2);
@@ -4874,10 +4877,11 @@ static int action_examine_all_do(TrapContext *ctx, Unit *unit, uaecptr lock, ExA
 	struct fs_dirhandle *d;
 	TCHAR fn[MAX_DPATH];
 
-	if (lock != 0)
-		base = aino_from_lock(ctx, unit, lock);
-	if (base == 0)
-		base = &unit->rootnode;
+	base = aino_from_lock(ctx, unit, lock);
+	if (!base) {
+		*doserr = ERROR_INVALID_LOCK;
+		return 0;
+	}
 	if (!base->dir) {
 		*doserr = ERROR_OBJECT_WRONG_TYPE;
 		write_log(_T("FILESYS: EXALL called on non-directory\n"));
@@ -5004,10 +5008,11 @@ static int action_examine_all(TrapContext *ctx, Unit *unit, dpacket *packet)
 		eak = getexall (unit, control, -1);
 		if (!eak)
 			goto fail;
-		if (lock != 0)
-			base = aino_from_lock(ctx, unit, lock);
-		if (base == 0)
-			base = &unit->rootnode;
+		base = aino_from_lock(ctx, unit, lock);
+		if (!base) {
+			doserr = ERROR_INVALID_LOCK;
+			goto fail;
+		}
 		if (!base->dir) {
 			doserr = ERROR_OBJECT_WRONG_TYPE;
 			write_log(_T("FILESYS: EXALL called on non-directory\n"));
@@ -5116,15 +5121,17 @@ static void action_examine_object(TrapContext *ctx, Unit *unit, dpacket *packet)
 {
 	uaecptr lock = GET_PCK_ARG1 (packet) << 2;
 	uaecptr info = GET_PCK_ARG2 (packet) << 2;
-	a_inode *aino = 0;
+	a_inode *aino;
 
 	TRACE((_T("ACTION_EXAMINE_OBJECT(0x%x,0x%x)\n"), lock, info));
 	DUMPLOCK(ctx, unit, lock);
 
-	if (lock != 0)
-		aino = aino_from_lock(ctx, unit, lock);
-	if (aino == 0)
-		aino = &unit->rootnode;
+	aino = aino_from_lock(ctx, unit, lock);
+	if (!aino) {
+		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
+		return;
+	}
 
 	get_fileinfo(ctx, unit, packet, info, aino, false);
 }
@@ -5271,10 +5278,11 @@ static void action_examine_next(TrapContext *ctx, Unit *unit, dpacket *packet, b
 	gui_flicker_led (UNIT_LED(unit), unit->unit, 1);
 	DUMPLOCK(ctx, unit, lock);
 
-	if (lock != 0)
-		aino = aino_from_lock(ctx, unit, lock);
-	if (aino == 0)
-		aino = &unit->rootnode;
+	aino = aino_from_lock(ctx, unit, lock);
+	if (!aino) {
+		err = ERROR_INVALID_LOCK;
+		goto error;
+	}
 	uniq = trap_get_long(ctx, info);
 	for (;;) {
 		if (uniq == aino->uniq) {
@@ -5515,8 +5523,11 @@ static void action_fh_from_lock(TrapContext *ctx, Unit *unit, dpacket *packet)
 	}
 
 	aino = aino_from_lock(ctx, unit, lock);
-	if (aino == 0)
-		aino = &unit->rootnode;
+	if (!aino) {
+		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
+		return;
+	}
 	if (aino->softlink) {
 		handle_softlink(ctx, unit, packet, aino);
 		return;
@@ -6891,15 +6902,17 @@ static void action_examine_object64(TrapContext *ctx, Unit *unit, dpacket *packe
 {
 	uaecptr lock = GET_PCK_ARG1 (packet) << 2;
 	uaecptr info = GET_PCK_ARG2 (packet) << 2;
-	a_inode *aino = 0;
+	a_inode *aino;
 
 	TRACE((_T("ACTION_EXAMINE_OBJECT(0x%x,0x%x)\n"), lock, info));
 	DUMPLOCK(ctx, unit, lock);
 
-	if (lock != 0)
-		aino = aino_from_lock(ctx, unit, lock);
-	if (aino == 0)
-		aino = &unit->rootnode;
+	aino = aino_from_lock(ctx, unit, lock);
+	if (!aino) {
+		PUT_PCK_RES1 (packet, DOS_FALSE);
+		PUT_PCK_RES2 (packet, ERROR_INVALID_LOCK);
+		return;
+	}
 
 	get_fileinfo(ctx, unit, packet, info, aino, true);
 }
@@ -9806,35 +9819,26 @@ void filesys_install_code (void)
 #include "od-win32/win32_filesys.cpp"
 #endif
 
-static uae_u8 *restore_filesys_hardfile (UnitInfo *ui, uae_u8 *src)
+// Only the write protection is taken from the state: geometry and identity come
+// from the host mount and its image.
+static uae_u8 *restore_filesys_hardfile (uae_u8 *src, bool *readonly)
 {
-	struct hardfiledata *hfd = &ui->hf;
-	TCHAR *s;
-
-	hfd->virtsize = restore_u64 ();
-	hfd->offset = restore_u64 ();
-	hfd->ci.highcyl = restore_u32 ();
-	hfd->ci.sectors = restore_u32 ();
-	hfd->ci.surfaces = restore_u32 ();
-	hfd->ci.reserved = restore_u32 ();
-	hfd->ci.blocksize = restore_u32 ();
-	hfd->ci.readonly = restore_u32 () != 0;
-	hfd->flags = restore_u32 ();
-	hfd->rdbcylinders = restore_u32 ();
-	hfd->rdbsectors = restore_u32 ();
-	hfd->rdbheads = restore_u32 ();
-	s = restore_string ();
-	_tcscpy (hfd->vendor_id, s);
-	xfree (s);
-	s = restore_string ();
-	_tcscpy (hfd->product_id, s);
-	xfree (s);
-	s = restore_string ();
-	_tcscpy (hfd->product_rev, s);
-	xfree (s);
-	s = restore_string ();
-	_tcscpy (hfd->ci.devname, s);
-	xfree (s);
+	restore_u64 (); // virtsize
+	restore_u64 (); // offset
+	restore_u32 (); // highcyl
+	restore_u32 (); // sectors
+	restore_u32 (); // surfaces
+	restore_u32 (); // reserved
+	restore_u32 (); // blocksize
+	if (restore_u32 () != 0)
+		*readonly = true;
+	restore_u32 (); // flags
+	restore_u32 (); // rdbcylinders
+	restore_u32 (); // rdbsectors
+	restore_u32 (); // rdbheads
+	// vendor, product, revision and device name
+	for (int i = 0; i < 4; i++)
+		xfree (restore_string ());
 	return src;
 }
 
@@ -9948,6 +9952,13 @@ static TCHAR *makenativepath (UnitInfo *ui, TCHAR *apath)
 	return pn;
 }
 
+static bool restore_filesys_contains(const UnitInfo *ui, const TCHAR *name)
+{
+	if (ui->volflags & (MYVOLUMEINFO_ARCHIVE | MYVOLUMEINFO_CDFS))
+		return true; // handled by the archive or ISO filesystem, not the host
+	return ui->rootdir[0] && restore_mount_contains(host_path(ui->rootdir), host_path(nname_to_host(name)));
+}
+
 static uae_u8 *restore_aino (UnitInfo *ui, Unit *u, uae_u8 *src)
 {
 	TCHAR *p, *p2, *pn;
@@ -9968,6 +9979,12 @@ static uae_u8 *restore_aino (UnitInfo *ui, Unit *u, uae_u8 *src)
 		a->uniq_external = restore_u64 ();
 	/* full Amiga-side path without drive, eg. "C/SetPatch" */
 	p = restore_string ();
+	if (a->uniq != 0 && !restore_mount_safe_guest_path (p)) {
+		write_log (_T("*** FS: Lock restore refused, unsafe path '%s'\n"), p);
+		xfree (p);
+		xfree (a);
+		return src;
+	}
 	/* root (p = volume label) */
 	if (a->uniq == 0) {
 		a->nname = my_strdup (ui->rootdir);
@@ -9988,6 +10005,13 @@ static uae_u8 *restore_aino (UnitInfo *ui, Unit *u, uae_u8 *src)
 	else
 		p2 = p;
 	pn = makenativepath (ui, p);
+	if (!restore_filesys_contains(ui, pn)) {
+		write_log (_T("FS: ignoring unavailable lock '%s'\n"), p);
+		xfree (p);
+		xfree (pn);
+		xfree (a);
+		return src;
+	}
 	a->nname = pn;
 	a->aname = my_strdup (p2);
 	/* create path to parent dir */
@@ -9998,13 +10022,8 @@ static uae_u8 *restore_aino (UnitInfo *ui, Unit *u, uae_u8 *src)
 	xfree(p);
 	if (flags & 2) {
 		a->dir = 1;
-		if (!my_existsdir(a->nname))
-			write_log (_T("*** FS: Directory '%s' missing!\n"), a->nname);
-		else
+		if (!(u->volflags & (MYVOLUMEINFO_ARCHIVE | MYVOLUMEINFO_CDFS)) && !is_writeprotected(u) && my_existsdir(a->nname))
 			fsdb_clean_dir (a);
-	} else {
-		if (!my_existsfile(a->nname))
-			write_log (_T("*** FS: File '%s' missing!\n"), a->nname);
 	}
 	if (base) {
 		fill_file_attrs (u, base, a);
@@ -10028,7 +10047,7 @@ static uae_u8 *restore_aino (UnitInfo *ui, Unit *u, uae_u8 *src)
 static uae_u8 *restore_key (UnitInfo *ui, Unit *u, uae_u8 *src)
 {
 	int uniq;
-	TCHAR *p, *pn;
+	TCHAR *p;
 	mode_t openmode;
 	int err;
 	int missing;
@@ -10051,43 +10070,30 @@ static uae_u8 *restore_key (UnitInfo *ui, Unit *u, uae_u8 *src)
 		savedsize = size;
 		k->file_pos = pos;
 	}
-	pn = makenativepath (ui, p);
-	openmode = ((k->dosmode & A_FIBF_READ) == 0 ? O_WRONLY
+	if (!restore_mount_safe_guest_path (p)) {
+		write_log (_T("*** FS: Open file restore refused, unsafe path '%s'\n"), p);
+		xfree (p);
+		xfree (k);
+		return src;
+	}
+	const bool writeprotected = is_writeprotected (u);
+	openmode = writeprotected ? O_RDONLY
+		: ((k->dosmode & A_FIBF_READ) == 0 ? O_WRONLY
 		: (k->dosmode & A_FIBF_WRITE) == 0 ? O_RDONLY
 		: O_RDWR);
-	write_log (_T("FS: open file '%s' ('%s'), pos=%llu\n"), p, pn, k->file_pos);
+	write_log (_T("FS: open file '%s', pos=%llu\n"), p, k->file_pos);
 	a = get_aino (u, &u->rootnode, p, &err);
-	if (!a)
-		write_log (_T("*** FS: Open file aino creation failed '%s'\n"), p);
 	missing = 1;
-	if (a) {
+	// A saved handle can reopen an existing file, never create a replacement.
+	// For a missing file get_aino() returns the parent directory and sets err.
+	if (!a || err || a->dir) {
+		write_log (_T("*** FS: Open file '%s' is not available!\n"), p);
+	} else if (!a->softlink && restore_filesys_contains(ui, a->nname)) {
 		missing = 0;
 		k->aino = a;
 		if (a->uniq != uniq)
 			write_log (_T("*** FS: Open file '%s' aino id %d != %d\n"), p, uniq, a->uniq);
-		if (!my_existsfile (pn)) {
-			write_log (_T("*** FS: Open file '%s' is missing, creating dummy file!\n"), p);
-			if (savedsize < 10 * 1024 * 1024) {
-				k->fd = fs_openfile (u, a, openmode | O_CREAT |O_BINARY);
-				if (k->fd) {
-					uae_u8 *buf = xcalloc (uae_u8, 10000);
-					uae_u64 sp = savedsize;
-					while (sp) {
-						uae_s64 s = sp >= 10000 ? 10000 : sp;
-						fs_write (k->fd, buf, (uae_u32)s);
-						sp -= s;
-					}
-					xfree(buf);
-					write_log (_T("*** FS: dummy file created\n"));
-				} else {
-					write_log (_T("*** FS: Open file '%s', couldn't create dummy file!\n"), p);
-				}
-			} else {
-				write_log (_T("*** FS: Too big, ignored\n"));
-			}
-		} else {
-			k->fd = fs_openfile (u, a, openmode | O_BINARY);
-		}
+		k->fd = fs_openfile (u, a, openmode | O_BINARY);
 		if (!k->fd) {
 			write_log (_T("*** FS: Open file '%s' failed to open!\n"), p);
 			missing = 1;
@@ -10352,8 +10358,6 @@ static uae_u8 *save_filesys_virtual (UnitInfo *ui, uae_u8 *dst)
 }
 
 
-static TCHAR *new_filesys_root_path, *new_filesys_fs_path;
-
 uae_u8 *save_filesys_common(size_t *len)
 {
 	uae_u8 *dstbak, *dst;
@@ -10376,11 +10380,6 @@ uae_u8 *restore_filesys_common(uae_u8 *src)
 	filesys_reset2 ();
 	a_uniq = restore_u64to32();
 	key_uniq = restore_u64to32();
-
-	xfree(new_filesys_root_path);
-	xfree(new_filesys_fs_path);
-	new_filesys_root_path = NULL;
-	new_filesys_fs_path = NULL;
 	return src;
 }
 
@@ -10457,94 +10456,98 @@ uae_u8 *save_filesys(int num, size_t *len)
 	return dstbak;
 }
 
-uae_u8 *restore_filesys_paths(uae_u8 *src)
+// The state only selects one of the host's configured mounts. Its path, geometry,
+// filesystem driver and write protection come from currprefs.
+static bool restore_filesys_host_mount (struct uaedev_config_info *ci, restore_mount_kind kind,
+	const TCHAR *rootdir, const TCHAR *devname, const TCHAR *relative)
 {
-	restore_u32();
-	restore_u32();
-	restore_u16();
-	new_filesys_root_path = restore_path_full();
-	new_filesys_fs_path = restore_path_full();
-	return src;
+	for (int i = 0; i < currprefs.mountitems; i++) {
+		const struct uaedev_config_info *host = &currprefs.mountconfig[i].ci;
+		if (host->controller_type != HD_CONTROLLER_TYPE_UAE || (host->type != UAEDEV_DIR && host->type != UAEDEV_HDF))
+			continue;
+		TCHAR path[MAX_DPATH];
+		path[0] = 0;
+		cfgfile_resolve_path_out_load (host->rootdir, path, MAX_DPATH, host->volname[0] ? PATH_DIR : PATH_HDF);
+		const restore_mount_kind host_kind = host->type == UAEDEV_DIR ? restore_mount_kind::directory : restore_mount_kind::hardfile;
+		if (!restore_mount_matches(kind, rootdir, devname, host_kind, path, host->devname,
+			[relative](const TCHAR *configured, const TCHAR *saved) {
+				return savestate_media_matches(configured, saved, relative);
+			}))
+			continue;
+		*ci = *host;
+		_tcscpy (ci->rootdir, path);
+		ci->flags = MYVOLUMEINFO_REUSABLE;
+		return true;
+	}
+	return false;
 }
 
-uae_u8 *restore_filesys(uae_u8 *src)
+uae_u8 *restore_filesys(uae_u8 *src, const TCHAR *relative)
 {
-	int type, devno;
-	UnitInfo *ui;
-	TCHAR *devname = 0, *volname = 0, *rootdir = 0, *filesysdir = 0;
-	uae_u32 startup;
-	struct uaedev_config_info *ci;
-
 	if (restore_u32() != 2)
-		goto end2;
-	devno = restore_u32 ();
-	ui = &mountinfo.ui[devno];
-	ci = &ui->hf.ci;
-	uci_set_defaults (ci, false);
-	type = restore_u16 ();
-	if (type == FILESYS_VIRTUAL) {
-		rootdir = restore_path (SAVESTATE_PATH_VDIR);
-	} else if (type == FILESYS_CD) {
-		rootdir = restore_path (SAVESTATE_PATH_VDIR);
-		if (cd_unit_offset == MAX_FILESYSTEM_UNITS)
-			cd_unit_offset = devno;
-		cd_unit_number++;
-	} else if (type == FILESYS_HARDFILE || type == FILESYS_HARDFILE_RDB) {
-		rootdir = restore_path (SAVESTATE_PATH_HDF);
-	} else if (type == FILESYS_HARDDRIVE) {
-		rootdir = restore_path (SAVESTATE_PATH_HD);
-	} else {
-		rootdir = restore_path (SAVESTATE_PATH);
-	}
-	devname = restore_string ();
-	volname = restore_string ();
-	filesysdir = restore_path (SAVESTATE_PATH);
-	ci->bootpri = restore_u8 ();
-	ci->readonly = restore_u8 () != 0;
-	startup = restore_u32 ();
+		return src;
+	const uae_u32 devno = restore_u32 ();
+	const int type = restore_u16 ();
+	TCHAR *rootdir = restore_string ();
+	TCHAR *devname = restore_string ();
+	TCHAR *volname = restore_string ();
+	xfree (restore_string ()); // filesystem driver: the host mount's is used
+	restore_u8 (); // bootpri: likewise
+	bool readonly = restore_u8 () != 0;
+	const uae_u32 startup = restore_u32 ();
 	filesys_configdev = restore_u32 ();
+	if (type == FILESYS_HARDFILE || type == FILESYS_HARDFILE_RDB)
+		src = restore_filesys_hardfile (src, &readonly);
 
-	if (new_filesys_root_path) {
-		xfree(rootdir);
-		rootdir = new_filesys_root_path;
-		new_filesys_root_path = NULL;
-	}
-	if (new_filesys_fs_path) {
-		xfree(filesysdir);
-		filesysdir = new_filesys_fs_path;
-		new_filesys_fs_path = NULL;
+	struct uaedev_config_info ci;
+	bool allowed = false;
+	if (devno >= MAX_FILESYSTEM_UNITS) {
+		write_log (_T("filesys: invalid unit %u in state file\n"), devno);
+	} else if (type == FILESYS_CD) {
+		// CD units have no host path. They exist only if the host automounts CD drives.
+		const int unit = devno;
+		const int offset = cd_unit_offset == MAX_FILESYSTEM_UNITS ? unit : cd_unit_offset;
+		if (currprefs.scsi && currprefs.automount_cddrives && unit >= offset && unit <= offset + cd_unit_number) {
+			uci_set_defaults (&ci, false);
+			_tcscpy (ci.rootdir, _T("/"));
+			ci.readonly = true;
+			ci.sectors = 1;
+			ci.surfaces = 1;
+			ci.blocksize = 2048;
+			cd_unit_offset = offset;
+			cd_unit_number++;
+			allowed = true;
+		}
+	} else if (type == FILESYS_VIRTUAL) {
+		allowed = restore_filesys_host_mount (&ci, restore_mount_kind::directory, rootdir, devname, relative);
+		// the guest may have renamed the volume
+		if (allowed && volname[0])
+			_sntprintf (ci.volname, sizeof ci.volname / sizeof (TCHAR), _T("%s"), volname);
+	} else if (type == FILESYS_HARDFILE || type == FILESYS_HARDFILE_RDB || type == FILESYS_HARDDRIVE) {
+		allowed = restore_filesys_host_mount (&ci, restore_mount_kind::hardfile, rootdir, devname, relative);
 	}
 
-	if (type == FILESYS_HARDFILE || type == FILESYS_HARDFILE_RDB) {
-		src = restore_filesys_hardfile (ui, src);
-		xfree (volname);
-		volname = NULL;
+	if (!allowed) {
+		error_log (_T("State restore: '%s' is not a configured mount, not mounted."), rootdir);
+	} else {
+		_sntprintf (ci.devname, sizeof ci.devname / sizeof (TCHAR), _T("%s"), devname);
+		if (readonly)
+			ci.readonly = true;
+		// custom: the path is already resolved
+		if (set_filesys_unit (devno, &ci, true) < 0) {
+			write_log (_T("filesys '%s' failed to restore\n"), rootdir);
+		} else {
+			UnitInfo *ui = &mountinfo.ui[devno];
+			ui->devno = devno;
+			ui->startup = startup;
+			if (type == FILESYS_VIRTUAL || type == FILESYS_CD)
+				src = restore_filesys_virtual (ui, src, devno);
+			write_log (_T("'%s' restored\n"), rootdir);
+		}
 	}
-	_tcscpy (ci->rootdir, rootdir);
-	_tcscpy (ci->devname, devname);
-	_tcscpy (ci->volname, volname ? volname : _T(""));
-	_tcscpy (ci->filesys, filesysdir);
-
-	if (set_filesys_unit (devno, ci, false) < 0) {
-		write_log (_T("filesys '%s' failed to restore\n"), rootdir);
-		goto end;
-	}
-	ui->devno = devno;
-	ui->startup = startup;
-	if (type == FILESYS_VIRTUAL || type == FILESYS_CD)
-		src = restore_filesys_virtual (ui, src, devno);
-
-	write_log (_T("'%s' restored\n"), rootdir);
-end:
 	xfree (rootdir);
 	xfree (devname);
 	xfree (volname);
-	xfree (filesysdir);
-end2:
-	xfree(new_filesys_root_path);
-	xfree(new_filesys_fs_path);
-	new_filesys_root_path = NULL;
-	new_filesys_fs_path = NULL;
 	return src;
 }
 

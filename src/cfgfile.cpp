@@ -11,6 +11,7 @@
 #include "sysdeps.h"
 
 #include "options.h"
+#include "guest_permissions.h"
 #include "uae.h"
 #include "audio.h"
 #include "custom.h"
@@ -3982,6 +3983,25 @@ static int cfgfile_path (const TCHAR *option, const TCHAR *value, const TCHAR *n
 	return cfgfile_path (option, value, name, location, maxsz, nullptr);
 }
 
+// Builds "<savestate folder><name>[.uss]". Leaves out untouched when the result does not fit.
+static bool cfgfile_savestate_name(const TCHAR *name, TCHAR (&out)[MAX_DPATH])
+{
+	TCHAR path[MAX_DPATH];
+	get_savestate_path(path, MAX_DPATH);
+	const size_t dirlen = _tcslen(path);
+	const size_t len = dirlen + _tcslen(name);
+	if (len >= MAX_DPATH)
+		return false;
+	_tcscpy(path + dirlen, name);
+	if (len >= 4 && _tcsicmp(path + len - 4, _T(".uss"))) {
+		if (len + 4 >= MAX_DPATH)
+			return false;
+		_tcscpy(path + len, _T(".uss"));
+	}
+	_tcscpy(out, path);
+	return true;
+}
+
 static int cfgfile_multipath (const TCHAR *option, const TCHAR *value, const TCHAR *name, struct multipath *mp, struct uae_prefs *p)
 {
 	TCHAR tmploc[MAX_DPATH];
@@ -5080,10 +5100,8 @@ static int cfgfile_parse_host (struct uae_prefs *p, TCHAR *option, TCHAR *value)
 	}
 
 	if (cfgfile_string (option, value, _T("statefile_name"), tmpbuf, sizeof tmpbuf / sizeof (TCHAR))) {
-		get_savestate_path (savestate_fname, sizeof savestate_fname / sizeof (TCHAR));
-		_tcscat (savestate_fname, tmpbuf);
-		if (_tcslen (savestate_fname) >= 4 && _tcsicmp (savestate_fname + _tcslen (savestate_fname) - 4, _T(".uss")))
-			_tcscat (savestate_fname, _T(".uss"));
+		if (!cfgfile_savestate_name(tmpbuf, savestate_fname))
+			cfgfile_warning(_T("statefile_name is too long\n"));
 		return 1;
 	}
 
@@ -8932,20 +8950,17 @@ static int cfgfile_handle_custom_event (TCHAR *custom, int mode)
 }
 #endif
 
-// Splits s into at most max tokens. Returns the token count, or -1 when a
-// token does not fit in MAX_DPATH (the input comes from the guest through
-// uaelib trap 82, so its length is not trusted).
+// outp needs max + 1 entries including the terminator. Never apply a
+// truncated request: reject excess tokens and tokens too big for MAX_DPATH.
 static int cmdlineparser (const TCHAR *s, TCHAR *outp[], int max)
 {
 	int j, cnt = 0;
 	int slash = 0;
 	int quote = 0;
 	TCHAR tmp1[MAX_DPATH];
-	const TCHAR *prev;
 	int doout;
 
 	doout = 0;
-	prev = s;
 	j = 0;
 	tmp1[0] = 0;
 	outp[0] = nullptr;
@@ -8970,12 +8985,8 @@ static int cmdlineparser (const TCHAR *s, TCHAR *outp[], int max)
 			doout = 1;
 		if (!doout) {
 			if (j >= 0) {
-				if (j >= MAX_DPATH - 1) {
-					for (int i = 0; i < cnt; i++)
-						xfree (outp[i]);
-					outp[0] = nullptr;
-					return -1;
-				}
+				if (j >= MAX_DPATH - 1)
+					goto invalid;
 				tmp1[j] = c;
 				tmp1[j + 1] = 0;
 			}
@@ -8992,31 +9003,33 @@ static int cmdlineparser (const TCHAR *s, TCHAR *outp[], int max)
 		}
 		slash = 0;
 	}
+	if (cnt == max && *s)
+		goto invalid;
 	if (j > 0 && cnt < max) {
 		outp[cnt++] = my_strdup (tmp1);
 		outp[cnt] = nullptr;
 	}
 	return cnt;
+invalid:
+	for (int i = 0; i < cnt; i++)
+		xfree (outp[i]);
+	outp[0] = nullptr;
+	return -1;
 }
 
 #define UAELIB_MAX_PARSE 100
 
-static bool cfgfile_parse_uaelib_option (struct uae_prefs *p, const TCHAR *option, const TCHAR *value, int type)
+// Queues a state save into the savestate folder unless another state operation is pending.
+static bool cfgfile_statefile_save(const TCHAR *name)
 {
-	TCHAR tmp[MAX_DPATH];
-	if (cfgfile_path(option, value, _T("statefile_save"), tmp, sizeof(tmp) / sizeof(TCHAR))) {
-		if (!savestate_state) {
-			savestate_state = STATE_SAVE;
-			get_savestate_path(savestate_fname, sizeof(savestate_fname) / sizeof(TCHAR));
-			_tcscat(savestate_fname, tmp);
-			if (_tcslen(savestate_fname) >= 4 && _tcsicmp(savestate_fname + _tcslen(savestate_fname) - 4, _T(".uss"))) {
-				_tcscat(savestate_fname, _T(".uss"));
-			}
-		}
-		return true;
+	TCHAR path[MAX_DPATH];
+	if (!cfgfile_savestate_name(name, path))
+		return false;
+	if (!savestate_state) {
+		_tcscpy(savestate_fname, path);
+		savestate_state = STATE_SAVE;
 	}
-
-	return false;
+	return true;
 }
 
 int cfgfile_searchconfig(const TCHAR *in, int index, TCHAR *out, int outsize)
@@ -9113,7 +9126,13 @@ static void shellexec_cb(uae_u32 id, uae_u32 status, uae_u32 flags, const char *
 	}
 }
 
-static int execcmdline(struct uae_prefs *prefs, int argv, TCHAR **argc, TCHAR *out, int outsize, bool confonly)
+enum class cmdline_access {
+	config,  // configuration options only: shaders and guests without the host opt-in
+	actions, // adds input events and statefile_save: guests with the host opt-in
+	host     // adds console commands
+};
+
+static int execcmdline(struct uae_prefs *prefs, int argv, TCHAR **argc, TCHAR *out, int outsize, cmdline_access access)
 {
 	int ret = 0;
 	bool changed = false;
@@ -9127,38 +9146,31 @@ static int execcmdline(struct uae_prefs *prefs, int argv, TCHAR **argc, TCHAR *o
 			if (!_tcsicmp(argc[i], _T("compfpu")))
 				compfpu_given = true;
 #endif
-			if (!confonly) {
-				if (!_tcsicmp(argc[i], _T("shellexec"))) {
-					TCHAR *cmd = argc[i + 1];
-					uae_u32 flags = 0;
-					i++;
-					while (argv > i + 1) {
-						TCHAR *next = argc[i + 1];
-						if (!_tcsicmp(next, _T("out"))) {
-							flags |= 2;
-						}
-						if (!_tcsicmp(next, _T("res"))) {
-							flags |= 1;
-						}
+			if (access == cmdline_access::host && !_tcsicmp(argc[i], _T("shellexec"))) {
+				TCHAR *cmd = argc[i + 1];
+				uae_u32 flags = 0;
+				i++;
+				while (argv > i + 1) {
+					TCHAR *next = argc[i + 1];
+					if (!_tcsicmp(next, _T("out"))) {
+						flags |= 2;
 					}
-					filesys_shellexecute2(cmd, nullptr, nullptr, 0, 0, 0, flags, nullptr, 0, shellexec_cb, nullptr);
+					if (!_tcsicmp(next, _T("res"))) {
+						flags |= 1;
+					}
 				}
+				filesys_shellexecute2(cmd, nullptr, nullptr, 0, 0, 0, flags, nullptr, 0, shellexec_cb, nullptr);
+			}
 #ifdef DEBUGGER
-		else if (!_tcsicmp(argc[i], _T("dbg"))) {
-					debug_parser(argc[i + 1], out, outsize);
-				}
+			else if (access == cmdline_access::host && !_tcsicmp(argc[i], _T("dbg"))) {
+				debug_parser(argc[i + 1], out, outsize);
+			}
 #endif
-				else if (!inputdevice_uaelib(argc[i], argc[i + 1])) {
-					if (!cfgfile_parse_uaelib_option(prefs, argc[i], argc[i + 1], 0)) {
-						if (!cfgfile_parse_option(prefs, argc[i], argc[i + 1], 0)) {
-							ret = 5;
-							break;
-						}
-					}
-					changed = true;
-				}
-			} else {
-				if (!cfgfile_parse_option(prefs, argc[i], argc[i + 1], 0)) {
+			else if (access == cmdline_access::config || !inputdevice_uaelib(argc[i], argc[i + 1])) {
+				const bool ok = access != cmdline_access::config && !_tcscmp(argc[i], _T("statefile_save"))
+					? cfgfile_statefile_save(argc[i + 1])
+					: cfgfile_parse_option(prefs, argc[i], argc[i + 1], 0) != 0;
+				if (!ok) {
 					ret = 5;
 					break;
 				}
@@ -9180,13 +9192,12 @@ static int execcmdline(struct uae_prefs *prefs, int argv, TCHAR **argc, TCHAR *o
 		set_config_changed();
 		set_special(SPCFLAG_MODE_CHANGE);
 	}
-	return 0;
+	return ret;
 }
 
-uae_u32 cfgfile_modify (uae_u32 index, const TCHAR *parms, uae_u32 size, TCHAR *out, uae_u32 outsize)
+static uae_u32 cfgfile_modify_impl(uae_u32 index, const TCHAR *parms, uae_u32 size, TCHAR *out, uae_u32 outsize, bool guest)
 {
-	TCHAR *p;
-	TCHAR *argc[UAELIB_MAX_PARSE];
+	TCHAR *argc[UAELIB_MAX_PARSE + 1];
 	int argv, i;
 	uae_u32 err;
 	static TCHAR *configsearch;
@@ -9195,7 +9206,6 @@ uae_u32 cfgfile_modify (uae_u32 index, const TCHAR *parms, uae_u32 size, TCHAR *
 		*out = 0;
 	err = 0;
 	argv = 0;
-	p = nullptr;
 	if (index != 0xffffffff) {
 		if (!configstore) {
 			err = 20;
@@ -9246,12 +9256,32 @@ uae_u32 cfgfile_modify (uae_u32 index, const TCHAR *parms, uae_u32 size, TCHAR *
 		goto end;
 	}
 
-	err = execcmdline(&changed_prefs, argv, argc, out, outsize, false);
+	// Validate the whole guest request before applying even the first pair.
+	// Guests never reach the console commands, with or without the host opt-in.
+	if (guest) {
+		const bool permission = changed_prefs.native_code;
+		const bool native = guest_permissions::native_access(currprefs.native_code, permission);
+		if (!guest_permissions::can_modify(argc, argv, native)) {
+			// 5: unpaired arguments, 13: not permitted.
+			err = argv % 2 ? 5 : 13;
+			goto end;
+		}
+		err = execcmdline(&changed_prefs, argv, argc, out, outsize,
+			native ? cmdline_access::actions : cmdline_access::config);
+		// Presets can reset multiple preferences as a side effect.
+		changed_prefs.native_code = permission;
+	} else {
+		err = execcmdline(&changed_prefs, argv, argc, out, outsize, cmdline_access::host);
+	}
 end:
 	for (i = 0; i < argv; i++)
 		xfree (argc[i]);
-	xfree (p);
 	return err;
+}
+
+uae_u32 cfgfile_modify(uae_u32 index, const TCHAR *parms, uae_u32 size, TCHAR *out, uae_u32 outsize)
+{
+	return cfgfile_modify_impl(index, parms, size, out, outsize, false);
 }
 
 uae_u32 cfgfile_uaelib_modify(TrapContext *ctx, uae_u32 index, uae_u32 parms, uae_u32 size, uae_u32 out, uae_u32 outsize)
@@ -9278,6 +9308,8 @@ uae_u32 cfgfile_uaelib_modify(TrapContext *ctx, uae_u32 index, uae_u32 parms, ua
 				return 0;
 		}
 	}
+	if (size > 10000)
+		return 10;
 	parms_p = xmalloc (uae_char, size + 1);
 	if (!parms_p) {
 		ret = 10;
@@ -9299,7 +9331,7 @@ uae_u32 cfgfile_uaelib_modify(TrapContext *ctx, uae_u32 index, uae_u32 parms, ua
 	}
 	p[i] = 0;
 	parms_in = au (parms_p);
-	ret = cfgfile_modify (index, parms_in, size, out_p, outsize);
+	ret = cfgfile_modify_impl(index, parms_in, size, out_p, outsize, true);
 	xfree (parms_in);
 	if (out && outsize > 0) {
 		parms_out = ua (out_p);
@@ -9352,43 +9384,6 @@ uae_u32 cfgfile_uaelib(TrapContext *ctx, int mode, uae_u32 name, uae_u32 dst, ua
 		return dst;
 	}
 	return 0;
-}
-
-uae_u8 *restore_configuration (uae_u8 *src)
-{
-	struct uae_prefs *p = &currprefs;
-	TCHAR *sp = au (reinterpret_cast<char*>(src));
-	TCHAR *s = sp;
-	for (;;) {
-		TCHAR option[MAX_DPATH];
-		TCHAR value[MAX_DPATH];
-		TCHAR tmp[MAX_DPATH];
-
-		TCHAR *ss = s;
-		while (*s && *s != 10 && *s != 13)
-			s++;
-		if (*s == 0) {
-			xfree(sp);
-			return src += strlen(reinterpret_cast<char*>(src)) + 1;
-		}
-		*s++ = 0;
-		while (*s == 10 || *s == 13)
-			s++;
-		if (cfgfile_separate_line(ss, option, value)) {
-			if (!_tcsncmp(option, _T("diskimage"), 9)) {
-				for (int i = 0; i < MAX_SPARE_DRIVES; i++) {
-					_sntprintf(tmp, sizeof tmp, _T("diskimage%d"), i);
-					if (!_tcscmp(option, tmp)) {
-						cfgfile_string(option, value, tmp, p->dfxlist[i], sizeof p->dfxlist[i] / sizeof(TCHAR));
-#ifdef AMIBERRY
-						target_resolve_relative_path(p->dfxlist[i], sizeof p->dfxlist[i] / sizeof(TCHAR));
-#endif
-						break;
-					}
-				}
-			}
-		}
-	}
 }
 
 uae_u8 *save_configuration (size_t *len, bool fullconfig)
@@ -11238,12 +11233,12 @@ void cfgfile_get_shader_config(struct uae_prefs *prefs, int rtg)
 			}
 		}
 		if (cmd) {
-			TCHAR *argc[UAELIB_MAX_PARSE];
+			TCHAR *argc[UAELIB_MAX_PARSE + 1];
 			cmd[len] = 0;
 			write_log(_T("Shader '%s' config '%s'\n"), tmp, cmd);
 			int argv = cmdlineparser(cmd, argc, UAELIB_MAX_PARSE);
 			if (argv > 0) {
-				execcmdline(prefs, argv, argc, NULL, 0, true);
+				execcmdline(prefs, argv, argc, NULL, 0, cmdline_access::config);
 			}
 			for (int i = 0; i < argv; i++) {
 				xfree(argc[i]);
