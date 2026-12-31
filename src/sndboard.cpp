@@ -1237,7 +1237,7 @@ static void uaesnd_timer(uae_u32 v)
 	if (s->timer_cnt > 0 && data->enabled) {
 		s->timer_event_time = uaesnd_timer_period(s->timer_cnt);
 		if (s->timer_event_time > 0) {
-			event2_newevent_xx(-1, s->timer_event_time, (int)(s - &data->stream[0]), uaesnd_timer);
+			event2_newevent_xx(-1, s->timer_event_time, v, uaesnd_timer);
 			uaesnd_irq(s, 0x10);
 		}
 	}
@@ -1261,12 +1261,19 @@ static void uaesnd_put(struct uaesndboard_data *data, struct uaesndboard_stream 
 		write_log(_T("uaesnd timer %d: %d -> %d\n"), s - &data->stream[0], s->timer_cnt, timer_cnt);
 #endif
 		if (timer_cnt != s->timer_cnt) {
+			// A frequency change replaces this stream's timer, not the
+			// other streams or boards that share its callback.
+			const uae_u32 id = ((data - uaesndboard) << 16) | (s - data->stream);
+			for (auto &e : eventtab2) {
+				if (e.active && e.handler == uaesnd_timer && e.data == id)
+					e.active = false;
+			}
 			s->timer_cnt = 0;
 			if (timer_cnt > 0) {
 				s->timer_event_time = uaesnd_timer_period(timer_cnt);
 				if (s->timer_event_time > 0) {
 					s->timer_cnt = timer_cnt;
-					event2_newevent_xx(-1, s->timer_event_time, (((int)(data - &uaesndboard[0])) << 16) | ((int)(s - &data->stream[0])), uaesnd_timer);
+					event2_newevent_xx(-1, s->timer_event_time, id, uaesnd_timer);
 				}
 			}
 		}

@@ -64,7 +64,7 @@ struct ev2
 	evt_t evtime;
 	uae_u32 data;
 	evfunc2 handler;
-	ev2 *next;
+	uae_u64 sequence;
 };
 
 // hsync handlers must have priority over misc
@@ -196,6 +196,9 @@ STATIC_INLINE bool cycles_in_range(evt_t endcycles)
 }
 
 extern void MISC_handler(void);
+extern int event2_pending(int *slots, uae_u64 &through);
+extern void event2_drain(void);
+extern void event2_restore(evt_t t, uae_u32 data, evfunc2 func);
 extern void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func);
 extern void event2_newevent_x_replace(evt_t t, uae_u32 data, evfunc2 func);
 extern void event2_newevent_x_replace_exists(evt_t t, uae_u32 data, evfunc2 func);

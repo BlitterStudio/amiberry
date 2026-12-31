@@ -343,92 +343,83 @@ void do_cycles_slow(int cycles_to_add)
 }
 
 static int event2max;
-static int event2cnt;
-static int event2total;
-static int event2restart;
 static int firstvent2idx;
-static int event2next;
+static uae_u64 event2seq;
+
+// A reused slot may precede older writes to the same interrupt register.
+static bool event2_before(int a, int b)
+{
+	const ev2 &lhs = eventtab2[a], &rhs = eventtab2[b];
+	return lhs.evtime < rhs.evtime || (lhs.evtime == rhs.evtime && lhs.sequence < rhs.sequence);
+}
 
 static void events_schedule_misc(void)
 {
-	evt_t ct = get_cycles();
-	evt_t mintime = EVT_MAX;
-
 	firstvent2idx = -1;
-	event2total = 0;
 	for (int i = 0; i < event2max; i++) {
-		ev2 *e = &eventtab2[i];
-		if (e->active) {
-			event2total++;
-			evt_t eventtime = e->evtime - ct;
-			if (eventtime < mintime) {
-				mintime = eventtime;
-				firstvent2idx = i;
-			}
-		}
+		if (eventtab2[i].active && (firstvent2idx < 0 || event2_before(i, firstvent2idx)))
+			firstvent2idx = i;
 	}
-	if (firstvent2idx >= 0) {
-		ev *e = &eventtab[ev_misc];
-		e->active = true;
-		e->oldcycles = ct;
-		e->evtime = ct + mintime;
+	ev &misc = eventtab[ev_misc];
+	misc.active = firstvent2idx >= 0;
+	if (misc.active) {
+		misc.oldcycles = get_cycles();
+		misc.evtime = eventtab2[firstvent2idx].evtime;
 	}
+}
+
+static void event2_dispatch(int slot)
+{
+	ev2 &e = eventtab2[slot];
+	e.active = false;
+	e.handler(e.data);
 }
 
 void MISC_handler(void)
 {
-	evt_t ct = get_cycles();
-
-	if (firstvent2idx >= 0 && eventtab2[firstvent2idx].active && eventtab2[firstvent2idx].evtime == ct) {
-		for(;;) {
-			int idx = firstvent2idx;
-			firstvent2idx = -1;
-			eventtab2[idx].active = false;
-			event2next = idx;
-			eventtab2[idx].handler(eventtab2[idx].data);
-			ev *e = &eventtab[ev_misc];
-			e->active = false;
-			// if this event is active again, new events were added. Handle it normally.
-			if (!eventtab2[idx].active) {
-				// if more than 1 event was active, reschedule.
-				if (event2total > 1) {
-					events_schedule_misc();
-					// more than 1 event with same evtime
-					if (firstvent2idx >= 0 && eventtab2[firstvent2idx].active && eventtab2[firstvent2idx].evtime == ct) {
-						continue;
-					}
-				}
-				return;
-			}
-			break;
-		}
+	if (firstvent2idx < 0 || !eventtab2[firstvent2idx].active)
+		events_schedule_misc();
+	while (firstvent2idx >= 0 && eventtab2[firstvent2idx].evtime == get_cycles()) {
+		const int slot = firstvent2idx;
+		firstvent2idx = -1;
+		eventtab[ev_misc].active = false;
+		event2_dispatch(slot);
+		// The callback may have cancelled another event or reused this slot.
+		events_schedule_misc();
 	}
+}
 
-	evt_t mintime;
-	int eidx = 0;
-	int total = 0;
-	firstvent2idx = -1;
-	if (event2cnt) {
-		event2restart++;
-	}
-	eventtab[ev_misc].active = 0;
-	mintime = EVT_MAX;
+// Save the dispatch order, not the slot numbers. The sequence limit excludes
+// events queued by callbacks while processing this batch.
+int event2_pending(int *slots, uae_u64 &through)
+{
+	through = event2seq;
+	int count = 0;
 	for (int i = 0; i < event2max; i++) {
-		ev2 *e = &eventtab2[i];
-		if (e->active && e->evtime == ct) {
-			e->active = false;
-			event2cnt++;
-			e->handler(e->data);
-			event2cnt--;
-			if (event2restart > 0) {
-				event2restart--;
-				mintime = EVT_MAX;
-				i = 0;
-			}
+		if (!eventtab2[i].active)
+			continue;
+		int j = count++;
+		while (j > 0 && event2_before(i, slots[j - 1])) {
+			slots[j] = slots[j - 1];
+			j--;
 		}
+		slots[j] = i;
 	}
+	return count;
+}
 
+void event2_drain(void)
+{
+	int slots[ev2_max];
+	uae_u64 through;
+	const int count = event2_pending(slots, through);
+	for (int i = 0; i < count; i++) {
+		const ev2 &e = eventtab2[slots[i]];
+		if (e.active && e.sequence <= through)
+			event2_dispatch(slots[i]);
+	}
 	events_schedule_misc();
+	events_schedule();
 }
 
 void event2_newevent_xx_ce(evt_t t, uae_u32 data, evfunc2 func)
@@ -440,69 +431,69 @@ void event2_newevent_xx_ce(evt_t t, uae_u32 data, evfunc2 func)
 	event2_newevent_xx(-1, t, data, func);
 }
 
-void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func)
+static void event2_enqueue(int no, evt_t t, uae_u32 data, evfunc2 func, bool restoring)
 {
-	evt_t ct = get_cycles();
-	evt_t et;
-
-	et = t + ct;
-	if (no < 0) {
-		no = event2next;
-		for (;;) {
-			if (!eventtab2[no].active) {
-				break;
-			}
-			if (eventtab2[no].evtime == et && eventtab2[no].handler == func && eventtab2[no].data == data)
-				break;
-			no++;
-			if (no == event2max) {
-				no = ev2_misc;
-			}
-			if (no == event2next) {
-				// we may have multiple interrupts queued, merge if possible
-				for (int i = 0; i < event2max; i++) {
-					auto ev2 = &eventtab2[i];
-					if (ev2->active && ev2->handler == func && ev2->evtime == et && func == event_doint_delay_do_ext) {
-						ev2->data |= data;
-						return;
-					}
-				}
-				if (event2max < ev2_max) {
-					no = event2max;
-					event2max *= 2;
-					continue;
-				}
-				write_log(_T("out of event2's!\n"));
-				// execute most recent event immediately
-				evt_t mintime = EVT_MAX;
-				int minevent = -1;
-				evt_t ct = get_cycles();
-				for (int i = 0; i < event2max; i++) {
-					if (eventtab2[i].active) {
-						evt_t eventtime = eventtab2[i].evtime - ct;
-						if (eventtime < mintime) {
-							mintime = eventtime;
-							minevent = i;
-						}
-					}
-				}
-				if (minevent >= 0) {
-					eventtab2[minevent].active = false;
-					eventtab2[minevent].evtime = EVT_MAX;
-					eventtab2[minevent].handler(eventtab2[minevent].data);
-				}
-				continue;
+	const evt_t et = get_cycles() + t;
+	const uae_u64 through = event2seq;
+	while (no < 0) {
+		int last = -1;
+		for (int i = 0; i < event2max; i++) {
+			const ev2 &e = eventtab2[i];
+			if (!e.active) {
+				if (no < 0)
+					no = i;
+			} else if (e.evtime == et && (last < 0 || e.sequence > eventtab2[last].sequence)) {
+				last = i;
 			}
 		}
-		event2next = no;
+		// Never fold a SET across a CLEAR, even when both SETs are identical.
+		if (!restoring && last >= 0 && eventtab2[last].handler == func) {
+			if (eventtab2[last].data == data)
+				return;
+			if (no < 0 && event2max == ev2_max && func == event_doint_delay_do_ext) {
+				eventtab2[last].data |= data;
+				return;
+			}
+		}
+		if (no >= 0)
+			break;
+		if (event2max < ev2_max) {
+			no = event2max;
+			event2max *= 2;
+			break;
+		}
+		// Only force each originally pending event once. A periodic timer
+		// can refill its slot with the same deadline without time advancing.
+		int earliest = -1;
+		for (int i = 0; i < event2max; i++) {
+			if (eventtab2[i].sequence <= through && (earliest < 0 || event2_before(i, earliest)))
+				earliest = i;
+		}
+		if (earliest < 0) {
+			write_log(_T("event2 queue full of recurring events, dropping new event\n"));
+			return;
+		}
+		event2_dispatch(earliest);
 	}
 	ev2 *e = &eventtab2[no];
+	e->sequence = ++event2seq;
 	e->active = true;
 	e->evtime = et;
 	e->handler = func;
 	e->data = data;
 	events_schedule_misc();
 	events_schedule();
+}
+
+void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func)
+{
+	event2_enqueue(no, t, data, func, false);
+}
+
+void event2_restore(evt_t t, uae_u32 data, evfunc2 func)
+{
+	// Two identical records may have had a cancelled event between them.
+	event2_enqueue(-1, t, data, func, true);
 }
 
 void event2_newevent_x_replace_exists(evt_t t, uae_u32 data, evfunc2 func)
@@ -573,9 +564,9 @@ void clear_events(void)
 		eventtab[i].oldcycles = get_cycles();
 	}
 	event2max = 2;
+	event2seq = 0;
 	for (int i = 0; i < ev2_max; i++) {
 		eventtab2[i].active = 0;
 	}
-	event2next = 0;
 	firstvent2idx = -1;
 }

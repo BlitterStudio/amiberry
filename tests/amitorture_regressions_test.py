@@ -6513,37 +6513,269 @@ int main() {
 }
 """)
 
-    def test_misc_dispatch_ignores_inactive_events(self):
+    def _run_event2(self, scenario):
+        """Run scenario against the whole production event2 queue of events.cpp."""
         text = source("src/events.cpp")
+        header = source("src/include/events.h")
         start = text.index("static int event2max;")
-        end = text.index("void event2_newevent_xx_ce", start)
+        end = text.index("void event_init(void)", start)
+        declarations = "".join(function(header, signature) + ";\n" for signature in (
+            "struct ev\n", "struct ev2\n", "enum {\n\tev_sync", "enum {\n\tev2_misc"))
         run_cpp(r"""
-using evt_t = uint64_t;
-constexpr evt_t EVT_MAX = ~evt_t(0);
-constexpr int ev_misc = 0;
-struct ev { bool active; evt_t oldcycles, evtime; } eventtab[1];
-struct ev2 { bool active; evt_t evtime; void (*handler)(uae_u32); uae_u32 data; };
-ev2 eventtab2[4];
-evt_t now;
+using evt_t = long long;
+using evfunc = void (*)();
+using evfunc2 = void (*)(uae_u32);
+constexpr evt_t EVT_MAX = 0x7fffffffffffffffLL;
+constexpr int CYCLE_UNIT = 512;
+#define _T(x) x
+""" + declarations + r"""
+ev eventtab[ev_max];
+ev2 eventtab2[ev2_max];
+struct { bool cpu_memory_cycle_exact = true; } currprefs;
+evt_t now = 1000, nextevent;
 evt_t get_cycles() { return now; }
-""" + text[start:end] + r"""
+void events_schedule() {}
+void write_log(const char*, ...) {}
+void event_doint_delay_do_ext(uae_u32);
+void event2_newevent_xx(int, evt_t, uae_u32, evfunc2);
+""" + text[start:end] + function(text, "void clear_events(void)") + r"""
+using Trace = std::vector<uae_u32>;
+constexpr uae_u32 CLR = 0x80000000;
+Trace trace;
+uae_u32 intreq;
+void event_doint_delay_do_ext(uae_u32 v) { intreq |= v; trace.push_back(v); }
+void clear_intreq(uae_u32 v) { intreq &= ~v; trace.push_back(CLR | v); }
+void note(uae_u32 v) { trace.push_back(v); }
+void filler(uae_u32) { assert(false); }
+void at(evt_t t, uae_u32 data, evfunc2 func) { event2_newevent_xx(-1, t, data, func); }
+void reset() { clear_events(); trace.clear(); intreq = 0; }
+void dispatch(evt_t t) { now += t; MISC_handler(); }
+Trace sequence(uae_u32 first, uae_u32 last) {
+    Trace values;
+    for (uae_u32 v = first; v <= last; ++v) values.push_back(v);
+    return values;
+}
+""" + scenario)
+
+    def test_event2_same_cycle_events_keep_enqueue_order_across_slot_wrap(self):
+        self._run_event2(r"""
+int main() {
+    const auto set = event_doint_delay_do_ext;
+    // The second event lands in the lower slot freed by the cancelled filler.
+    for (bool set_first : {true, false}) {
+        reset();
+        at(10, 0, filler);
+        at(10, 8, set_first ? set : clear_intreq);
+        event2_newevent_x_remove(filler);
+        at(10, 8, set_first ? clear_intreq : set);
+        dispatch(10);
+        assert(trace == (set_first ? Trace{8, CLR | 8} : Trace{CLR | 8, 8}));
+        assert(intreq == (set_first ? 0u : 8u));
+    }
+    // #2988: the two CIA requests must leave the level-2 bit set.
+    reset();
+    now = 11061992448LL - CYCLE_UNIT;
+    at(CYCLE_UNIT, 0, filler);
+    at(CYCLE_UNIT, 1, filler);
+    at(CYCLE_UNIT, 8, clear_intreq);
+    at(CYCLE_UNIT, 8, set);
+    event2_newevent_x_remove(filler);
+    at(CYCLE_UNIT, 8, set);
+    dispatch(CYCLE_UNIT);
+    assert(intreq == 8);
+
+    // Neither an identical nor a mergeable SET may move ahead of the CLEAR.
+    for (uae_u32 second : {1u, 2u}) {
+        reset();
+        at(10, 1, set);
+        at(10, 3, clear_intreq);
+        at(10, second, set);
+        dispatch(10);
+        assert((trace == Trace{1, CLR | 3, second}));
+        assert(intreq == second);
+    }
+}
+""")
+
+    def test_event2_callbacks_cancel_and_requeue_behind_pending_events(self):
+        self._run_event2(r"""
+void victim(uae_u32) { assert(false); }
+void cancel(uae_u32 v) { note(v); event2_newevent_x_remove(victim); }
+void requeue(uae_u32 v) { note(v); at(0, 4, note); }
+int main() {
+    reset();
+    at(10, 1, cancel);
+    at(10, 2, victim);
+    at(10, 3, note);
+    dispatch(10);
+    assert((trace == Trace{1, 3}));
+    assert(!eventtab[ev_misc].active);
+
+    // The requeued event reuses the dispatching slot but is the newest.
+    reset();
+    at(10, 1, requeue);
+    at(10, 2, note);
+    at(10, 3, note);
+    dispatch(10);
+    assert((trace == sequence(1, 4)));
+    assert(!eventtab[ev_misc].active);
+}
+""")
+
+    def test_event2_full_queue_merges_only_latest_ext_and_overflows_fifo(self):
+        self._run_event2(r"""
+void fill(uae_u32 first, uae_u32 last) {
+    for (uae_u32 v = first; v <= last; ++v) at(10, v, note);
+}
+int main() {
+    const auto set = event_doint_delay_do_ext;
+    // Overflow runs the oldest event, not the one in the lowest slot.
+    reset();
+    at(10, 0, filler);
+    fill(1, 15);
+    event2_newevent_x_remove(filler);
+    fill(16, 16);
+    assert(trace.empty());
+    fill(17, 17);
+    assert(trace == Trace{1});
+    dispatch(10);
+    assert(trace == sequence(1, 17));
+
+    reset();
+    fill(1, 15);
+    at(10, 0x100, set);
+    at(10, 0x200, set);
+    assert(trace.empty());
+    dispatch(10);
+    Trace expected = sequence(1, 15);
+    expected.push_back(0x300);
+    assert(trace == expected);
+
+    // A newer event separates the two SETs: merging would reorder them.
+    reset();
+    at(10, 0x100, set);
+    fill(1, 15);
+    at(10, 0x200, set);
+    assert(trace == Trace{0x100});
+    dispatch(10);
+    expected = sequence(1, 15);
+    expected.insert(expected.begin(), 0x100);
+    expected.push_back(0x200);
+    assert(trace == expected);
+}
+""")
+
+    def test_event2_overflow_skips_rearmed_timers(self):
+        self._run_event2(r"""
+void tick(uae_u32 v) {
+    note(v);
+    assert(trace.size() <= ev2_max);
+    at(5, v, tick);
+}
+int main() {
+    reset();
+    at(5, 1, tick);
+    for (unsigned v = 2; v <= ev2_max; ++v) at(10, v, note);
+    at(10, 17, note);
+    assert((trace == Trace{1, 2}));
+    dispatch(5);
+    assert((trace == Trace{1, 2, 1}));
+
+    reset();
+    for (unsigned v = 1; v <= ev2_max; ++v) at(5, v, tick);
+    at(10, 17, note);
+    assert(trace == sequence(1, ev2_max));
+    uae_u64 through;
+    int slots[ev2_max];
+    assert(event2_pending(slots, through) == ev2_max);
+    for (int i : slots) assert(eventtab2[i].handler == tick);
+}
+""")
+
+    def test_event2_restore_keeps_identical_pending_writes(self):
+        self._run_event2(r"""
+int main() {
+    reset();
+    event2_restore(10, 42, note);
+    event2_restore(10, 42, note);
+    dispatch(10);
+    assert((trace == Trace{42, 42}));
+}
+""")
+
+    def test_event2_pending_and_drain_follow_time_then_enqueue_order(self):
+        self._run_event2(r"""
+Trace pending() {
+    int slots[ev2_max];
+    uae_u64 through;
+    const int count = event2_pending(slots, through);
+    Trace values;
+    for (int i = 0; i < count; ++i) {
+        assert(eventtab2[slots[i]].active);
+        values.push_back(eventtab2[slots[i]].data);
+    }
+    return values;
+}
+void again(uae_u32 v) { note(v); at(5, v, again); }
+void victim(uae_u32) { assert(false); }
+void replace(uae_u32 v) {
+    note(v);
+    event2_newevent_x_remove(victim);
+    at(5, 3, note);
+}
+int main() {
+    reset();
+    at(10, 90, filler);
+    at(10, 1, note);
+    at(20, 4, note);
+    at(10, 2, note);
+    event2_newevent_x_remove(filler);
+    at(10, 3, note); // Lowest slot, but last of its cycle.
+    assert(pending() == sequence(1, 4));
+    assert(trace.empty());
+    event2_drain();
+    assert(trace == sequence(1, 4));
+    assert(pending().empty());
+
+    // Only the initially pending batch runs.
+    reset();
+    at(10, 1, again);
+    at(10, 2, note);
+    event2_drain();
+    assert((trace == Trace{1, 2}));
+    assert(pending() == Trace{1});
+    dispatch(5);
+    assert((trace == Trace{1, 2, 1}));
+    assert(pending() == Trace{1});
+
+    reset();
+    at(10, 1, replace);
+    at(10, 2, victim);
+    event2_drain();
+    assert(trace == Trace{1});
+    assert(pending() == Trace{3});
+}
+""")
+
+    def test_misc_dispatch_ignores_inactive_events(self):
+        self._run_event2(r"""
 int calls[4];
 void callback(uae_u32 n) { ++calls[n]; }
 void reschedule(uae_u32 n) {
     ++calls[n];
-    eventtab2[1] = {true, now + 5, callback, 1};
+    eventtab2[1] = {true, now + 5, 1, callback};
 }
 int main() {
+    reset();
     event2max = 4;
-    firstvent2idx = -1;
     now = 42;
-    for (int i = 0; i < 4; ++i) eventtab2[i] = {false, now, callback, uae_u32(i)};
+    for (int i = 0; i < 4; ++i) eventtab2[i] = {false, now, uae_u32(i), callback};
     eventtab2[1].active = true;
     MISC_handler();
     assert(calls[0] == 0 && calls[1] == 1 && calls[2] == 0 && calls[3] == 0);
     MISC_handler();
     assert(calls[1] == 1);
-    eventtab2[1] = {true, now, reschedule, 1};
+    eventtab2[1] = {true, now, 1, reschedule};
     events_schedule_misc();
     MISC_handler();
     assert(calls[1] == 2 && eventtab2[1].active);

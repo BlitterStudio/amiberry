@@ -8144,14 +8144,8 @@ static void REGPARAM2 custom_lput(uaecptr addr, uae_u32 value)
 
 void custom_prepare_savestate(void)
 {
-	if (!currprefs.cpu_cycle_exact) {
-		for (int i = 0; i < ev2_max; i++) {
-			if (eventtab2[i].active) {
-				eventtab2[i].active = 0;
-				eventtab2[i].handler(eventtab2[i].data);
-			}
-		}
-	}
+	if (!currprefs.cpu_cycle_exact)
+		event2_drain();
 }
 
 void restore_custom_finish(void)
@@ -9082,7 +9076,7 @@ uae_u8 *restore_custom_event_delay(uae_u8 *src)
 				break;
 		}
 		if (f) {
-			event2_newevent_xx(-1, e, data, f);
+			event2_restore(e, data, f);
 		}
 	}
 	return src;
@@ -9090,14 +9084,10 @@ uae_u8 *restore_custom_event_delay(uae_u8 *src)
 uae_u8 *save_custom_event_delay(size_t *len, uae_u8 *dstptr)
 {
 	uae_u8 *dstbak, *dst;
-	int cnt = 0, cnt2 = 0;
-
-	for (int i = ev2_misc; i < ev2_max; i++) {
-		struct ev2 *e = &eventtab2[i];
-		if (e->active) {
-			cnt++;
-		}
-	}
+	int cnt2 = 0;
+	int slots[ev2_max];
+	uae_u64 through;
+	const int cnt = event2_pending(slots, through);
 	if (cnt == 0)
 		return NULL;
 
@@ -9108,11 +9098,11 @@ uae_u8 *save_custom_event_delay(size_t *len, uae_u8 *dstptr)
 
 	save_u32(1);
 	save_u8(cnt);
-	for (int i = ev2_misc; i < ev2_max; i++) {
-		struct ev2 *e = &eventtab2[i];
-		if (e->active) {
+	for (int i = 0; i < cnt; i++) {
+		struct ev2 *e = &eventtab2[slots[i]];
+		uae_u8 type = 0;
+		if (e->active && e->sequence <= through) {
 			evfunc2 f = e->handler;
-			uae_u8 type = 0;
 			if (f == event_send_interrupt_do_ext) {
 				type = 1;
 			} else if (f == event_doint_delay_do_ext_old) {
@@ -9143,10 +9133,11 @@ uae_u8 *save_custom_event_delay(size_t *len, uae_u8 *dstptr)
 			if (type) {
 				cnt2++;
 			}
-			save_u8(type);
-			save_u64(e->evtime - get_cycles());
-			save_u32(e->data);
 		}
+		// A callback may cancel another entry. Type zero is an ignored record.
+		save_u8(type);
+		save_u64(type ? e->evtime - get_cycles() : 0);
+		save_u32(type ? e->data : 0);
 	}
 	write_log("%d pending events saved\n", cnt2);
 
