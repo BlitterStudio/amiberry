@@ -1,3 +1,4 @@
+#include <climits>
 #include <iostream>
 
 #include "amiberry_gfx_geometry.h"
@@ -546,6 +547,118 @@ static void test_auto_crop_zoom_preserves_content_and_stays_inside_frame()
 		0, 0, 0, 0, "an empty crop stays empty");
 }
 
+// Issue #2980: after standby a stored window position can lie off every
+// display, leaving the client unreachable.
+static void test_window_placement_recovers_reporter_geometry()
+{
+	const AmiberryGfxRect display{0, 0, 1920, 1080};
+	const AmiberryGfxRect stored{-696, 1080, 720, 568};
+	expect_int_eq(amiberry_gfx_window_visible(stored, display), false,
+		"the reported window position must count as off-screen");
+	expect_rect_eq(amiberry_gfx_place_window(stored, display),
+		600, 256, 720, 568, "the reported window must be centred on the display");
+}
+
+static void test_window_placement_keeps_only_fully_fitting_positions()
+{
+	const AmiberryGfxRect display{0, 0, 1920, 1080};
+	expect_rect_eq(amiberry_gfx_place_window({37, 41, 720, 568}, display),
+		37, 41, 720, 568, "a fully visible window must keep its position");
+	expect_rect_eq(amiberry_gfx_place_window({1200, 512, 720, 568}, display),
+		1200, 512, 720, 568, "a window flush with the far edges still fits");
+	expect_rect_eq(amiberry_gfx_place_window({1201, 100, 720, 568}, display),
+		600, 256, 720, 568, "overflowing the right edge must centre both axes");
+	expect_rect_eq(amiberry_gfx_place_window({100, 513, 720, 568}, display),
+		600, 256, 720, 568, "overflowing the bottom edge must centre both axes");
+
+	const AmiberryGfxRect partial{-100, -50, 720, 568};
+	expect_int_eq(amiberry_gfx_window_visible(partial, display), true,
+		"a partially visible window must count as visible");
+	expect_rect_eq(amiberry_gfx_place_window(partial, display),
+		600, 256, 720, 568, "a partially visible window must be brought fully on screen");
+}
+
+static void test_window_placement_respects_display_origin()
+{
+	const AmiberryGfxRect left{-1920, 0, 1920, 1080};
+	expect_rect_eq(amiberry_gfx_place_window({-1800, 100, 720, 568}, left),
+		-1800, 100, 720, 568, "negative coordinates on a left-hand display are legitimate");
+	const AmiberryGfxRect above{0, -1080, 1920, 1080};
+	expect_rect_eq(amiberry_gfx_place_window({100, -900, 720, 568}, above),
+		100, -900, 720, 568, "negative coordinates on an upper display are legitimate");
+
+	const AmiberryGfxRect primary{0, 0, 1920, 1080};
+	expect_rect_eq(amiberry_gfx_place_window({2400, 200, 720, 568}, primary),
+		600, 256, 720, 568, "coordinates from a removed monitor must move to the primary");
+
+	const AmiberryGfxRect offset_usable{1920, 40, 1280, 984};
+	expect_rect_eq(amiberry_gfx_place_window({100, 100, 720, 568}, offset_usable),
+		2200, 248, 720, 568, "centring must be relative to the display origin");
+}
+
+static void test_window_placement_pins_oversized_axes_to_origin()
+{
+	const AmiberryGfxRect display{-1920, 30, 1920, 1050};
+	expect_rect_eq(amiberry_gfx_place_window({-1800, 100, 2560, 720}, display),
+		-1920, 195, 2560, 720, "a too wide window pins x and centres y");
+	expect_rect_eq(amiberry_gfx_place_window({-1800, 100, 720, 1440}, display),
+		-1320, 30, 720, 1440, "a too tall window centres x and pins y");
+	expect_rect_eq(amiberry_gfx_place_window({500, 500, 2560, 1440}, display),
+		-1920, 30, 2560, 1440, "a window too large on both axes moves to the display origin");
+}
+
+static void test_window_visibility_requires_positive_overlap()
+{
+	const AmiberryGfxRect display{0, 0, 1920, 1080};
+	expect_int_eq(amiberry_gfx_window_visible({-720, 100, 720, 568}, display), false,
+		"touching the left edge is not visible");
+	expect_int_eq(amiberry_gfx_window_visible({1920, 100, 720, 568}, display), false,
+		"touching the right edge is not visible");
+	expect_int_eq(amiberry_gfx_window_visible({100, -568, 720, 568}, display), false,
+		"touching the top edge is not visible");
+	expect_int_eq(amiberry_gfx_window_visible({100, 1080, 720, 568}, display), false,
+		"touching the bottom edge is not visible");
+	expect_int_eq(amiberry_gfx_window_visible({-719, -567, 720, 568}, display), true,
+		"one pixel at the top-left corner is visible");
+	expect_int_eq(amiberry_gfx_window_visible({1919, 1079, 720, 568}, display), true,
+		"one pixel at the bottom-right corner is visible");
+	expect_int_eq(amiberry_gfx_window_visible({-100, -100, 2560, 1440}, display), true,
+		"a window covering the whole display is visible");
+	expect_int_eq(amiberry_gfx_window_visible({100, 100, 0, 568}, display), false,
+		"an empty window has no visible area");
+}
+
+static void test_selected_display_moves_a_straddling_window()
+{
+	const AmiberryGfxRect second{1920, 0, 1920, 1080};
+	const AmiberryGfxRect straddling{1201, 100, 720, 568};
+	expect_int_eq(amiberry_gfx_window_needs_placement(straddling, second, false), false,
+		"a resize must leave a window with one column on the display alone");
+	expect_int_eq(amiberry_gfx_window_needs_placement(straddling, second, true), true,
+		"selecting a display must move a window straddling onto it");
+	expect_rect_eq(amiberry_gfx_place_window(straddling, second),
+		2520, 256, 720, 568, "the straddling window must end up on the selected display");
+	expect_rect_eq(amiberry_gfx_place_window({2000, 100, 720, 568}, second),
+		2000, 100, 720, 568, "a window already inside the selected display stays put");
+	expect_int_eq(amiberry_gfx_window_needs_placement({1200, 100, 720, 568}, second, false), true,
+		"a window entirely off the display needs placing without a selection");
+}
+
+static void test_window_placement_survives_extreme_stored_offsets()
+{
+	const AmiberryGfxRect display{0, 0, 1920, 1080};
+	const AmiberryGfxRect far_positive{INT_MAX, INT_MAX, 720, 568};
+	const AmiberryGfxRect far_negative{INT_MIN, INT_MIN, 720, 568};
+	expect_int_eq(amiberry_gfx_window_visible(far_positive, display), false,
+		"an INT_MAX position is off-screen");
+	expect_int_eq(amiberry_gfx_window_visible(far_negative, display), false,
+		"an INT_MIN position is off-screen");
+	expect_rect_eq(amiberry_gfx_place_window(far_positive, display),
+		600, 256, 720, 568, "an INT_MAX position must be recovered without overflow");
+	expect_rect_eq(amiberry_gfx_place_window(far_negative, display),
+		600, 256, 720, 568, "an INT_MIN position must be recovered without overflow");
+}
+
 int main()
 {
 	test_auto_crop_zoom_preserves_content_and_stays_inside_frame();
@@ -574,5 +687,12 @@ int main()
 	test_rtg_pointer_mapping_removes_letterbox();
 	test_osk_dock_centres_picture_above_keyboard();
 	test_osk_dock_top_aligns_tall_picture_and_never_moves_down();
+	test_window_placement_recovers_reporter_geometry();
+	test_window_placement_keeps_only_fully_fitting_positions();
+	test_window_placement_respects_display_origin();
+	test_window_placement_pins_oversized_axes_to_origin();
+	test_window_visibility_requires_positive_overlap();
+	test_window_placement_survives_extreme_stored_offsets();
+	test_selected_display_moves_a_straddling_window();
 	return failures == 0 ? 0 : 1;
 }

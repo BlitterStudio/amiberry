@@ -23,6 +23,8 @@
 #include "gui.h"
 #include "amiberry_gfx.h"
 #include "gfx_window.h"
+#include "amiberry_gfx_geometry.h"
+#include "window_display.h"
 #include "gfx_colors.h"
 #include "sounddep/sound.h"
 #include "inputdevice.h"
@@ -77,7 +79,6 @@ static int display_width;
 static int display_height;
 
 static void movecursor(const AmigaMonitor* mon, int x, int y);
-static void getextramonitorpos(const struct AmigaMonitor* mon, SDL_Rect* r);
 static int create_windows(struct AmigaMonitor* mon);
 static void allocsoftbuffer(int monid, const TCHAR* name, struct vidbuffer* buf, int flags, int width, int height);
 
@@ -163,6 +164,14 @@ void release_shared_window(struct AmigaMonitor* mon)
 	mon->amiga_window = nullptr;
 }
 
+// The renderer and absolute pointer input offset by the difference between
+// these sizes, so full-window modes always set both.
+static void set_fullwindow_size(AmigaMonitor* mon, const SDL_Rect& rect)
+{
+	mon->currentmode.native_width = mon->currentmode.current_width = rect.w;
+	mon->currentmode.native_height = mon->currentmode.current_height = rect.h;
+}
+
 void updatemodes(struct AmigaMonitor* mon)
 {
 	SDL_WindowFlags flags = 0;
@@ -173,11 +182,8 @@ void updatemodes(struct AmigaMonitor* mon)
 
 	mon->currentmode.flags = flags;
 	if (isfullscreen() < 0) {
-		const SDL_Rect rc = getdisplay(&currprefs, mon->monitor_id)->rect;
-		mon->currentmode.native_width = rc.w;
-		mon->currentmode.native_height = rc.h;
-		mon->currentmode.current_width = mon->currentmode.native_width;
-		mon->currentmode.current_height = mon->currentmode.native_height;
+		const struct MultiDisplay* md = getdisplay(&currprefs, mon->monitor_id);
+		set_fullwindow_size(mon, amiberry_window_fullscreen_rect(md->display_id, md->rect));
 	} else {
 		mon->currentmode.native_width = mon->currentmode.current_width;
 		mon->currentmode.native_height = mon->currentmode.current_height;
@@ -563,64 +569,72 @@ static void movecursor(const AmigaMonitor* mon, const int x, const int y)
 	}
 }
 
-static void getextramonitorpos(const struct AmigaMonitor* mon, SDL_Rect* r)
+static void restore_window_position(const AmigaMonitor* mon, SDL_Rect& window, SDL_Rect& bounds)
 {
-	TCHAR buf[100];
-	SDL_Rect r1, r2;
-	int x, y;
-	bool got = true;
-
-	_sntprintf(buf, sizeof buf, _T("MainPosX_%d"), mon->monitor_id);
-	if (!regqueryint(nullptr, buf, &x)) {
-		got = false;
-	}
-	_sntprintf(buf, sizeof buf, _T("MainPosY_%d"), mon->monitor_id);
-	if (!regqueryint(nullptr, buf, &y)) {
-		got = false;
-	}
-	if (got) {
-		SDL_Point pt;
-		pt.x = x;
-		pt.y = y;
-		if (!MonitorFromPoint(pt)) {
-			got = false;
+	if (!mon->monitor_id) {
+		if (currprefs.borderless) {
+			window.x = currprefs.gfx_monitor[0].gfx_size_win.x;
+			window.y = currprefs.gfx_monitor[0].gfx_size_win.y;
+		} else {
+			window.x = 1;
+			window.y = 0;
+			regqueryint(nullptr, _T("MainPosX"), &window.x);
+			regqueryint(nullptr, _T("MainPosY"), &window.y);
 		}
-	}
-	// find rightmost window edge
-	int monid = MAX_AMIGAMONITORS - 1;
-	int rightmon = -1;
-	int rightedge = 0;
-	SDL_Window* hwnd = NULL;
-	while (monid >= 1) {
-		monid--;
-		hwnd = AMonitors[monid].amiga_window;
-		if (!hwnd)
-			continue;
-		GetWindowRect(hwnd, &r1);
-		if (r1.w > rightedge) {
-			rightedge = r1.w;
-			rightmon = monid;
-		}
-	}
-	if (rightmon < 0 && !got)
 		return;
-	hwnd = AMonitors[rightmon].amiga_window;
-	GetWindowRect(hwnd, &r1);
-	r2 = r1;
-
-	//getextendedframebounds(hwnd, &r2);
-	const int width = r->w;
-	const int height = r->h;
-
-	if (got) {
-		r->x = x;
-		r->y = y;
-	} else {
-		r->x = r1.w - ((r2.x - r1.x) + (r1.w - r2.w));
-		r->y = r1.y;
 	}
-	r->h = height;
-	r->w = width;
+	TCHAR buf[100];
+	int x, y;
+	_sntprintf(buf, sizeof buf, _T("MainPosX_%d"), mon->monitor_id);
+	const bool has_x = regqueryint(nullptr, buf, &x);
+	_sntprintf(buf, sizeof buf, _T("MainPosY_%d"), mon->monitor_id);
+	if (has_x && regqueryint(nullptr, buf, &y)) {
+		const SDL_Point point{x, y};
+		SDL_Rect saved_display;
+		if (amiberry_window_display_bounds(SDL_GetDisplayForPoint(&point), saved_display, !currprefs.borderless)
+			&& SDL_PointInRect(&point, &saved_display)) {
+			window.x = x;
+			window.y = y;
+			bounds = saved_display;
+			return;
+		}
+	}
+
+	bool found = false;
+	for (const auto& other : AMonitors) {
+		if (!other.amiga_window || &other == mon)
+			continue;
+		SDL_Rect rect;
+		GetWindowRect(other.amiga_window, &rect);
+		if (!found || rect.x + rect.w > window.x) {
+			window.x = rect.x + rect.w;
+			window.y = rect.y;
+			found = true;
+		}
+	}
+	if (found) {
+		const SDL_Point point{window.x, window.y};
+		SDL_Rect adjacent;
+		if (amiberry_window_display_bounds(SDL_GetDisplayForPoint(&point), adjacent, !currprefs.borderless)
+			&& SDL_PointInRect(&point, &adjacent))
+			bounds = adjacent;
+		// Keep the other window accessible if both won't fit side by side.
+		window.x = std::min(window.x, bounds.x + std::max(0, bounds.w - window.w));
+	}
+}
+
+static void place_window(SDL_Window* handle, SDL_Rect& window, const SDL_Rect& bounds)
+{
+	const auto placed = amiberry_gfx_place_window({window.x, window.y, window.w, window.h},
+		{bounds.x, bounds.y, bounds.w, bounds.h});
+	window.x = placed.x;
+	window.y = placed.y;
+	// Keep the title bar reachable without moving a client snapped to a side.
+	int top;
+	if (!currprefs.borderless && SDL_GetWindowBordersSize(handle, &top, nullptr, nullptr, nullptr))
+		window.y = std::max(window.y, bounds.y + top);
+	write_log("Window placement: %dx%d at (%d,%d) on %dx%d at (%d,%d)\n",
+		window.w, window.h, window.x, window.y, bounds.w, bounds.h, bounds.x, bounds.y);
 }
 
 static int create_windows(struct AmigaMonitor* mon)
@@ -710,17 +724,29 @@ static int create_windows(struct AmigaMonitor* mon)
 		if (md2)
 			md = md2;
 	}
+	const bool display_selected = mon->md && mon->md != md;
 	mon->md = md;
+	SDL_Rect bounds;
+	const SDL_DisplayID target_display = amiberry_window_display_bounds(md ? md->display_id : 0,
+		bounds, !fullwindow && !borderless, md ? &md->rect : nullptr);
+	if (!target_display) {
+		write_log("No display bounds available for monitor %d; leaving placement to SDL\n", mon->monitor_id);
+	}
 	mon->desktop_width = 0;
 	mon->desktop_height = 0;
-	if (md && md->display_id) {
-		const SDL_DisplayMode* desktop_mode = SDL_GetDesktopDisplayMode(md->display_id);
+	// Without an SDL display ID (libretro's virtual display) there is no
+	// desktop mode an exclusive fullscreen picture could be stretched to.
+	if (target_display && md && md->display_id) {
+		const SDL_DisplayMode* desktop_mode = SDL_GetDesktopDisplayMode(target_display);
 		if (desktop_mode) {
 			mon->desktop_width = desktop_mode->w;
 			mon->desktop_height = desktop_mode->h;
 			sdl_mode = *desktop_mode;
 		}
 	}
+	// A secondary monitor's display can differ from the one updatemodes() used.
+	if (target_display && isfullscreen() < 0)
+		set_fullwindow_size(mon, bounds);
 
 #ifdef __ANDROID__
 	// Android windows have no non-client area. Keeping desktop frame deltas
@@ -769,34 +795,36 @@ static int create_windows(struct AmigaMonitor* mon)
 			nh = currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.height;
 		}
 
-		if (fullwindow) {
-			SDL_Rect rc = md->rect;
-			nx = rc.x;
-			ny = rc.y;
-			nw = rc.w;
-			nh = rc.h;
-		} else if (md && md->display_id) {
-			SDL_Rect db;
-			SDL_GetDisplayBounds(md->display_id, &db);
-			// Leaving desktop fullscreen: the current position is the fullscreen
-			// origin, so restore the stored windowed position instead.
-			if (SDL_GetWindowFlags(mon->amiga_window) & SDL_WINDOW_FULLSCREEN) {
-				int stored_x = 1, stored_y = 0;
-				regqueryint(nullptr, _T("MainPosX"), &stored_x);
-				regqueryint(nullptr, _T("MainPosY"), &stored_y);
-				if (currprefs.borderless) {
-					stored_x = currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.x;
-					stored_y = currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.y;
+		const bool leaving_fullscreen = !fullwindow && (SDL_GetWindowFlags(mon->amiga_window) & SDL_WINDOW_FULLSCREEN);
+		if (leaving_fullscreen) {
+			// SDL defers changes in fullscreen and reports no window decorations.
+			SDL_SetWindowFullscreen(mon->amiga_window, false);
+			SDL_SyncWindow(mon->amiga_window);
+		}
+
+		if (fullwindow && target_display) {
+			nx = bounds.x;
+			ny = bounds.y;
+			nw = bounds.w;
+			nh = bounds.h;
+		} else if (target_display) {
+			SDL_Rect window{nx, ny, nw, nh};
+			if (leaving_fullscreen) {
+				restore_window_position(mon, window, bounds);
+				place_window(mon->amiga_window, window, bounds);
+			} else {
+				// Don't recenter a live window straddling two displays on resize.
+				if (mon->monitor_id) {
+					SDL_Rect current;
+					if (amiberry_window_display_bounds(SDL_GetDisplayForWindow(mon->amiga_window), current, !borderless))
+						bounds = current;
 				}
-				nx = std::max(stored_x, 0);
-				ny = std::max(stored_y, 0);
+				if (amiberry_gfx_window_needs_placement({window.x, window.y, window.w, window.h},
+					{bounds.x, bounds.y, bounds.w, bounds.h}, display_selected))
+					place_window(mon->amiga_window, window, bounds);
 			}
-			bool on_target = (nx >= db.x && nx < db.x + db.w
-				&& ny >= db.y && ny < db.y + db.h);
-			if (!on_target) {
-				nx = db.x + (db.w - nw) / 2;
-				ny = db.y + (db.h - nh) / 2;
-			}
+			nx = window.x;
+			ny = window.y;
 		}
 
 		// For fullwindow mode, skip the resize/reposition cycle if the window
@@ -811,12 +839,11 @@ static int create_windows(struct AmigaMonitor* mon)
 		// sizes match (both modes cover the full display).
 		// SDL_GetWindowFullscreenMode returns NULL for desktop fullscreen,
 		// non-NULL for exclusive fullscreen.
-		bool needs_resize = (w != nw || h != nh || x != nx || y != ny);
+		bool needs_resize = leaving_fullscreen || w != nw || h != nh || x != nx || y != ny;
 		if (fullwindow) {
 			SDL_WindowFlags wflags = SDL_GetWindowFlags(mon->amiga_window);
 			if (wflags & SDL_WINDOW_FULLSCREEN) {
 				SDL_DisplayID current_display = SDL_GetDisplayForWindow(mon->amiga_window);
-				SDL_DisplayID target_display = md ? md->display_id : current_display;
 				const SDL_DisplayMode* current_fs_mode = SDL_GetWindowFullscreenMode(mon->amiga_window);
 				if (current_display == target_display && current_fs_mode == nullptr) {
 					// Already in desktop fullscreen (full-window) on the correct display, skip
@@ -827,16 +854,6 @@ static int create_windows(struct AmigaMonitor* mon)
 					needs_resize = true;
 					write_log(_T("fullwindow: forcing mode switch from exclusive to desktop fullscreen\n"));
 				}
-			}
-		} else {
-			// Leaving desktop fullscreen through the resize-in-place path: SDL
-			// defers size/position changes on fullscreen windows, so without an
-			// explicit exit the window would silently stay fullscreen.
-			SDL_WindowFlags wflags = SDL_GetWindowFlags(mon->amiga_window);
-			if (wflags & SDL_WINDOW_FULLSCREEN) {
-				SDL_SetWindowFullscreen(mon->amiga_window, false);
-				SDL_SyncWindow(mon->amiga_window);
-				needs_resize = true;
 			}
 		}
 
@@ -853,7 +870,8 @@ static int create_windows(struct AmigaMonitor* mon)
 				SDL_SetWindowFullscreen(mon->amiga_window, false);
 			}
 
-			SDL_SetWindowPosition(mon->amiga_window, x, y);
+			if (target_display)
+				SDL_SetWindowPosition(mon->amiga_window, x, y);
 			SDL_SetWindowSize(mon->amiga_window, w, h);
 			SDL_SyncWindow(mon->amiga_window);
 
@@ -900,59 +918,19 @@ static int create_windows(struct AmigaMonitor* mon)
 	window_led_drives_end = 0;
 	x = 0; y = 0;
 
-	SDL_Rect rc;
-	int stored_x = 1, stored_y = 0;
-	int oldx, oldy;
-
-	regqueryint(nullptr, _T("MainPosX"), &stored_x);
-	regqueryint(nullptr, _T("MainPosY"), &stored_y);
-
-	if (borderless) {
-		stored_x = currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.x;
-		stored_y = currprefs.gfx_monitor[mon->monitor_id].gfx_size_win.y;
-	}
-
-	stored_x = std::max(stored_x, 0);
-	stored_y = std::max(stored_y, 0);
-
-	SDL_Rect displayBounds;
-	SDL_DisplayID bounds_display = (md && md->display_id) ? md->display_id : SDL_GetPrimaryDisplay();
-	SDL_GetDisplayBounds(bounds_display, &displayBounds);
-
-	bool pos_on_target = (stored_x >= displayBounds.x
-		&& stored_x < displayBounds.x + displayBounds.w
-		&& stored_y >= displayBounds.y
-		&& stored_y < displayBounds.y + displayBounds.h);
-
-	if (pos_on_target) {
-		rc.x = stored_x;
-		rc.y = stored_y;
-	} else {
-		rc.x = displayBounds.x + (displayBounds.w - mon->currentmode.current_width) / 2;
-		rc.y = displayBounds.y + (displayBounds.h - mon->currentmode.current_height) / 2;
-	}
-
-	rc.w = mon->currentmode.current_width;
-	rc.h = mon->currentmode.current_height;
-
-	oldx = rc.x;
-	oldy = rc.y;
-
-	mon->win_x_diff = rc.x - oldx;
-	mon->win_y_diff = rc.y - oldy;
-
-	if (mon->monitor_id > 0) {
-		getextramonitorpos(mon, &rc);
-	}
+	SDL_Rect rc{1, 0, mon->currentmode.current_width, mon->currentmode.current_height};
 
 	if (fullwindow) {
-		rc = md->rect;
+		if (target_display)
+			rc = bounds;
 #ifdef __ANDROID__
 		flags |= SDL_WINDOW_RESIZABLE;
 #endif
 		mon->currentmode.native_width = rc.w;
 		mon->currentmode.native_height = rc.h;
 	} else {
+		if (target_display)
+			restore_window_position(mon, rc, bounds);
 		flags |= SDL_WINDOW_RESIZABLE;
 	}
 	if (currprefs.main_alwaysontop) {
@@ -989,7 +967,11 @@ static int create_windows(struct AmigaMonitor* mon)
 		write_log("\n");
 		return 0;
 	}
-	SDL_SetWindowPosition(mon->amiga_window, rc.x, rc.y);
+	if (target_display) {
+		if (!fullwindow)
+			place_window(mon->amiga_window, rc, bounds);
+		SDL_SetWindowPosition(mon->amiga_window, rc.x, rc.y);
+	}
 	if (fullwindow) {
 		SDL_SyncWindow(mon->amiga_window);
 	}
@@ -1178,12 +1160,6 @@ bool doInit(AmigaMonitor* mon)
 
 	for (;;) {
 		updatemodes(mon);
-
-		if (isfullscreen() < 0) {
-			const SDL_Rect rc = getdisplay(&currprefs, mon->monitor_id)->rect;
-			mon->currentmode.native_width = rc.w;
-			mon->currentmode.native_height = rc.h;
-		}
 
 	IRenderer* renderer = get_renderer(mon->monitor_id);
 		if (renderer) {

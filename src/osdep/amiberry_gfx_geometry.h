@@ -2,6 +2,7 @@
 #define AMIBERRY_GFX_GEOMETRY_H
 
 #include <algorithm>
+#include <cstdint>
 
 struct AmiberryGfxRect
 {
@@ -10,6 +11,40 @@ struct AmiberryGfxRect
 	int w;
 	int h;
 };
+
+// Saved coordinates may belong to a monitor which is no longer connected.
+// Compare offsets in a wider type before doing any arithmetic on them.
+static inline AmiberryGfxRect amiberry_gfx_place_window(
+	AmiberryGfxRect window, const AmiberryGfxRect& bounds)
+{
+	const int spare_w = bounds.w - window.w;
+	const int spare_h = bounds.h - window.h;
+	if (window.x < bounds.x || window.y < bounds.y
+		|| static_cast<int64_t>(window.x) - bounds.x > spare_w
+		|| static_cast<int64_t>(window.y) - bounds.y > spare_h) {
+		window.x = bounds.x + std::max(0, spare_w / 2);
+		window.y = bounds.y + std::max(0, spare_h / 2);
+	}
+	return window;
+}
+
+static inline bool amiberry_gfx_window_visible(
+	const AmiberryGfxRect& window, const AmiberryGfxRect& bounds)
+{
+	const int64_t dx = static_cast<int64_t>(window.x) - bounds.x;
+	const int64_t dy = static_cast<int64_t>(window.y) - bounds.y;
+	return window.w > 0 && window.h > 0 && bounds.w > 0 && bounds.h > 0
+		&& dx < bounds.w && dx + window.w > 0
+		&& dy < bounds.h && dy + window.h > 0;
+}
+
+// A resize leaves a window straddling two displays alone, but selecting another
+// display must bring it over even if it already overlaps that one.
+static inline bool amiberry_gfx_window_needs_placement(
+	const AmiberryGfxRect& window, const AmiberryGfxRect& bounds, const bool display_selected)
+{
+	return display_selected || !amiberry_gfx_window_visible(window, bounds);
+}
 
 static inline void amiberry_gfx_aspect_fit_dimensions(
 	const int available_width, const int available_height,

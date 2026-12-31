@@ -118,7 +118,6 @@ struct AmigaMonitor {
 	SDL_Rect amigawinclip_rect;
 	int window_extra_width, window_extra_height;
 	int window_extra_height_bar;
-	int win_x_diff, win_y_diff;
 	int setcursoroffset_x, setcursoroffset_y;
 	int mouseposx, mouseposy;
 	int windowmouse_max_w;

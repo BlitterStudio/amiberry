@@ -22,6 +22,7 @@
 #include "amiberry_gfx.h"
 #include "irenderer.h"
 #include "sdl_renderer.h"
+#include "window_display.h"
 #ifdef USE_OPENGL
 #include "opengl_renderer.h"
 #endif
@@ -737,19 +738,6 @@ static void apply_pending_font_rebuild()
 
 #endif
 
-// Helper: get usable bounds for a display index (fallback to full bounds)
-static SDL_Rect get_display_usable_bounds(SDL_DisplayID display_id)
-{
-	SDL_Rect bounds{0,0,0,0};
-	if (!display_id)
-		display_id = SDL_GetPrimaryDisplay();
-	if (!SDL_GetDisplayUsableBounds(display_id, &bounds)) {
-		// Fallback if usable bounds fail
-		SDL_GetDisplayBounds(display_id, &bounds);
-	}
-	return bounds;
-}
-
 // Helper: find the display index that contains the rect (by its topleft); fallback to primary
 static SDL_DisplayID find_display_for_rect(const SDL_Rect& rect)
 {
@@ -757,9 +745,9 @@ static SDL_DisplayID find_display_for_rect(const SDL_Rect& rect)
 	SDL_DisplayID* displays = SDL_GetDisplays(&count);
 	if (displays) {
 		for (int i = 0; i < count; ++i) {
-			SDL_Rect b = get_display_usable_bounds(displays[i]);
-			if (rect.x >= b.x && rect.x < b.x + b.w && rect.y >= b.y && rect.y < b.y + b.h) {
-				SDL_DisplayID result = displays[i];
+			SDL_Rect b{};
+			const SDL_DisplayID result = amiberry_window_display_bounds(displays[i], b, true);
+			if (result && rect.x >= b.x && rect.x < b.x + b.w && rect.y >= b.y && rect.y < b.y + b.h) {
 				SDL_free(displays);
 				return result;
 			}
@@ -1372,9 +1360,7 @@ void amiberry_gui_init()
 			}
 		} else {
 			SDL_Rect display_bounds{};
-			SDL_DisplayID display_id = SDL_GetPrimaryDisplay();
-			if (display_id)
-				SDL_GetDisplayBounds(display_id, &display_bounds);
+			amiberry_window_display_bounds(SDL_GetPrimaryDisplay(), display_bounds);
 			gui_window_rect.x = display_bounds.x;
 			gui_window_rect.y = display_bounds.y;
 			gui_window_rect.w = display_bounds.w > 0 ? display_bounds.w : sdl_mode.w;
@@ -1470,38 +1456,41 @@ void amiberry_gui_init()
 			// Position: use saved position if available, otherwise center.
 			// On no-WM systems use display origin (no WM to honor positions).
 			if (no_wm_detected) {
-				SDL_DisplayID disp = SDL_GetDisplayForWindow(mon->gui_window);
 				SDL_Rect bounds{};
-				if (disp)
-					SDL_GetDisplayBounds(disp, &bounds);
+				amiberry_window_display_bounds(SDL_GetDisplayForWindow(mon->gui_window), bounds);
 				gui_window_rect.x = bounds.x;
 				gui_window_rect.y = bounds.y;
 			} else if (has_x && has_y) {
 				// Clamp saved position+size to the target display's usable bounds
-				const int target_display = find_display_for_rect(gui_window_rect);
-				SDL_Rect usable = get_display_usable_bounds(target_display);
-				clamp_rect_to_bounds(gui_window_rect, usable, true);
-				if (gui_window_rect.w != ww || gui_window_rect.h != wh)
-					SDL_SetWindowSize(mon->gui_window, gui_window_rect.w, gui_window_rect.h);
-				SDL_SetWindowPosition(mon->gui_window, gui_window_rect.x, gui_window_rect.y);
+				SDL_Rect usable{};
+				if (amiberry_window_display_bounds(find_display_for_rect(gui_window_rect), usable, true)) {
+					clamp_rect_to_bounds(gui_window_rect, usable, true);
+					if (gui_window_rect.w != ww || gui_window_rect.h != wh)
+						SDL_SetWindowSize(mon->gui_window, gui_window_rect.w, gui_window_rect.h);
+					SDL_SetWindowPosition(mon->gui_window, gui_window_rect.x, gui_window_rect.y);
+				}
 			} else {
 				// Center on the usable area of the current display (respects taskbar)
-				SDL_DisplayID disp = SDL_GetDisplayForWindow(mon->gui_window);
-				SDL_Rect usable = get_display_usable_bounds(disp);
-				// Clamp size to display if needed
-				SDL_Rect clamped = gui_window_rect;
-				if (clamp_rect_to_bounds(clamped, usable, true)) {
-					if (clamped.w != gui_window_rect.w || clamped.h != gui_window_rect.h)
-						SDL_SetWindowSize(mon->gui_window, clamped.w, clamped.h);
-					gui_window_rect = clamped;
+				SDL_Rect usable{};
+				if (amiberry_window_display_bounds(SDL_GetDisplayForWindow(mon->gui_window), usable, true)) {
+					// Clamp size to display if needed
+					SDL_Rect clamped = gui_window_rect;
+					if (clamp_rect_to_bounds(clamped, usable, true)) {
+						if (clamped.w != gui_window_rect.w || clamped.h != gui_window_rect.h)
+							SDL_SetWindowSize(mon->gui_window, clamped.w, clamped.h);
+						gui_window_rect = clamped;
+					}
+					int win_w, win_h;
+					SDL_GetWindowSize(mon->gui_window, &win_w, &win_h);
+					int cx = usable.x + (usable.w - win_w) / 2;
+					int cy = usable.y + (usable.h - win_h) / 2;
+					SDL_SetWindowPosition(mon->gui_window, cx, cy);
+					gui_window_rect.x = cx;
+					gui_window_rect.y = cy;
+				} else {
+					// Keep SDL's default placement, and don't persist the CENTERED sentinel.
+					SDL_GetWindowPosition(mon->gui_window, &gui_window_rect.x, &gui_window_rect.y);
 				}
-				int win_w, win_h;
-				SDL_GetWindowSize(mon->gui_window, &win_w, &win_h);
-				int cx = usable.x + (usable.w - win_w) / 2;
-				int cy = usable.y + (usable.h - win_h) / 2;
-				SDL_SetWindowPosition(mon->gui_window, cx, cy);
-				gui_window_rect.x = cx;
-				gui_window_rect.y = cy;
 			}
 		}
 
@@ -2271,9 +2260,9 @@ void run_gui()
 				gui_window_rect.y = gui_event.window.data2;
 				// Clamp move to current display usable bounds
 				{
-					SDL_DisplayID disp = SDL_GetDisplayForWindow(mon->gui_window);
-					SDL_Rect usable = get_display_usable_bounds(disp);
-					if (clamp_rect_to_bounds(gui_window_rect, usable, false)) {
+					SDL_Rect usable{};
+					if (amiberry_window_display_bounds(SDL_GetDisplayForWindow(mon->gui_window), usable, true)
+						&& clamp_rect_to_bounds(gui_window_rect, usable, false)) {
 						SDL_SetWindowPosition(mon->gui_window, gui_window_rect.x, gui_window_rect.y);
 					}
 				}
