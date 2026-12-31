@@ -660,27 +660,13 @@ EXTT_reply:
 	bra.b EXTT_loop
 EXTT_cause:
 	cmp.w #4,d0
-	bgt.b EXTT_notificationhack
+	bgt.b EXTT_notificationsend
 	jsr -$b4(a6)	; Cause
 	bra.b EXTT_loop
-EXTT_notificationhack:
+EXTT_notificationsend:
 	cmp.w #5,d0
 	bgt.b EXTT_shellexec
-	movem.l a0-a1,-(sp)
-	moveq #38,d0
-	move.l #65536+1,d1
-	jsr AllocMem(a6)
-	movem.l (sp)+,a0-a1
-	move.l d0,a2
-	move.b #8,8(a2)
-	move.l a0,14(a2)
-	move.w #38,18(a2)
-	move.l #NOTIFY_CLASS,20(a2)
-	move.w #NOTIFY_CODE,24(a2)
-	move.l a1,26(a2)
-	move.l 16(a1),a0
-	move.l a2,a1
-	jsr -366(a6) ; PutMsg
+	bsr.w sendnotification
 	bra.w EXTT_loop
 EXTT_shellexec
 	cmp.w #6,d0
@@ -1038,6 +1024,101 @@ shellexecproc2
 	move.l (a4),d0
 	jsr FreeMem(a6)
 	moveq #0,d0
+	rts
+
+; NotifyRequest messages. EndNotify() may release the request as soon as the
+; packet is replied: ask checknotify before touching one, and Forbid() so that
+; the handler task cannot run removenotifications in between.
+
+; a1 = NotifyRequest, a2 = handler port, d1 = registration id. Z set if gone.
+checknotify:
+	move.w #$ff58,d0 ; fsmisc_helper
+	bsr.w getrtbaselocal
+	moveq #4,d0 ; check_notify
+	jsr (a0)
+	tst.l d0
+	rts
+
+; a0 = handler port, a1 = NotifyRequest, d1 = registration id
+sendnotification:
+	movem.l d2/a2-a4,-(sp)
+	move.l a0,a3
+	move.l a1,a4
+	move.l d1,d2
+	jsr -132(a6) ; Forbid
+	move.l a3,a2
+	bsr.s checknotify
+	beq.s .done
+	btst #3,15(a4) ; nr_Flags & NRF_WAIT_REPLY
+	beq.s .send
+	tst.l 40(a4) ; nr_MsgCount
+	beq.s .send
+	or.l #NRF_MAGIC,12(a4) ; one is out: send again when it is replied
+	bra.s .done
+.send
+	moveq #38,d0
+	move.l #65536+1,d1
+	jsr AllocMem(a6)
+	tst.l d0
+	beq.s .done
+	move.l d0,a1
+	move.b #8,8(a1)
+	move.l a3,14(a1) ; mn_ReplyPort
+	move.w #38,18(a1)
+	move.l #NOTIFY_CLASS,20(a1)
+	move.w #NOTIFY_CODE,24(a1)
+	move.l a4,26(a1) ; nm_NReq
+	move.l d2,30(a1) ; nm_DoNotTouch: registration id
+	addq.l #1,40(a4) ; nr_MsgCount
+	move.l 16(a4),a0
+	jsr -366(a6) ; PutMsg
+.done
+	jsr -138(a6) ; Permit
+	movem.l (sp)+,d2/a2-a4
+	rts
+
+; a4 = successful ACTION_REMOVE_NOTIFY packet, not replied yet. Takes the
+; request's messages that were not received off its port.
+removenotifications:
+	movem.l d2/a2-a3,-(sp)
+	move.l 20(a4),a2 ; NotifyRequest
+	btst #0,15(a2) ; nr_Flags & NRF_SEND_MESSAGE
+	beq.s .done
+	move.l 16(a2),d0 ; nr_Port
+	beq.s .clear
+	move.l d0,a3
+.again
+	jsr -120(a6) ; Disable
+	move.l 20(a3),a1 ; mp_MsgList.lh_Head
+.next
+	move.l (a1),d2 ; ln_Succ, 0 on the list tail
+	beq.s .end
+	cmp.w #38,18(a1)
+	bne.s .skip
+	cmp.l #NOTIFY_CLASS,20(a1)
+	bne.s .skip
+	cmp.w #NOTIFY_CODE,24(a1)
+	bne.s .skip
+	cmp.l 26(a1),a2
+	beq.s .found
+.skip
+	move.l d2,a1
+	bra.s .next
+.found
+	move.l a1,d2
+	jsr -252(a6) ; Remove
+	jsr -126(a6) ; Enable
+	move.l d2,a1
+	moveq #38,d0
+	jsr FreeMem(a6)
+	bra.s .again
+.end
+	jsr -126(a6) ; Enable
+.clear
+	and.l #~NRF_MAGIC,12(a2)
+	clr.l 40(a2) ; nr_MsgCount
+.done
+	movem.l (sp)+,d2/a2-a3
 	rts
 
 exter_server_new:
@@ -2270,21 +2351,31 @@ FSML_loop:
 	bne.s nonnotif
 	cmp.w #38,18(a4)
 	bne.s nonnotif
-	move.l 26(a4),a0 ; NotifyRequest
-	move.l 12(a0),d0 ; flags
+	jsr -132(a6) ; Forbid
+	move.l 26(a4),a1 ; NotifyRequest
+	move.l 30(a4),d1 ; registration id
+	move.l a5,a2
+	bsr.w checknotify
+	beq.s nonoti
+	move.l 26(a4),a2
+	move.l 12(a2),d0 ; flags
 	and.l #NRF_WAIT_REPLY|NRF_MAGIC,d0
 	cmp.l #NRF_WAIT_REPLY|NRF_MAGIC,d0
-	bne.s nonoti
-	and.l #~NRF_MAGIC,12(a0)
-	move.l 16(a0),a0
+	bne.s countnoti
+	and.l #~NRF_MAGIC,12(a2)
+	move.l 16(a2),a0
 	move.l a4,a1
 	move.b #8,(a1)
 	jsr -366(a6) ; PutMsg
-	bra.w FSML_loop
+	bra.s donenoti
+countnoti
+	subq.l #1,40(a2) ; nr_MsgCount
 nonoti
 	move.l a4,a1
 	moveq #38,d0
 	jsr FreeMem(a6)
+donenoti
+	jsr -138(a6) ; Permit
 	bra.w FSML_loop
 
 nonnotif
@@ -2363,6 +2454,12 @@ ReplyOne:
 	bne.s FSML_ReplyOne2
 	bsr.w action_inhibit
 FSML_ReplyOne2:
+	cmp.l #4098,8(a4) ;ACTION_REMOVE_NOTIFY: clean up before EndNotify() returns
+	bne.s .noremove
+	tst.l 12(a4) ;dp_Res1
+	beq.s .noremove
+	bsr.w removenotifications
+.noremove
 	cmp.l #1033,8(a4) ;ACTION_EXAMINE_ALL
 	bne.s FSML_ReplyOne3
 .exaretry:
