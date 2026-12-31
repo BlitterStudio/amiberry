@@ -342,20 +342,17 @@ const TCHAR *restore_media_key(uae_u8 **cursor)
 	*cursor = chunk_start + chunk_totallen;
 	if (src >= *cursor)
 		return nullptr;
-	return restore_relative_key({reinterpret_cast<const char*>(src), size_t(*cursor - src)});
+	return restore_record_key({reinterpret_cast<const char*>(src), size_t(*cursor - src)});
 }
 
 bool savestate_media_matches(const TCHAR *configured, const TCHAR *saved, const TCHAR *relative)
 {
-	if (restore_mount_same_path(configured, saved))
-		return true;
-	if (!configured[0] || !saved[0] || !relative || _tcsncmp(relative, _T("./"), 2))
-		return false;
-	// Derive the key from the host's path. Never resolve a saved name on the host.
 	TCHAR key[MAX_DPATH];
-	_tcscpy(key, configured);
-	fullpath(key, MAX_DPATH, true);
-	return restore_mount_same_path(key, relative);
+	return restore_media_matches(configured, saved, relative, [&key](const TCHAR *path) {
+		_tcscpy(key, path);
+		fullpath(key, MAX_DPATH, true);
+		return key;
+	});
 }
 
 /* read and write IFF-style hunks */
@@ -819,7 +816,7 @@ void restore_state(const TCHAR *filename, struct zfile *f, bool from_memory)
 	int z3num, z2num;
 	bool end_found = false;
 #ifdef FILESYS
-	TCHAR relative_root[MAX_DPATH] = {};
+	TCHAR record_root[MAX_DPATH] = {};
 	uae_u8 mount_id[6]; // unit number and device type shared by FSYP and FSYS
 #endif
 
@@ -991,21 +988,21 @@ void restore_state(const TCHAR *filename, struct zfile *f, bool from_memory)
 #endif
 #ifdef FILESYS
 		else if (!_tcscmp(name, _T("FSYP"))) {
-			relative_root[0] = 0;
+			record_root[0] = 0;
 			if (totallen > 10) {
-				const auto *key = restore_relative_key({reinterpret_cast<const char*>(chunk + 10), totallen - 10});
+				const auto *key = restore_record_key({reinterpret_cast<const char*>(chunk + 10), totallen - 10});
 				if (key && _tcslen(key) < MAX_DPATH) {
 					memcpy(mount_id, chunk + 4, sizeof mount_id);
-					_tcscpy(relative_root, key);
+					_tcscpy(record_root, key);
 				}
 			}
 			end = chunk + totallen;
 		} else if (!_tcscmp(name, _T("FSYS"))) {
-			const bool paired = relative_root[0] && totallen >= 10 && !memcmp(mount_id, chunk + 4, sizeof mount_id);
-			end = restore_filesys(chunk, paired ? relative_root : nullptr);
-			relative_root[0] = 0;
+			const bool paired = record_root[0] && totallen >= 10 && !memcmp(mount_id, chunk + 4, sizeof mount_id);
+			end = restore_filesys(chunk, paired ? record_root : nullptr);
+			record_root[0] = 0;
 		} else if (!_tcscmp(name, _T("FSYC"))) {
-			relative_root[0] = 0;
+			record_root[0] = 0;
 			end = restore_filesys_common(chunk);
 		}
 #endif

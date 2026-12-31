@@ -6090,7 +6090,8 @@ uae_u8 *restore_disk (int num,uae_u8 *src)
 	if (image[0] && !(disabled & (1 << num))) {
 		auto& slot = changed_prefs.floppyslots[num];
 		_tcscpy(slot.df, image);
-		if (!drive_insert(drv, &currprefs, num, slot.df, false, currprefs.floppyslots[num].forcedwriteprotect)) {
+		const bool protect = currprefs.floppyslots[num].forcedwriteprotect || (state & 32);
+		if (!drive_insert(drv, &currprefs, num, slot.df, false, protect)) {
 			// A missing image must not fall back to the disk from another session.
 			disk_eject(num);
 			write_log(_T("State: configured floppy unavailable in DF%d\n"), num);
@@ -6138,7 +6139,7 @@ uae_u8 *save_disk (int num, size_t*len, uae_u8 *dstptr, bool usepath)
 	if (dstptr)
 		dstbak = dst = dstptr;
 	else
-		dstbak = dst = xmalloc (uae_u8, 2 + 1 + 1 + 1 + 1 + 4 + 4 + MAX_DPATH + 2 + 2 + 4 + 2 * MAX_DPATH);
+		dstbak = dst = xmalloc (uae_u8, 4 + 4 + 4 + 4 + MAX_DPATH + 2 + 2 + 4 + 4 + 2 * MAX_DPATH);
 	save_u32 (drv->drive_id);	    /* drive type ID */
 	save_u8 ((drv->motoroff ? 0 : 1) | ((disabled & (1 << num)) ? 2 : 0) | (drv->idbit ? 4 : 0) | (drive_diskchange(drv) ? 8 : 0) | (side ? 16 : 0) | (drv->wrprot ? 32 : 0));
 	save_u8 (drv->cyl);				/* cylinder */

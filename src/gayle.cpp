@@ -2285,14 +2285,13 @@ static void initide (void)
 	ide_initialize(idedrive, GAYLE_IDE_ID);
 	ide_initialize(idedrive, GAYLE_IDE_ID + 1);
 
-	if (isrestore ())
-		return;
 	ide_splitter = 0;
 	if (ide_isdrive (idedrive[2]) || ide_isdrive(idedrive[3])) {
 		ide_splitter = 1;
 		write_log (_T("IDE splitter enabled\n"));
 	}
-	gayle_irq = gayle_int = 0;
+	if (!isrestore())
+		gayle_irq = gayle_int = 0;
 }
 
 static void gayle_free (void)
@@ -2408,24 +2407,30 @@ uae_u8 *restore_gayle_ide (uae_u8 *src)
 	TCHAR *path = restore_string();
 	restore_u32(); // block size
 	const bool readonly = restore_u32() != 0;
-	for (int i = 0; num < 4 && i < currprefs.mountitems; i++) {
-		const auto& mount = currprefs.mountconfig[i].ci;
-		if (mount.type != UAEDEV_HDF || mount.controller_unit != num ||
-			mount.controller_type < HD_CONTROLLER_TYPE_IDE_FIRST ||
-			mount.controller_type > HD_CONTROLLER_TYPE_IDE_LAST ||
-			!mount.rootdir[0] || !savestate_media_matches(mount.rootdir, path, path))
-			continue;
+	ide_hdf *ide = nullptr;
+	if (num < PCMCIA_IDE_ID * 2) {
+		// An IDE-only state need not have reset the old mounts via FSYC.
+		remove_ide_unit(idedrive, num);
+		for (int i = 0; i < currprefs.mountitems; i++) {
+			const auto& mount = currprefs.mountconfig[i].ci;
+			if (mount.type != UAEDEV_HDF || mount.controller_unit != num ||
+				mount.controller_type < HD_CONTROLLER_TYPE_IDE_FIRST ||
+				mount.controller_type > HD_CONTROLLER_TYPE_IDE_LAST ||
+				(mount.controller_type != HD_CONTROLLER_TYPE_IDE_AUTO &&
+				 get_unit_expansion_rom(mount.controller_type) != get_device_expansion_rom(ROMTYPE_MB_IDE)) ||
+				!mount.rootdir[0] || !savestate_media_matches(mount.rootdir, path, path))
+				continue;
 
-		xfree(path);
-		auto ci = mount;
-		ci.readonly |= readonly;
-		alloc_ide_mem(idedrive, TOTAL_IDE * 2, nullptr);
-		src = ide_restore_state(src, idedrive[num]);
-		gayle_add_ide_unit(num, &ci, nullptr);
-		return src;
+			auto ci = mount;
+			ci.readonly |= readonly;
+			ide = add_ide_unit(idedrive, TOTAL_IDE * 2, num, &ci, nullptr);
+			break;
+		}
 	}
 	xfree(path);
-	write_log(_T("State: ignoring unconfigured IDE unit %u\n"), num);
+	if (ide)
+		return ide_restore_state(src, ide);
+	write_log(_T("State: cannot restore IDE unit %u, leaving it disconnected\n"), num);
 	// Rewind stores the next device immediately after these registers.
 	ide_hdf discarded{};
 	return ide_restore_state(src, &discarded);

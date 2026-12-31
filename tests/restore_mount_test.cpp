@@ -77,15 +77,48 @@ static void test_guest_paths_stay_inside_the_volume()
 		expect(restore_mount_safe_guest_path(path), false, path);
 }
 
-static void test_portable_key()
+static void test_record_key()
 {
 	constexpr char record[] = "\0\0\0\3/old/work.hdf\0./disks/work.hdf\0\0\0\0\0";
 	const std::string_view data(record, sizeof record - 1);
-	const char* key = restore_relative_key(data);
+	const char* key = restore_record_key(data);
 	expect(key && !strcmp(key, "./disks/work.hdf"), true, "portable name before driver record");
-	expect(restore_relative_key(data.substr(0, data.size() - 5)) != nullptr, false, "unterminated portable name");
+	expect(restore_record_key(data.substr(0, data.size() - 5)) != nullptr, false, "unterminated portable name");
 	constexpr char absolute[] = "\0\0\0\3/old/work.hdf\0/old/work.hdf";
-	expect(restore_relative_key({absolute, sizeof absolute}) != nullptr, false, "absolute fallback is not portable");
+	key = restore_record_key({absolute, sizeof absolute});
+	expect(key && !strcmp(key, "/old/work.hdf"), true, "old record with full paths only");
+}
+
+static void test_home_key()
+{
+	char key[64];
+	const auto named = [&key](const char* path, const char* home, const char* name) {
+		return !strcmp(restore_home_key(path, home, key), name);
+	};
+	expect(named("/home/amiga/disks/a.adf", "/home/amiga", "./disks/a.adf"), true, "file under home");
+	expect(named("/home/amiga/disks/a.adf", "/home/amiga/", "./disks/a.adf"), true, "home with a slash");
+	expect(named("/home/amiga2/a.adf", "/home/amiga", "/home/amiga2/a.adf"), true, "sibling of home");
+	expect(named("/home/amiga", "/home/amiga", "/home/amiga"), true, "home itself");
+	expect(named("/disks/a.adf", "", "/disks/a.adf"), true, "no home");
+}
+
+static bool media_matches(const char* configured, const char* saved, const char* record_key)
+{
+	char key[64];
+	return restore_media_matches(configured, saved, record_key,
+		[&key](const char* path) { return restore_home_key(path, "/new/home", key); });
+}
+
+static void test_media_matching()
+{
+	expect(media_matches("/disks/a.adf", "/disks/a.adf", nullptr), true, "configured path without a record");
+	expect(media_matches("/new/home/a.adf", "/old/home/a.adf", "./a.adf"), true, "moved portable home");
+	expect(media_matches("/new/home/b.adf", "/old/home/a.adf", "./a.adf"), false, "wrong portable key");
+	expect(media_matches("/new/home2/a.adf", "/old/home/a.adf", "./a.adf"), false, "key outside home");
+	expect(media_matches("/disks/a.adf", "a.adf", "/disks/a.adf"), true, "full path of a relative name");
+	expect(media_matches("/new/disks/a.adf", "/old/disks/a.adf", "/old/disks/a.adf"), false,
+		"moved file in a state with full paths only");
+	expect(media_matches("", "/disks/a.adf", "/disks/a.adf"), false, "empty drive");
 }
 
 static void test_host_objects(const std::filesystem::path& work)
@@ -116,7 +149,9 @@ int main(int argc, char** argv)
 	test_unconfigured_paths_are_refused();
 	test_device_kind_must_match();
 	test_host_path_spelling_rules();
-	test_portable_key();
+	test_record_key();
+	test_home_key();
+	test_media_matching();
 	test_guest_paths_stay_inside_the_volume();
 	return failures == 0 ? 0 : 1;
 }

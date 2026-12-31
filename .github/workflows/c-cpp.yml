@@ -850,6 +850,16 @@ jobs:
           pkg-config --atleast-version=3.0.0 libcrypto
           tests/run_tests.sh --skip-slow /usr/bin/amiberry
 
+      - name: Exercise guest permissions and media restore in the emulator
+        if: matrix.name == '24.04-amd64'
+        env:
+          LD_LIBRARY_PATH: ${{ steps.sdl.outputs.prefix }}/lib
+        run: |
+          sudo apt-get install -y libgl1-mesa-dri
+          cmake -B build -DAMIBERRY_HOST_PERMISSION_TESTS=ON
+          cmake --build build -j$(nproc) --target amiberry
+          bash tests/host_permissions/run.sh build/host-permission-tests
+
       - name: Verify QEMU-UAE plugin in DEB
         run: |
           for deb in amiberry_*.deb; do

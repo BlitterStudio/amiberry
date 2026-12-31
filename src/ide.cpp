@@ -1668,7 +1668,16 @@ void ide_initialize(struct ide_hdf **idetable, int chpair)
 	ide0->num = chpair * 2 + 0;
 	ide1->num = chpair * 2 + 1;
 
-	reset_device (ide0, true, true);
+	// Pair both units even on restore, without resetting the saved task file.
+	if (ide0->state_restored || ide1->state_restored) {
+		const auto *selected = ide0->state_restored ? ide0 : ide1;
+		ide0->ide_drv = ide1->ide_drv = (selected->regs.ide_select >> 4) & 1;
+	}
+	for (auto *ide : { ide0, ide1 }) {
+		if (!ide->state_restored)
+			set_signature(ide, true);
+		ide->state_restored = false;
+	}
 }
 
 void alloc_ide_mem (struct ide_hdf **idetable, int max, struct ide_thread_state *its)
@@ -1850,27 +1859,36 @@ uae_u8 *ide_save_state(uae_u8 *dst, struct ide_hdf *ide)
 
 uae_u8 *ide_restore_state(uae_u8 *src, struct ide_hdf *ide)
 {
-	ide->multiple_mode = restore_u8 ();
-	ide->hdhfd.cyls = restore_u32 ();
-	ide->hdhfd.heads = restore_u32 ();
-	ide->hdhfd.secspertrack = restore_u32 ();
-	ide->regs.ide_select = restore_u8 ();
-	ide->regs.ide_nsector = restore_u8 ();
-	ide->regs.ide_sector = restore_u8 ();
-	ide->regs.ide_lcyl = restore_u8 ();
-	ide->regs.ide_hcyl = restore_u8 ();
-	ide->regs.ide_feat = restore_u8 ();
-	ide->regs.ide_nsector2 = restore_u8 ();
-	ide->regs.ide_sector2 = restore_u8 ();
-	ide->regs.ide_lcyl2 = restore_u8 ();
-	ide->regs.ide_hcyl2 = restore_u8 ();
-	ide->regs.ide_feat2 = restore_u8 ();
-	ide->regs.ide_error = restore_u8 ();
-	ide->regs.ide_devcon = restore_u8 ();
-	ide->hdhfd.hfd.virtual_size = restore_u64 ();
-	ide->hdhfd.hfd.ci.sectors = restore_u32 ();
-	ide->hdhfd.hfd.ci.surfaces = restore_u32 ();
-	ide->hdhfd.hfd.ci.reserved = restore_u32 ();
-	ide->hdhfd.hfd.ci.bootpri = restore_u32 ();
+	const uae_u8 multiple = restore_u8();
+	if (multiple <= ide->max_multiple_mode)
+		ide->multiple_mode = multiple;
+	// INITIALIZE DEVICE PARAMETERS can change logical CHS after power-on.
+	const uae_u32 cyls = restore_u32();
+	const uae_u32 heads = restore_u32();
+	const uae_u32 sectors = restore_u32();
+	if (cyls && cyls <= 65535 && heads && heads <= 16 && sectors && sectors <= 256 &&
+		ide->blocksize > 0 && (uae_u64)cyls * heads * sectors <= ide->hdhfd.size / ide->blocksize) {
+		ide->hdhfd.cyls = cyls;
+		ide->hdhfd.heads = heads;
+		ide->hdhfd.secspertrack = sectors;
+	}
+	ide->regs.ide_select = restore_u8();
+	ide->regs.ide_nsector = restore_u8();
+	ide->regs.ide_nsector2 = restore_u8();
+	ide->regs.ide_sector = restore_u8();
+	ide->regs.ide_sector2 = restore_u8();
+	ide->regs.ide_lcyl = restore_u8();
+	ide->regs.ide_lcyl2 = restore_u8();
+	ide->regs.ide_hcyl = restore_u8();
+	ide->regs.ide_hcyl2 = restore_u8();
+	ide->regs.ide_feat = restore_u8();
+	ide->regs.ide_feat2 = restore_u8();
+	ide->regs.ide_error = restore_u8();
+	ide->regs.ide_devcon = restore_u8();
+	// The opened hardfile defines virtual size, layout and boot priority.
+	restore_u64();
+	for (int i = 0; i < 4; i++)
+		restore_u32();
+	ide->state_restored = true;
 	return src;
 }

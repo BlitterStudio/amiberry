@@ -8968,7 +8968,8 @@ static int cmdlineparser (const TCHAR *s, TCHAR *outp[], int max)
 		TCHAR c = *s++;
 		if (!c)
 			break;
-		if (c < 32)
+		// TCHAR may be signed: non-ASCII bytes are not control characters.
+		if (static_cast<unsigned char>(c) < 32)
 			continue;
 		if (c == '\\')
 			slash = 1;
@@ -9126,6 +9127,19 @@ static void shellexec_cb(uae_u32 id, uae_u32 status, uae_u32 flags, const char *
 	}
 }
 
+// Reads the "out" and "res" words that follow "shellexec <command>".
+static uae_u32 shellexec_flags(int count, const TCHAR *const *words)
+{
+	uae_u32 flags = 0;
+	for (int i = 0; i < count; i++) {
+		if (!_tcsicmp(words[i], _T("out")))
+			flags |= 2;
+		else if (!_tcsicmp(words[i], _T("res")))
+			flags |= 1;
+	}
+	return flags;
+}
+
 enum class cmdline_access {
 	config,  // configuration options only: shaders and guests without the host opt-in
 	actions, // adds input events and statefile_save: guests with the host opt-in
@@ -9147,19 +9161,10 @@ static int execcmdline(struct uae_prefs *prefs, int argv, TCHAR **argc, TCHAR *o
 				compfpu_given = true;
 #endif
 			if (access == cmdline_access::host && !_tcsicmp(argc[i], _T("shellexec"))) {
-				TCHAR *cmd = argc[i + 1];
-				uae_u32 flags = 0;
-				i++;
-				while (argv > i + 1) {
-					TCHAR *next = argc[i + 1];
-					if (!_tcsicmp(next, _T("out"))) {
-						flags |= 2;
-					}
-					if (!_tcsicmp(next, _T("res"))) {
-						flags |= 1;
-					}
-				}
-				filesys_shellexecute2(cmd, nullptr, nullptr, 0, 0, 0, flags, nullptr, 0, shellexec_cb, nullptr);
+				// The rest of the line belongs to shellexec.
+				const uae_u32 flags = shellexec_flags(argv - i - 2, argc + i + 2);
+				filesys_shellexecute2(argc[i + 1], nullptr, nullptr, 0, 0, 0, flags, nullptr, 0, shellexec_cb, nullptr);
+				break;
 			}
 #ifdef DEBUGGER
 			else if (access == cmdline_access::host && !_tcsicmp(argc[i], _T("dbg"))) {

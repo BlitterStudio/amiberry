@@ -2442,6 +2442,9 @@ int hardfile_remount (int nr)
 bool filesys_do_disk_change (int cdunitnum, bool insert)
 {
 	int nr = cdunitnum + cd_unit_offset;
+	// a restored state may hold no CD units at all
+	if (nr >= MAX_FILESYSTEM_UNITS)
+		return false;
 	UnitInfo *ui = &mountinfo.ui[nr];
 	Unit *u = ui->self;
 	TrapContext *ctx = NULL;
@@ -3276,6 +3279,19 @@ static uae_u32 notifyhash (const TCHAR *s)
 	return hash % NOTIFY_HASH_SIZE;
 }
 
+/* The last component of a notify path, which notify_check() looks up. */
+static TCHAR *notify_partname (const TCHAR *name)
+{
+	const TCHAR *p = name + uaetcslen (name) - 1;
+	if (p > name && p[0] == ':')
+		p--;
+	while (p > name && p[0] != ':' && p[0] != '/')
+		p--;
+	if (p[0] == ':' || p[0] == '/')
+		p++;
+	return my_strdup (p);
+}
+
 static Notify *new_notify (Unit *unit, TCHAR *name)
 {
 	Notify *n = xmalloc (Notify, 1);
@@ -3908,7 +3924,7 @@ static void action_add_notify(TrapContext *ctx, Unit *unit, dpacket *packet)
 	uaecptr nr = GET_PCK_ARG1 (packet);
 	int flags;
 	Notify *n;
-	TCHAR *name, *p, *partname;
+	TCHAR *name;
 
 	TRACE((_T("ACTION_ADD_NOTIFY\n")));
 
@@ -3936,15 +3952,7 @@ static void action_add_notify(TrapContext *ctx, Unit *unit, dpacket *packet)
 	}
 #endif
 
-	p = name + uaetcslen (name) - 1;
-	if (p[0] == ':')
-		p--;
-	while (p > name && p[0] != ':' && p[0] != '/')
-		p--;
-	if (p[0] == ':' || p[0] == '/')
-		p++;
-	partname = my_strdup (p);
-	n = new_notify (unit, partname);
+	n = new_notify (unit, notify_partname (name));
 	n->notifyrequest = nr;
 	n->fullname = name;
 	if (flags & NRF_NOTIFY_INITIAL) {
@@ -10121,24 +10129,15 @@ static uae_u8 *restore_key (UnitInfo *ui, Unit *u, uae_u8 *src)
 
 static uae_u8 *restore_notify (UnitInfo *ui, Unit *u, uae_u8 *src)
 {
-	Notify *n = xcalloc (Notify, 1);
-	uae_u32 hash;
-	TCHAR *s;
-
-	n->notifyrequest = restore_u32 ();
-	s = restore_string ();
-	n->fullname = xmalloc (TCHAR, uaetcslen (ui->volname) + 2 + uaetcslen (s) + 1);
-	_sntprintf (n->fullname, sizeof n->fullname, _T("%s:%s"), ui->volname, s);
-	xfree(s);
-	s = _tcsrchr (n->fullname, '/');
-	if (s)
-		s++;
-	else
-		s = n->fullname;
-	n->partname = my_strdup (s);
-	hash = notifyhash (n->fullname);
-	n->next = u->notifyhash[hash];
-	u->notifyhash[hash] = n;
+	const uaecptr request = restore_u32 ();
+	TCHAR *s = restore_string ();
+	const size_t size = uaetcslen (ui->volname) + 1 + uaetcslen (s) + 1;
+	TCHAR *fullname = xmalloc (TCHAR, size);
+	_sntprintf (fullname, size, _T("%s:%s"), ui->volname, s);
+	xfree (s);
+	Notify *n = new_notify (u, notify_partname (fullname));
+	n->notifyrequest = request;
+	n->fullname = fullname;
 	write_log (_T("FS: notify %08X '%s' '%s'\n"), n->notifyrequest, n->fullname, n->partname);
 	return src;
 }

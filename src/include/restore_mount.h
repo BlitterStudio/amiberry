@@ -36,9 +36,11 @@ inline bool restore_mount_same_path(const char* a, const char* b)
 	return true;
 }
 
-// A full path record contains the path type, absolute name and portable name.
-// Borrow only a complete, NUL-terminated portable key from the chunk.
-inline const char* restore_relative_key(std::string_view record)
+// A full path record contains the path type, the absolute name and a second
+// name, which is portable ("./...") or, for other paths and in old states,
+// absolute again. Borrow the portable name, else the absolute one, from a
+// complete record.
+inline const char* restore_record_key(std::string_view record)
 {
 	if (record.size() < 4)
 		return nullptr;
@@ -46,10 +48,42 @@ inline const char* restore_relative_key(std::string_view record)
 	const auto absolute_end = record.find('\0');
 	if (absolute_end == std::string_view::npos)
 		return nullptr;
-	record.remove_prefix(absolute_end + 1);
-	if (record.substr(0, 2) != "./" || record.find('\0') == std::string_view::npos)
+	const auto second = record.substr(absolute_end + 1);
+	if (second.find('\0') == std::string_view::npos)
 		return nullptr;
-	return record.data();
+	return second.substr(0, 2) == "./" ? second.data() : record.data();
+}
+
+// The portable name of a path under home is "./..."; any other path names itself.
+template<size_t N>
+inline const char* restore_home_key(const char* path, std::string_view home, char (&key)[N])
+{
+	while (!home.empty() && home.back() == '/')
+		home.remove_suffix(1);
+	if (home.empty() || strncmp(path, home.data(), home.size()) || path[home.size()] != '/')
+		return path;
+	const size_t length = strlen(path + home.size());
+	if (length + 2 > N)
+		return path;
+	key[0] = '.';
+	memcpy(key + 1, path + home.size(), length + 1);
+	return key;
+}
+
+// Whether a state's name for a medium means the configured one. The record key
+// only matches a whole path: there is no guessing by file name or suffix.
+// portable_key derives a name from the configured path, never from a saved one.
+template<typename PortableKey>
+inline bool restore_media_matches(const char* configured, const char* saved, const char* record_key,
+	PortableKey portable_key)
+{
+	if (restore_mount_same_path(configured, saved))
+		return true;
+	if (!configured[0] || !saved[0] || !record_key)
+		return false;
+	if (restore_mount_same_path(configured, record_key))
+		return true;
+	return !strncmp(record_key, "./", 2) && restore_mount_same_path(portable_key(configured), record_key);
 }
 
 // Whether a saved mount is the given host mount. Empty paths are unloaded
