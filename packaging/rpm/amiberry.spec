@@ -6,7 +6,7 @@
 %global sdl3_image_version 3.2.0
 
 Name:           amiberry
-Version:        %{?amiberry_version}%{!?amiberry_version:8.6.1}
+Version:        %{?amiberry_version}%{!?amiberry_version:8.6.2}
 Release:        %{?amiberry_release}%{!?amiberry_release:1}%{?dist}
 Summary:        Optimized Amiga emulator for ARM64, AMD64 and RISC-V platforms
 
@@ -116,6 +116,12 @@ cmake --install "_static_deps/build-sdl3-image"
 %{_mandir}/man1/amiberry.1*
 
 %changelog
+* Thu Dec 31 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.2-1
+- Restrict guest settings and saved media to host permissions
+- Restore saved states from Play and keep the WHDLoad splash visible
+- Fix off-screen windows, lost interrupts, directory notifications and socket waits
+- Update CPU and chipset emulation from WinUAE and refresh the game database
+
 * Sun Dec 27 2026 Dimitris Panokostas <midwan@gmail.com> - 8.6.1-1
 - Bugfix release v8.6.1
 - Faster x86-64 and ARM64 JIT, faster AGA lores output, much lower host CPU use for an idle Amiga

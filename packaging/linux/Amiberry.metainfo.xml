@@ -67,6 +67,13 @@
         </screenshot>
     </screenshots>
     <releases>
+        <release version="8.6.2" date="2026-12-31">
+            <description>
+                <p>Amiga programs can no longer enable Native Code. Restoring a saved state limits access to disks and folders in the host configuration and respects write protection.</p>
+                <p>Play can now load saved states. The WHDLoad splash uses Auto Crop to keep the quit key visible. The bundled database contains 11454 entries.</p>
+                <p>Fixes cover off-screen windows after standby, lost interrupts, directory notifications, socket waits, CPU and FPU exceptions, and chipset timing.</p>
+            </description>
+        </release>
         <release version="8.6.1" date="2026-12-27">
             <description>
                 <p>Bugfix release with faster emulation: the x86-64 JIT compiles Kickstart ROM code, the ARM64 JIT is faster, AGA with lores output and Android run faster, and an idle Amiga uses much less host CPU. WHDLoad games no longer pause for 3 seconds after every save.</p>
