@@ -8652,13 +8652,20 @@ static void get_new_device (TrapContext *ctx, int type, uaecptr parmpacket, TCHA
 
 #define rdbmnt write_log (_T("Mounting uaehf.device %d (%d) (size=%llu):\n"), unit_no, partnum, hfd->virtsize)
 
-static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no, int partnum, uaecptr parmpacket)
+#define RDB_SEARCH_BLOCKS 63
+
+enum rdb_header
 {
-	uae_u8 bufrdb2[FILESYS_MAX_BLOCKSIZE] = { 0 };
-	struct hardfiledata *hfd = &uip->hf;
-	struct uaedev_config_info *ci = &uip[unit_no].hf.ci;
-	uae_u32 bad;
-	
+	RDB_HEADER_NONE,
+	RDB_HEADER_READ_ERROR,
+	RDB_HEADER_BABE,
+	RDB_HEADER_RDSK,
+	RDB_HEADER_TRASHED_RDSK
+};
+
+// A2090 or Mast FireBall "BABE" partition table: 1 = usable, 0 = not one, -2 = read error
+static int check_babe (struct hardfiledata *hfd, uae_u8 *bufrdb)
+{
 	uae_u32 bs = (bufrdb[0x20] << 24) | (bufrdb[0x21] << 16) | (bufrdb[0x22] << 8) | (bufrdb[0x23] << 0);
 	int bscnt;
 	for (bscnt = 512; bscnt <= 32768; bscnt <<= 1) {
@@ -8668,21 +8675,97 @@ static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no,
 	if (bscnt > 32768)
 		return 0;
 
-	bad = rl(bufrdb + 4);
-	if (bad) {
-		if (bufrdb[0] == 0xba && bufrdb[1] == 0xbe) {
-			if (bad * hfd->ci.blocksize > FILESYS_MAX_BLOCKSIZE)
-				return 0;
-			if (hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
-				&& ios_external_hdf::is_path(hfd->ci.rootdir))
-				return -2;
-			if (bufrdb2[0] != 0xBA || bufrdb2[1] != 0xD1)
-				return 0;
-		} else {
-			// Only A2090 supports bad blocks. Fireball does not.
-			bad = 0;
+	// Only A2090 supports bad blocks. Fireball does not.
+	const uae_u32 bad = rl(bufrdb + 4);
+	if (bad && bufrdb[0] == 0xba && bufrdb[1] == 0xbe) {
+		if (bad * hfd->ci.blocksize > FILESYS_MAX_BLOCKSIZE)
+			return 0;
+		uae_u8 bufrdb2[FILESYS_MAX_BLOCKSIZE] = { 0 };
+		if (hdf_read_rdb(hfd, bufrdb2, bad * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+			&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			return -2;
+		if (bufrdb2[0] != 0xBA || bufrdb2[1] != 0xD1)
+			return 0;
+		if (bufrdb2[2] || bufrdb2[3])
+			write_log(_T("A2090 partition table: bad block table is not empty, bad blocks not yet supported!\n"));
+	}
+	return 1;
+}
+
+// Finds the partition table of an RDB drive and leaves its header in bufrdb.
+// Never writes to the disk.
+static rdb_header find_rdb_header (struct hardfiledata *hfd, uae_u8 *bufrdb, int *rdblock)
+{
+	for (int block = 0; block < RDB_SEARCH_BLOCKS; block++) {
+		*rdblock = block;
+		if (hdf_read_rdb(hfd, bufrdb, block * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+			&& ios_external_hdf::is_path(hfd->ci.rootdir))
+			return RDB_HEADER_READ_ERROR;
+		if (block == 0 && (
+			(bufrdb[0] == 0xBA && bufrdb[1] == 0xBE && bufrdb[2] == 0x00 && bufrdb[3] == 0x00) || // A2090
+			(bufrdb[0] == 0x44 && bufrdb[1] == 0x4f && bufrdb[2] == 0x53 && bufrdb[3] == 0x00 && bufrdb[4] == 0xBA && bufrdb[5] == 0xBE))) { // MAST
+				const int v = check_babe(hfd, bufrdb);
+				if (v)
+					return v > 0 ? RDB_HEADER_BABE : RDB_HEADER_READ_ERROR;
+				continue;
+		}
+		if (rdb_checksum ("RDSK", bufrdb, block) || rdb_checksum ("CDSK", bufrdb, block))
+			return RDB_HEADER_RDSK;
+		if (!memcmp ("RDSK", bufrdb, 4)) {
+			bufrdb[0xdc] = 0;
+			bufrdb[0xdd] = 0;
+			bufrdb[0xde] = 0;
+			bufrdb[0xdf] = 0;
+			if (rdb_checksum ("RDSK", bufrdb, block))
+				return RDB_HEADER_TRASHED_RDSK;
 		}
 	}
+	return RDB_HEADER_NONE;
+}
+
+static void set_babe_geometry (struct hardfiledata *hfd, uae_u8 *bufrdb)
+{
+	hfd->rdbcylinders = rl(bufrdb + 0x08);
+	hfd->rdbsectors = rw(bufrdb + 0x18);
+	hfd->rdbheads = rw(bufrdb + 0x1a);
+}
+
+static void set_rdsk_geometry (struct hardfiledata *hfd, uae_u8 *bufrdb)
+{
+	hfd->rdbcylinders = rl (bufrdb + 64);
+	hfd->rdbsectors = rl (bufrdb + 68);
+	hfd->rdbheads = rl (bufrdb + 72);
+}
+
+// A restored drive skips rdb_mount(), so take its geometry from the image again.
+static void restore_rdb_geometry (UnitInfo *ui)
+{
+	struct hardfiledata *hfd = &ui->hf;
+	if (hfd->drive_empty || hfd->ci.blocksize > FILESYS_MAX_BLOCKSIZE
+		|| RDB_SEARCH_BLOCKS * hfd->ci.blocksize > hfd->virtsize)
+		return;
+
+	uae_u8 bufrdb[FILESYS_MAX_BLOCKSIZE] = { 0 };
+	int rdblock;
+	switch (find_rdb_header (hfd, bufrdb, &rdblock))
+	{
+		case RDB_HEADER_BABE:
+			if (ui->bootpri > -129)
+				set_babe_geometry (hfd, bufrdb);
+			break;
+		case RDB_HEADER_RDSK:
+		case RDB_HEADER_TRASHED_RDSK:
+			set_rdsk_geometry (hfd, bufrdb);
+			break;
+		default:
+			break;
+	}
+}
+
+static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no, int partnum, uaecptr parmpacket)
+{
+	struct hardfiledata *hfd = &uip->hf;
+	struct uaedev_config_info *ci = &uip[unit_no].hf.ci;
 
 	if (partnum > 0)
 		return -2;
@@ -8691,16 +8774,7 @@ static int pt_babe(TrapContext *ctx, uae_u8 *bufrdb, UnitInfo *uip, int unit_no,
 		return -1;
 	}
 
-	if (bad) {
-		uae_u16 badnum = (bufrdb2[2] << 8) | bufrdb2[3];
-		if (badnum) {
-			write_log(_T("A2090 partition table: bad block table is not empty, bad blocks not yet supported!\n"));
-		}
-	}
-
-	hfd->rdbcylinders = rl(bufrdb + 0x08);
-	hfd->rdbsectors = rw(bufrdb + 0x18);
-	hfd->rdbheads = rw(bufrdb + 0x1a);
+	set_babe_geometry (hfd, bufrdb);
 
 	write_log (_T("Mounting uaehf.device:%d %d (%d):\n"), uip->hf.ci.controller_unit, unit_no, partnum);
 	get_new_device(ctx, FILESYS_HARDFILE_RDB, parmpacket, &uip->devname, &uip->rdb_devname_amiga[partnum], unit_no);
@@ -8772,9 +8846,7 @@ static int pt_rdsk (TrapContext *ctx, uae_u8 *bufrdb, int rdblock, UnitInfo *uip
 		dumprdbblock(bufrdb, rdblock);
 	}
 
-	hfd->rdbcylinders = rl (bufrdb + 64);
-	hfd->rdbsectors = rl (bufrdb + 68);
-	hfd->rdbheads = rl (bufrdb + 72);
+	set_rdsk_geometry (hfd, bufrdb);
 #if 0
 	{
 		int cyls, secs, heads;
@@ -8959,7 +9031,7 @@ error:
 static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum, uaecptr parmpacket)
 {
 	struct hardfiledata *hfd = &uip->hf;
-	int lastblock = 63, rdblock;
+	int rdblock;
 	uae_u8 bufrdb[FILESYS_MAX_BLOCKSIZE];
 
 	write_log (_T("%s:\n"), uip->rootdir);
@@ -8973,9 +9045,9 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 		write_log (_T("failed, blocksize == 0\n"));
 		return -1;
 	}
-	if (lastblock * hfd->ci.blocksize > hfd->virtsize) {
+	if (RDB_SEARCH_BLOCKS * hfd->ci.blocksize > hfd->virtsize) {
 		rdbmnt;
-		write_log (_T("failed, too small (%d*%d > %llu)\n"), lastblock, hfd->ci.blocksize, hfd->virtsize);
+		write_log (_T("failed, too small (%d*%d > %llu)\n"), RDB_SEARCH_BLOCKS, hfd->ci.blocksize, hfd->virtsize);
 		return -2;
 	}
 
@@ -8984,35 +9056,22 @@ static int rdb_mount (TrapContext *ctx, UnitInfo *uip, int unit_no, int partnum,
 		return -2;
 	}
 
-	for (rdblock = 0; rdblock < lastblock; rdblock++) {
-		if (hdf_read_rdb(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
-			&& ios_external_hdf::is_path(hfd->ci.rootdir))
+	switch (find_rdb_header (hfd, bufrdb, &rdblock))
+	{
+		case RDB_HEADER_READ_ERROR:
 			return -2;
-		if (rdblock == 0 && (
-			(bufrdb[0] == 0xBA && bufrdb[1] == 0xBE && bufrdb[2] == 0x00 && bufrdb[3] == 0x00) || // A2090
-			(bufrdb[0] == 0x44 && bufrdb[1] == 0x4f && bufrdb[2] == 0x53 && bufrdb[3] == 0x00 && bufrdb[4] == 0xBA && bufrdb[5] == 0xBE))) { // MAST
-				// A2090 or Mast FireBall "BABE" partition table?
-				int v = pt_babe(ctx, bufrdb, uip, unit_no, partnum, parmpacket);
-				if (v)
-					return v;
-				continue;
-		}
-		if (rdb_checksum ("RDSK", bufrdb, rdblock) || rdb_checksum ("CDSK", bufrdb, rdblock)) {
+		case RDB_HEADER_BABE:
+			return pt_babe(ctx, bufrdb, uip, unit_no, partnum, parmpacket);
+		case RDB_HEADER_TRASHED_RDSK:
+			write_log (_T("Windows 95/98/ME trashed RDB detected, fixing..\n"));
+			if (hdf_write(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
+				&& !hfd->ci.readonly && ios_external_hdf::is_path(hfd->ci.rootdir))
+				return -2;
+			[[fallthrough]];
+		case RDB_HEADER_RDSK:
 			return pt_rdsk(ctx, bufrdb, rdblock, uip, unit_no, partnum, parmpacket);
-		}
-		if (!memcmp ("RDSK", bufrdb, 4)) {
-			bufrdb[0xdc] = 0;
-			bufrdb[0xdd] = 0;
-			bufrdb[0xde] = 0;
-			bufrdb[0xdf] = 0;
-			if (rdb_checksum ("RDSK", bufrdb, rdblock)) {
-				write_log (_T("Windows 95/98/ME trashed RDB detected, fixing..\n"));
-				if (hdf_write(hfd, bufrdb, rdblock * hfd->ci.blocksize, hfd->ci.blocksize) != hfd->ci.blocksize
-					&& !hfd->ci.readonly && ios_external_hdf::is_path(hfd->ci.rootdir))
-					return -2;
-				return pt_rdsk(ctx, bufrdb, rdblock, uip, unit_no, partnum, parmpacket);
-			}
-		}
+		default:
+			break;
 	}
 
 	rdbmnt;
@@ -10539,6 +10598,9 @@ uae_u8 *restore_filesys(uae_u8 *src, const TCHAR *relative)
 			UnitInfo *ui = &mountinfo.ui[devno];
 			ui->devno = devno;
 			ui->startup = startup;
+			const int mounted = is_hardfile (devno);
+			if (mounted == FILESYS_HARDFILE_RDB || mounted == FILESYS_HARDDRIVE)
+				restore_rdb_geometry (ui);
 			if (type == FILESYS_VIRTUAL || type == FILESYS_CD)
 				src = restore_filesys_virtual (ui, src, devno);
 			write_log (_T("'%s' restored\n"), rootdir);

@@ -31,6 +31,65 @@ static void test_cd_mount()
 	CHECK(mountinfo.ui[0].volflags & MYVOLUMEINFO_CDFS);
 }
 
+// The guest does not boot again after a restore, so RDB geometry has to come
+// from the configured image, not from the state.
+static void test_rdb_mount()
+{
+	uae_u8 block[512] = { 'R', 'D', 'S', 'K' };
+	auto put = [&](int offset, uae_u32 value) {
+		uae_u8 *dst = block + offset;
+		save_u32(value);
+	};
+	put(4, 64); // checksummed longs
+	put(16, 512); // block size
+	for (int offset : { 24, 28, 32, 36 })
+		put(offset, 0xffffffff); // no bad block, partition, filesystem or init lists
+	put(64, 64); // cylinders
+	put(68, 16); // sectors
+	put(72, 4); // heads
+	uae_u32 sum = 0;
+	for (int offset = 0; offset < 64 * 4; offset += 4)
+		sum += rl(block + offset);
+	put(8, 0 - sum);
+	FILE *image = fopen("media/rdb.hdf", "wb");
+	CHECK(image && fwrite(block, 1, sizeof block, image) == sizeof block);
+	CHECK(!fseek(image, 64 * 16 * 4 * 512 - 1, SEEK_SET) && fputc(0, image) == 0);
+	CHECK(!fclose(image));
+
+	currprefs.mountitems = 1;
+	auto &ci = currprefs.mountconfig[0].ci;
+	uci_set_defaults(&ci, true);
+	ci.type = UAEDEV_HDF;
+	ci.controller_type = HD_CONTROLLER_TYPE_UAE;
+	_tcscpy(ci.devname, "DH1");
+	_tcscpy(ci.rootdir, "media/rdb.hdf");
+	fullpath(ci.rootdir, MAX_DPATH, false);
+
+	UnitInfo saved{};
+	saved.hf.ci.blocksize = 512;
+	saved.hf.rdbcylinders = 128;
+	saved.hf.rdbsectors = 8;
+	saved.hf.rdbheads = 2;
+	uae_u8 buf[MAX_DPATH + 256] = {}, *dst = buf;
+	save_u32(2); // FSYS version
+	save_u32(1);
+	save_u16(FILESYS_HARDFILE_RDB);
+	save_string(ci.rootdir);
+	save_string(ci.devname);
+	save_string("");
+	save_string("");
+	save_u8(0);
+	save_u8(0);
+	save_u32(0);
+	save_u32(0);
+	dst = save_filesys_hardfile(&saved, dst);
+	CHECK(restore_filesys(buf, nullptr) == dst);
+	const auto &hfd = mountinfo.ui[1].hf;
+	CHECK(mountinfo.ui[1].open && is_hardfile(1) == FILESYS_HARDFILE_RDB);
+	CHECK(hfd.rdbcylinders == 64 && hfd.rdbsectors == 16 && hfd.rdbheads == 4);
+	currprefs.mountitems = 0;
+}
+
 void test_filesystem()
 {
 	Unit *u = xcalloc(Unit, 1);
@@ -98,4 +157,5 @@ void test_filesystem()
 	notify("f", "f", "TestVolume:f");
 	notify("d/g", "g", "TestVolume:d/g");
 	test_cd_mount();
+	test_rdb_mount();
 }
