@@ -98,6 +98,7 @@
 #include "gui/gui_handling.h"
 #include "on_screen_joystick.h"
 #include "amiberry_mouse_capture.h"
+#include "amiberry_gfx_geometry.h"
 #include "amiberry_mouse_delta.h"
 #include "imgui_osk.h"
 #include "native_ui_tests.h"
@@ -1922,8 +1923,47 @@ static bool consume_pending_mouse_capture(const int monid, int* active)
 }
 
 #ifndef LIBRETRO
+static bool window_visible_for_capture(SDL_Window* window)
+{
+	// Wayland does not expose global window coordinates. Only check backends
+	// where the client position and display bounds share a desktop space.
+	const char* driver = SDL_GetCurrentVideoDriver();
+	if (!driver || (strcmpi(driver, "x11") && strcmpi(driver, "windows") && strcmpi(driver, "cocoa")))
+		return true;
+
+	AmiberryGfxRect client{};
+	if (!SDL_GetWindowPosition(window, &client.x, &client.y)
+		|| !SDL_GetWindowSize(window, &client.w, &client.h))
+		return false;
+
+	const auto overlaps = [&](SDL_DisplayID id) {
+		SDL_Rect bounds;
+		return SDL_GetDisplayBounds(id, &bounds)
+			&& amiberry_gfx_window_visible(client, {bounds.x, bounds.y, bounds.w, bounds.h});
+	};
+	const SDL_DisplayID current = SDL_GetDisplayForWindow(window);
+	if (current && overlaps(current))
+		return true;
+
+	// SDL can return the nearest display even for a window outside it.
+	int count = 0;
+	SDL_DisplayID* displays = SDL_GetDisplays(&count);
+	bool visible = false;
+	for (int i = 0; i < count && !visible; ++i)
+		visible = displays[i] != current && overlaps(displays[i]);
+	SDL_free(displays);
+	if (!visible)
+		write_log("Skipping input capture: window %dx%d at (%d,%d) is off-screen\n",
+			client.w, client.h, client.x, client.y);
+	return visible;
+}
+
 static bool apply_mouse_capture_grabs(AmigaMonitor* mon)
 {
+	if (!window_visible_for_capture(mon->amiga_window)) {
+		releasecapture(mon);
+		return false;
+	}
 #ifdef __ANDROID__
 	// A new capture session must not inherit a stale sub-pixel residual
 	// from the previous one.
@@ -2867,8 +2907,8 @@ static int setsizemove(AmigaMonitor* mon, SDL_Window* hWnd)
 			static int store_xy;
 			SDL_Rect rc2;
 			GetWindowRect(mon->amiga_window, &rc2);
-			int left = rc2.x - mon->win_x_diff;
-			int top = rc2.y - mon->win_y_diff;
+			const int left = rc2.x;
+			const int top = rc2.y;
 			int width = rc2.w;
 			int height = rc2.h;
 			if (store_xy++) {
