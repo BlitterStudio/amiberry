@@ -483,6 +483,16 @@ if(WIN32)
     )
 endif()
 
+# Test-only builds run the handlers inside the emulator at the first vblank.
+# Include the original units from the fixtures to exercise their private APIs.
+option(AMIBERRY_HOST_PERMISSION_TESTS "Build the host permission test executable instead of the emulator" OFF)
+if(AMIBERRY_HOST_PERMISSION_TESTS)
+    foreach(unit cfgfile disk filesys gayle savestate uaelib)
+        list(REMOVE_ITEM SOURCE_FILES src/${unit}.cpp)
+        list(APPEND SOURCE_FILES tests/host_permissions/${unit}.cpp)
+    endforeach()
+endif()
+
 if(ANDROID)
     # The in-emulation menu and the launcher's WHDBoot downloader JNI.
     list(APPEND SOURCE_FILES
@@ -552,7 +562,7 @@ endif()
 
 # Common bundle properties (shared between macOS and iOS)
 set_target_properties(${PROJECT_NAME} PROPERTIES
-        OUTPUT_NAME "${AMIBERRY_OUTPUT_NAME}"
+        OUTPUT_NAME "$<IF:$<BOOL:${AMIBERRY_HOST_PERMISSION_TESTS}>,host-permission-tests,${AMIBERRY_OUTPUT_NAME}>"
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_EXECUTABLE_NAME "${AMIBERRY_DISPLAY_NAME}"
         MACOSX_BUNDLE_INFO_STRING "${AMIBERRY_DISPLAY_NAME} ${AMIBERRY_PRODUCT_VERSION}"

@@ -79,6 +79,7 @@ struct ide_hdf
 	struct ide_thread_state *its;
 	bool byteswap;
 	bool adide;
+	bool state_restored;
 
 	uae_u8 *secbuf;
 	int secbuf_size;

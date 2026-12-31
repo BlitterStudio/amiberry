@@ -6006,13 +6006,26 @@ void restore_disk_finish (void)
 #endif
 }
 
+// Only the emulator's own rewind buffer can reinsert a previous disk that
+// is no longer in the drive or the host's swapper list.
+static const TCHAR *restore_floppy_image(int num, const TCHAR *saved, const TCHAR *relative)
+{
+	if (!saved[0] || savestate_state == STATE_REWIND)
+		return saved;
+	const TCHAR *current = currprefs.floppyslots[num].df;
+	if (savestate_media_matches(current, saved, relative))
+		return current;
+	for (const auto& spare : currprefs.dfxlist) {
+		if (spare[0] && savestate_media_matches(spare, saved, relative))
+			return spare;
+	}
+	return nullptr;
+}
+
 uae_u8 *restore_disk (int num,uae_u8 *src)
 {
 	drive *drv;
 	int state, dfxtype;
-	TCHAR old[MAX_DPATH];
-	TCHAR *s;
-	int newis;
 
 	drv = &floppy[num];
 	disabled &= ~(1 << num);
@@ -6055,42 +6068,39 @@ uae_u8 *restore_disk (int num,uae_u8 *src)
 	int mfmpos = restore_u32 ();
 	drv->dskchange_time = 0;
 	restore_u32 ();
-	s = restore_path (SAVESTATE_PATH_FLOPPY);
+	TCHAR *saved = restore_string();
 	int dskready_up_time = restore_u16 ();
 	int dskready_down_time = restore_u16 ();
-	if (restore_u32() & 1) {
-		xfree(s);
-		s = restore_path_full();
+	// Libretro can omit the path and its flags altogether. Keep its drive.
+	const bool has_flags = savestate_state == STATE_REWIND || restore_data_valid();
+	const TCHAR *relative = has_flags && (restore_u32() & 1) ? restore_media_key(&src) : nullptr;
+	const TCHAR *image = restore_floppy_image(num, saved, relative);
+	if (!image || (!image[0] && has_flags)) {
+		if (!image)
+			write_log(_T("State: ignoring unconfigured floppy in DF%d\n"), num);
+		// Clearing just the names leaves the old file open for guest writes.
+		if (!image || drv->diskfile || currprefs.floppyslots[num].df[0] || drv->dskeject)
+			disk_eject(num);
+		else
+			changed_prefs.floppyslots[num].df[0] = 0;
+		xfree(saved);
+		reset_drive_gui(num);
+		return src;
 	}
-	if (s && s[0])
-		write_log(_T("-> '%s'\n"), s);
-	_tcscpy(old, currprefs.floppyslots[num].df);
-	_tcsncpy(changed_prefs.floppyslots[num].df, s, MAX_DPATH);
-	xfree(s);
-
-	newis = changed_prefs.floppyslots[num].df[0] ? 1 : 0;
-	if (!(disabled & (1 << num))) {
-		if (!newis && old[0]) {
-			*currprefs.floppyslots[num].df = *changed_prefs.floppyslots[num].df = 0;
-			drv->dskchange = false;
-		} else if (newis) {
-			drive_insert (floppy + num, &currprefs, num, changed_prefs.floppyslots[num].df, false, false);
-			if (drive_empty (floppy + num)) {
-				if (newis && zfile_exists(old)) {
-					_tcscpy (changed_prefs.floppyslots[num].df, old);
-					drive_insert (floppy + num, &currprefs, num, changed_prefs.floppyslots[num].df, false, false);
-					if (drive_empty (floppy + num))
-						drv->dskchange = true;
-				} else {
-					drv->dskchange_time = -1;
-					_tcsncpy(drv->newname, changed_prefs.floppyslots[num].df, MAX_DPATH - 1);
-					drv->newname[MAX_DPATH - 1] = 0;
-					_tcscpy(currprefs.floppyslots[num].df, drv->newname);
-					write_log(_T("Disk image not found, faking inserted disk.\n"));
-				}
-			}
+	if (image[0] && !(disabled & (1 << num))) {
+		auto& slot = changed_prefs.floppyslots[num];
+		_tcscpy(slot.df, image);
+		const bool protect = currprefs.floppyslots[num].forcedwriteprotect || (state & 32);
+		if (!drive_insert(drv, &currprefs, num, slot.df, false, protect)) {
+			// A missing image must not fall back to the disk from another session.
+			disk_eject(num);
+			write_log(_T("State: configured floppy unavailable in DF%d\n"), num);
+			xfree(saved);
+			reset_drive_gui(num);
+			return src;
 		}
 	}
+	xfree(saved);
 	drv->mfmpos = mfmpos;
 	drv->prevtracklen = drv->tracklen;
 	drv->dskready_up_time = dskready_up_time;
@@ -6129,7 +6139,7 @@ uae_u8 *save_disk (int num, size_t*len, uae_u8 *dstptr, bool usepath)
 	if (dstptr)
 		dstbak = dst = dstptr;
 	else
-		dstbak = dst = xmalloc (uae_u8, 2 + 1 + 1 + 1 + 1 + 4 + 4 + MAX_DPATH + 2 + 2 + 4 + 2 * MAX_DPATH);
+		dstbak = dst = xmalloc (uae_u8, 4 + 4 + 4 + 4 + MAX_DPATH + 2 + 2 + 4 + 4 + 2 * MAX_DPATH);
 	save_u32 (drv->drive_id);	    /* drive type ID */
 	save_u8 ((drv->motoroff ? 0 : 1) | ((disabled & (1 << num)) ? 2 : 0) | (drv->idbit ? 4 : 0) | (drive_diskchange(drv) ? 8 : 0) | (side ? 16 : 0) | (drv->wrprot ? 32 : 0));
 	save_u8 (drv->cyl);				/* cylinder */

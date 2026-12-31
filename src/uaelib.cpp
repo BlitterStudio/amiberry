@@ -17,6 +17,7 @@
 #include <memory>
 
 #include "options.h"
+#include "guest_permissions.h"
 #include "uae.h"
 #include "memory.h"
 #include "newcpu.h"
@@ -203,10 +204,13 @@ static uae_u32 emulib_InsertDisk(TrapContext *ctx, uaecptr name, uae_u32 drive)
 		return 0; /* ENAMETOOLONG */
 
 	s = au (real_name);
-	_tcscpy (changed_prefs.floppyslots[drive].df, s);
+	const bool native = guest_permissions::native_access(currprefs.native_code, changed_prefs.native_code);
+	const bool allowed = guest_permissions::can_insert(s, currprefs.floppyslots[drive].df, currprefs.dfxlist, native);
+	if (allowed)
+		_tcscpy (changed_prefs.floppyslots[drive].df, s);
 	xfree (s);
 
-	return 1;
+	return allowed;
 }
 
 /*
@@ -1472,7 +1476,8 @@ static uae_u32 uaelib_demux_common(TrapContext *ctx, uae_u32 ARG0, uae_u32 ARG1,
 		write_log("%ld\n", ARG0);
 	if (!currprefs.native_code && ARG0 == SERVICE_TRANSPORT_TRAP && ARG1 != SERVICE_TRANSPORT_HOST_CLOCK)
 		return service_transport_native_code_denied_result(ARG1);
-	if (!currprefs.native_code && uaelib_host_trap_requires_native_code(ARG0))
+	// Host sessions can still be closed after Native Code has been revoked.
+	if (uaelib_host_trap_requires_native_code(ARG0) && !guest_permissions::native_access(currprefs.native_code, changed_prefs.native_code))
 		return uaelib_host_trap_denied_result(ARG0);
 #else
 	write_log("%ld\n", ARG0);
