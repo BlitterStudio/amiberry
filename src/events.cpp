@@ -343,16 +343,17 @@ void do_cycles_slow(int cycles_to_add)
 }
 
 static int event2max;
-static int event2cnt;
 static int event2total;
-static int event2restart;
 static int firstvent2idx;
 static int event2next;
+static uae_u64 event2seq;
+static uae_u64 event2_seq[ev2_max];
 
 static void events_schedule_misc(void)
 {
 	evt_t ct = get_cycles();
 	evt_t mintime = EVT_MAX;
+	uae_u64 minseq = 0;
 
 	firstvent2idx = -1;
 	event2total = 0;
@@ -361,8 +362,9 @@ static void events_schedule_misc(void)
 		if (e->active) {
 			event2total++;
 			evt_t eventtime = e->evtime - ct;
-			if (eventtime < mintime) {
+			if (firstvent2idx < 0 || eventtime < mintime || (eventtime == mintime && event2_seq[i] < minseq)) {
 				mintime = eventtime;
+				minseq = event2_seq[i];
 				firstvent2idx = i;
 			}
 		}
@@ -372,6 +374,8 @@ static void events_schedule_misc(void)
 		e->active = true;
 		e->oldcycles = ct;
 		e->evtime = ct + mintime;
+	} else {
+		eventtab[ev_misc].active = false;
 	}
 }
 
@@ -379,56 +383,26 @@ void MISC_handler(void)
 {
 	evt_t ct = get_cycles();
 
-	if (firstvent2idx >= 0 && eventtab2[firstvent2idx].active && eventtab2[firstvent2idx].evtime == ct) {
-		for(;;) {
-			int idx = firstvent2idx;
-			firstvent2idx = -1;
-			eventtab2[idx].active = false;
-			event2next = idx;
-			eventtab2[idx].handler(eventtab2[idx].data);
-			ev *e = &eventtab[ev_misc];
-			e->active = false;
-			// if this event is active again, new events were added. Handle it normally.
-			if (!eventtab2[idx].active) {
-				// if more than 1 event was active, reschedule.
-				if (event2total > 1) {
-					events_schedule_misc();
-					// more than 1 event with same evtime
-					if (firstvent2idx >= 0 && eventtab2[firstvent2idx].active && eventtab2[firstvent2idx].evtime == ct) {
-						continue;
-					}
-				}
+	eventtab[ev_misc].active = false;
+	for (;;) {
+		if (firstvent2idx < 0 || !eventtab2[firstvent2idx].active || eventtab2[firstvent2idx].evtime != ct) {
+			events_schedule_misc();
+			if (firstvent2idx < 0 || !eventtab2[firstvent2idx].active || eventtab2[firstvent2idx].evtime != ct)
 				return;
-			}
-			break;
+		}
+		int idx = firstvent2idx;
+		firstvent2idx = -1;
+		eventtab2[idx].active = false;
+		event2total--;
+		event2next = idx;
+		eventtab[ev_misc].active = false;
+		eventtab2[idx].handler(eventtab2[idx].data);
+		if (event2total <= 0) {
+			event2total = 0;
+			eventtab[ev_misc].active = false;
+			return;
 		}
 	}
-
-	evt_t mintime;
-	int eidx = 0;
-	int total = 0;
-	firstvent2idx = -1;
-	if (event2cnt) {
-		event2restart++;
-	}
-	eventtab[ev_misc].active = 0;
-	mintime = EVT_MAX;
-	for (int i = 0; i < event2max; i++) {
-		ev2 *e = &eventtab2[i];
-		if (e->active && e->evtime == ct) {
-			e->active = false;
-			event2cnt++;
-			e->handler(e->data);
-			event2cnt--;
-			if (event2restart > 0) {
-				event2restart--;
-				mintime = EVT_MAX;
-				i = 0;
-			}
-		}
-	}
-
-	events_schedule_misc();
 }
 
 void event2_newevent_xx_ce(evt_t t, uae_u32 data, evfunc2 func)
@@ -459,6 +433,11 @@ void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func)
 				no = ev2_misc;
 			}
 			if (no == event2next) {
+				if (event2max < ev2_max) {
+					no = event2max;
+					event2max *= 2;
+					continue;
+				}
 				// we may have multiple interrupts queued, merge if possible
 				for (int i = 0; i < event2max; i++) {
 					auto ev2 = &eventtab2[i];
@@ -466,11 +445,6 @@ void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func)
 						ev2->data |= data;
 						return;
 					}
-				}
-				if (event2max < ev2_max) {
-					no = event2max;
-					event2max *= 2;
-					continue;
 				}
 				write_log(_T("out of event2's!\n"));
 				// execute most recent event immediately
@@ -501,6 +475,7 @@ void event2_newevent_xx(int no, evt_t t, uae_u32 data, evfunc2 func)
 	e->evtime = et;
 	e->handler = func;
 	e->data = data;
+	event2_seq[no] = ++event2seq;
 	events_schedule_misc();
 	events_schedule();
 }
@@ -575,7 +550,10 @@ void clear_events(void)
 	event2max = 2;
 	for (int i = 0; i < ev2_max; i++) {
 		eventtab2[i].active = 0;
+		event2_seq[i] = 0;
 	}
+	event2seq = 0;
+	event2total = 0;
 	event2next = 0;
 	firstvent2idx = -1;
 }
