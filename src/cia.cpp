@@ -143,6 +143,7 @@ struct CIATimer
 	uae_u32 loaddelay;
 	uae_u8 preovfl;
 	uae_u8 cr;
+	uae_u8 toggle;
 	uae_u32 timerval_prev;
 };
 
@@ -412,6 +413,7 @@ static void compute_passed_time(void)
 
 static void timer_reset(struct CIATimer *t)
 {
+	t->toggle ^= 1;
 	t->timer = t->latch;
 	t->timerval_prev = 0xffffffff;
 	if (acc_mode()) {
@@ -626,6 +628,7 @@ static void CIA_update_check(void)
 			if (ovfl[tn] || t->preovfl) {
 				if (ovfl[tn]) {
 					if (ovfl[tn] > 1) {
+						t->toggle ^= 1;
 						c->icr2 |= tn ? ICR_B : ICR_A;
 						icr |= 1 << num;
 					}
@@ -1679,6 +1682,9 @@ static void CIA_thi_write(int num, int tnum, uae_u8 val)
 		}
 
 		if (t->cr & CR_RUNMODE) {
+			if (!(t->cr & CR_START)) {
+				t->toggle = 1;
+			}
 			t->cr |= CR_START;
 			if (!CIA_timer_inmode(tnum, t->cr)) {
 				t->inputpipe = CIA_PIPE_ALL_MASK;
@@ -1702,6 +1708,9 @@ static void CIA_thi_write(int num, int tnum, uae_u8 val)
 		}
 
 		if (t->cr & CR_RUNMODE) {
+			if (!(t->cr & CR_START)) {
+				t->toggle = 1;
+			}
 			t->cr |= CR_START;
 			t->loaddelay |= 0x00000001 << 2;
 			// timer=0 special case
@@ -1782,6 +1791,9 @@ static void CIA_cr_write(int num, int tnum, uae_u8 val)
 		c->sdr_buf = 0;
 	}
 
+	if ((val & CR_START) && !(t->cr & CR_START)) {
+		t->toggle = 1;
+	}
 	t->cr = val;
 	
 }
@@ -1882,7 +1894,7 @@ static uae_u8 CIA_PBON(struct CIA *c, uae_u8 v)
 	if (c->t[0].cr & CR_PBON) {
 		int pb6 = 0;
 		if (c->t[0].cr & CR_OUTMODE)
-			pb6 = c->t[0].cr & CR_START;
+			pb6 = c->t[0].toggle;
 		v &= ~0x40;
 		v |= pb6 ? 0x40 : 00;
 	}
@@ -1890,7 +1902,7 @@ static uae_u8 CIA_PBON(struct CIA *c, uae_u8 v)
 	if (c->t[1].cr & CR_PBON) {
 		int pb7 = 0;
 		if (c->t[1].cr & CR_OUTMODE)
-			pb7 = c->t[1].cr & CR_START;
+			pb7 = c->t[1].toggle;
 		v &= ~0x80;
 		v |= pb7 ? 0x80 : 00;
 	}
@@ -3367,7 +3379,7 @@ uae_u8 *restore_cia(int num, uae_u8 *src)
 	l = restore_u8();					/* TOD latched value */
 	l |= restore_u8() << 8;
 	l |= restore_u8() << 16;
-	c->tol = w;
+	c->tol = l;
 	l = restore_u8();					/* alarm */
 	l |= restore_u8() << 8;
 	l |= restore_u8() << 16;
@@ -3376,6 +3388,8 @@ uae_u8 *restore_cia(int num, uae_u8 *src)
 	c->tlatch = (b & 1) != 0;			/* flags */
 	c->todon = (b & 2) != 0;
 	c->sdr_load = (b & 4) != 0;
+	c->t[0].toggle = (b & 8) != 0;
+	c->t[1].toggle = (b & 16) != 0;
 	b = restore_u8();
 //	if (num)
 //		div10 = CYCLE_UNIT * b;
@@ -3457,6 +3471,8 @@ uae_u8 *save_cia(int num, size_t *len, uae_u8 *dstptr)
 	b |= c->tlatch ? 1 : 0;				/* is TOD latched? */
 	b |= c->todon ? 2 : 0;				/* TOD stopped? */
 	b |= c->sdr_load ? 4 : 0;			/* SDR loaded */
+	b |= c->t[0].toggle ? 8 : 0;		/* timer A toggle output */
+	b |= c->t[1].toggle ? 16 : 0;		/* timer B toggle output */
 	save_u8(b);
 	save_u8(0); // save_u8(num ? div10 / CYCLE_UNIT : 0);
 	save_u8(c->sdr_cnt);

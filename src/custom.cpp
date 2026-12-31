@@ -477,6 +477,7 @@ static int hsync_change_count;
 
 
 int maxhpos = MAXHPOS_PAL;
+static int maxhpos_hhpos;
 static int maxhpos_long;
 int maxhpos_short = MAXHPOS_PAL;
 static bool maxhpos_lol;
@@ -535,7 +536,8 @@ static uae_u16 vbstop, vbstrt;
 static uae_u16 hcenter;
 static uae_u16 hsstrt_v2, hsstop_v2;
 static bool ocs_blanked;
-static uae_u16 sprhstrt, sprhstop, bplhstrt, bplhstop, hhpos;
+static uae_u16 sprhstrt, sprhstop, bplhstrt, bplhstop;
+static uae_u8 hhpos;
 static bool uhres_spr, uhres_bpl;
 static int uhres_state;
 static uae_u16 sprhstrt_v, sprhstop_v, bplhstrt_v, bplhstop_v;
@@ -2039,6 +2041,7 @@ static void init_beamcon0(void)
 		maxvpos = vtotal + 1;
 		maxhpos = htotal + 1;
 	}
+	maxhpos_hhpos = htotal + 1;
 
 	// after vsync, it seems earlier possible visible line is vsync+3.
 	vsync_startline = currprefs.cs_vsyncadjust / 2;
@@ -2502,6 +2505,7 @@ static void setmaxhpos(void)
 	maxhpos = maxhpos_short + lol;
 	maxhpos_lol = lol;
 	maxhpos_long = linetoggle ? maxhpos_short + 1 : -1;
+	maxhpos_hhpos = lol ? htotal + 2 : htotal + 1;
 }
 
 #define CPU_ACCURATE (currprefs.cpu_model < 68020 || (currprefs.cpu_model == 68020 && currprefs.cpu_memory_cycle_exact))
@@ -2678,7 +2682,7 @@ static uae_u16 VHPOSR(void)
 	uae_u16 hp = GETHPOS();
 	incpos(&hp, &vp);
 	vp <<= 8;
-	vp |= hp;
+	vp |= hp & 0xff;
 
 #if 0
 	if (0 || M68K_GETPC < 0x00f00000 || M68K_GETPC >= 0x10000000)
@@ -2709,9 +2713,14 @@ static uae_u16 HHPOSR(void)
 	return v;
 }
 
-static void HHPOS(uae_u16 v)
+static void HHPOS_write(uae_u32 v)
 {
 	hhpos = v & (MAXHPOS_ROWS - 1);
+}
+
+static void HHPOS(uae_u16 v)
+{
+	event2_newevent_xx(-1, 2 * CYCLE_UNIT, v, HHPOS_write);
 }
 
 static void SPRHSTRT(uae_u16 v)
@@ -3759,7 +3768,7 @@ static void BPLCON0(uae_u16 v)
 	uae_u16 va = BPLCON0_Agnus_mask(v);
 
 #if SPRBORDER
-	v |= 1;
+	va |= 1;
 #endif
 	if (bplcon0 == va) {
 		return;
@@ -3774,9 +3783,9 @@ static void BPLCON0(uae_u16 v)
 	}
 
 	if (copper_access || (!copper_access && currprefs.cpu_memory_cycle_exact)) {
-		pipelined_custom_write(BPLCON0_delayed, v, 2);
+		pipelined_custom_write(BPLCON0_delayed, va, 2);
 	} else {
-		BPLCON0_delayed(v);
+		BPLCON0_delayed(va);
 	}
 }
 
@@ -4509,7 +4518,7 @@ static void compute_spcflag_copper(void)
 		copper_enabled_thisline = 1;
 		return;
 	}
-	if (!is_copper_dma(true)) {
+	if (!is_copper_dma(false) && !is_copper_dma(true)) {
 		copper_enabled_thisline = 0;
 		return;
 	}
@@ -8294,7 +8303,7 @@ uae_u8 *restore_custom(uae_u8 *src)
 	SPRHSTOP(RW);			/* 1D2 SPRHSTOP */
 	BPLHSTRT(RW);			/* 1D4 BPLHSTRT */
 	BPLHSTOP(RW);			/* 1D6 BPLHSTOP */
-	hhpos = RW;				/* 1D8 HHPOSW */
+	hhpos = RW & 0xff;		/* 1D8 HHPOSW */
 	RW;						/* 1DA HHPOSR */
 	new_beamcon0 = RW;		/* 1DC BEAMCON0 */
 	hsstrt = RW;			/* 1DE HSSTRT */
@@ -9712,7 +9721,7 @@ static void generate_copper(void)
 		// Copper state machine restart after COPxJMP strobe
 		cop_state.startstrobe &= ~0x80;
 		if (cop_state.startstrobe & 7) {
-			cop_state.strobe = cop_state.startstrobe & 0x7f;
+			cop_state.strobe |= cop_state.startstrobe & 0x7f;
 			cop_state.irload1 = 0;
 			cop_state.irload2 = 0;
 			cop_state.load1 = 0;
@@ -11445,14 +11454,9 @@ static int can_fast_custom(void)
 		return 0;
 	}
 	compute_spcflag_copper();
+	// Even a WAIT at $ffdf can be followed by a list write during this line.
 	if (copper_enabled_thisline) {
-#if 0
-		if (!can_fast_copper()) {
-			return 0;
-		}
-#else
 		return 0;
-#endif
 	}
 	if (vpos == plflastline || vpos == plffirstline) {
 		return 0;
@@ -11804,11 +11808,6 @@ static void custom_trigger_start(void)
 		custom_fastmode = 0;
 	}
 
-#if 0
-	if (1 && !can_fast_custom() && custom_fastmode) {
-		custom_fastmode = 0;
-	}
-#endif
 
 }
 
@@ -11876,6 +11875,11 @@ static void inc_cck(void)
 
 	// must check end of line first
 	if (agnus_hpos == maxhpos || agnus_hpos == maxhpos_long) {
+		// With DUAL off a shorter HTOTAL normally resets HHPOS at the
+		// Agnus line boundary. Compare before clearing the line counter.
+		if (!beamcon0_dual && (htotal < agnus_hpos || !programmed_register_accessed_h)) {
+			hhpos = 0;
+		}
 		agnus_hpos = 0;
 		if (issyncstopped(bplcon0) && !syncs_stopped) {
 			if (!lol) {
@@ -11883,6 +11887,7 @@ static void inc_cck(void)
 			}
 		}
 	}
+
 	if (syncs_stopped) {
 		setsyncstoppos();
 		set_fakehsync_handler();
@@ -11891,12 +11896,9 @@ static void inc_cck(void)
 		rga_denise_cycle &= DENISE_RGA_SLOT_MASK;
 		rga_denise_cycle_count_end++;
 	}
-	if (beamcon0_dual) {
-		if (hhpos == maxhpos || hhpos == maxhpos_long) {
-			hhpos = 0;
-		}
-	} else {
-		hhpos = agnus_hpos;
+
+	if (beamcon0_dual && hhpos == maxhpos_hhpos) {
+		hhpos = 0;
 	}
 
 	// before VPOSW write modifications
@@ -11960,7 +11962,7 @@ static void check_hsyncs_hardwired(void)
 	int hp = agnus_hpos;
 	bool pal = beamcon0_pal;
 	bool realpal = pal && !agnusa1000;
-	int hhp = beamcon0_dual ? hhpos : agnus_hpos;
+	int hhp = agnus_hpos;
 
 	bool is_hsstrt = hp == 18;
 	bool is_hsstop = hp == 35;

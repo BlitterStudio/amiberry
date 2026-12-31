@@ -449,6 +449,57 @@ int main()
                 env=dict(os.environ, TMPDIR=str(directory)), check=True, timeout=30)
             subprocess.run([str(binary)], check=True, timeout=10)
 
+    def test_native_packed_decimal_digits_above_nine(self):
+        source = (ROOT / "src/fpp_native.cpp").read_text()
+        start = source.index("static void fp_to_pack (")
+        production = source[start:source.index("\n}", start) + 2]
+        driver = r"""
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cmath>
+using uae_u32 = uint32_t;
+using uae_u64 = uint64_t;
+using uae_s32 = int32_t;
+using uae_s64 = int64_t;
+using fptype = double;
+struct fpdata { double value; };
+static void fpp_to_exten(fpdata *, uae_u32, uae_u32, uae_u32) { assert(false); }
+static void fp_from_native(fptype value, fpdata *f) { f->value = value; }
+"""
+        assertions = r"""
+static double unpack(uae_u32 w0, uae_u32 w1, uae_u32 w2)
+{
+    uae_u32 wrd[3] = {w0, w1, w2};
+    fpdata result = {-1.0};
+    fp_to_pack(&result, wrd, 0);
+    return result.value;
+}
+
+int main()
+{
+    assert(unpack(0x00020001, 0x50000000, 0) == 150.0);
+    assert(unpack(0xc0020001, 0x50000000, 0) == -0.015);
+    // a digit above 9 counts with its value: integer, fraction, exponent
+    assert(unpack(0x0000000a, 0, 0) == 10.0);
+    assert(unpack(0x00000001, 0xf0000000, 0) == 2.5);
+    assert(unpack(0x000a0001, 0, 0) == 1e10);
+    assert(std::isinf(unpack(0x09990001, 0, 0)));
+    assert(unpack(0x49990001, 0, 0) == 0.0);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix=".fpu-packed-", dir=ROOT / "tests") as directory:
+            directory = Path(directory)
+            cpp = directory / "driver.cpp"
+            binary = directory / "packed"
+            cpp.write_text(driver + production + assertions)
+            subprocess.run(
+                ["c++", "-std=c++17", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                 str(cpp), "-o", str(binary)],
+                env=dict(os.environ, TMPDIR=str(directory)), check=True, timeout=30)
+            subprocess.run([str(binary)], check=True, timeout=10)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4106,7 +4106,8 @@ static void fpuop_arith_regmem(uae_u32 opcode, uae_u16 extra, uaecptr pc, const 
 
 	dst = regs.fp[reg];
 
-	if (fp_is_dyadic(extra))
+	// a pending packed operand trap has no source operand yet
+	if (fp_is_dyadic(extra) && regs.fp_unimp_pend != 2)
 		normalize_or_fault_if_no_denormal_support_dst(opcode, extra, ad, adset, pc, &dst, &src);
 
 	// check for 680x0 unimplemented instruction

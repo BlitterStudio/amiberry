@@ -1044,7 +1044,7 @@ void setchkundefinedflags(uae_s32 src, uae_s32 dst, int size)
 			} else {
 				int flgs = dst < 0;
 				int flgo = src < 0;
-				uae_s32 val = src - dst;
+				uae_s32 val = (uae_s32)((uae_u32)src - (uae_u32)dst);
 				int flgn = val < 0;
 				SET_VFLG((flgs ^ flgo) & (flgn ^ flgo));
 			}
