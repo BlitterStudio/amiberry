@@ -213,13 +213,28 @@ enum Alerts {
 		return answer ?? (0, false)
 	}
 
-	/// Only the explicit affirmative action counts as consent.
+	private static func confirmation(title: String, message: String, action: String,
+		onConfirm: @escaping @MainActor () -> Void) -> UIAlertController {
+		let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+		alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+		alert.addAction(UIAlertAction(title: action, style: .default) { _ in onConfirm() })
+		return alert
+	}
+
+	/// Let UIKit deliver the next tap without running a nested event loop.
+	static func confirm(title: String, message: String, action: String, onConfirm: @escaping @MainActor () -> Void) {
+		afterTap {
+			guard let presenter = EmulationOverlay.shared.presenter() else { return }
+			let alert = confirmation(title: title, message: message, action: action, onConfirm: onConfirm)
+			presenter.present(alert, animated: false)
+		}
+	}
+
+	/// File requesters need the answer before returning to the emulator.
 	fileprivate static func confirm(title: String, message: String, action: String) -> Bool {
 		guard let presenter = EmulationOverlay.shared.presenter() else { return false }
-		let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
 		var confirmed = false
-		alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-		alert.addAction(UIAlertAction(title: action, style: .default) { _ in confirmed = true })
+		let alert = confirmation(title: title, message: message, action: action) { confirmed = true }
 		ModalWait.present(alert, from: presenter, animated: false)
 		return confirmed
 	}
