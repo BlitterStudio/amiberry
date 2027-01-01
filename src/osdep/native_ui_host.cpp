@@ -97,12 +97,13 @@ void startup_notices()
 				text += "\n- " + item;
 			const int choice = alert("Clean Up Old Files", text,
 				{trash ? "Move to Trash" : "Archive Old Items", "Ask Later", "Don't Ask Again"});
-			if (choice == 1) {
-				postpone_legacy_cleanup_prompt();
-				break;
-			}
 			if (choice == 2) {
 				dismiss_legacy_cleanup_prompt();
+				break;
+			}
+			// A missing or dismissed alert is "Ask Later", never consent.
+			if (choice != 0) {
+				postpone_legacy_cleanup_prompt();
 				break;
 			}
 			std::vector<std::string> failed;

@@ -55,9 +55,8 @@ public func amiberryNativeUIOpenFile(_ path: UnsafePointer<CChar>) {
 		} else {
 			// The settings over a running emulation: once they close, the
 			// running machine takes the file as a drop (a disk goes in DF0:).
-			Alerts.show(title: "Close the Settings First",
-				message: "Close the settings, then open \u{201C}\(url.lastPathComponent)\u{201D} again.",
-				buttons: ["OK"])
+			Alerts.showSheet(title: "Close the Settings First",
+				message: "Close the settings, then open \u{201C}\(url.lastPathComponent)\u{201D} again.")
 		}
 	}
 }
@@ -93,7 +92,7 @@ public func amiberryNativeUIMessage(_ title: UnsafePointer<CChar>, _ message: Un
 }
 
 /// Shows an alert with `buttons` (the first is the default) and an optional
-/// suppression checkbox; returns the index of the button chosen.
+/// suppression checkbox; returns the button index or -1 if iOS got no answer.
 @_cdecl("amiberry_native_ui_alert")
 public func amiberryNativeUIAlert(
 	_ title: UnsafePointer<CChar>, _ message: UnsafePointer<CChar>,

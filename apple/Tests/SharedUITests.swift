@@ -212,6 +212,36 @@ final class AppFilesTests: XCTestCase {
 		XCTAssertThrowsError(try AppFiles.importFile(escaping, into: target))
 	}
 
+	func testTimedOutImportsLeaveNoFilesOrCDDirectories() throws {
+		let source = folder.appendingPathComponent("source")
+		let target = folder.appendingPathComponent("target")
+		try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+		let disk = file("source/Disk.adf", "one")
+		let cue = file("source/Game.cue", "FILE \"Game.bin\" BINARY\n")
+		_ = file("source/Game.bin", "data")
+		for url in [disk, cue] {
+			// The copy is still under way when the wait ends.
+			let outcome = ImportOutcome()
+			outcome.finish(.failure(ImportTimedOut()))
+			XCTAssertThrowsError(try AppFiles.copyIn(url, into: target, outcome: outcome)) {
+				XCTAssertTrue($0 is ImportTimedOut)
+			}
+			XCTAssertThrowsError(try outcome.finish(.success("late")).get()) { XCTAssertTrue($0 is ImportTimedOut) }
+		}
+		XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: target.path), [])
+	}
+
+	func testTimeoutAfterPublicationReturnsTheCopy() throws {
+		let target = folder.appendingPathComponent("target")
+		try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+		let outcome = ImportOutcome()
+		let copy = try AppFiles.copyIn(file("Disk.adf", "one"), into: target, outcome: outcome)
+		// The wait ends after the move but before the read has returned.
+		XCTAssertEqual(try outcome.finish(.failure(ImportTimedOut())).get(), copy)
+		XCTAssertEqual(try String(contentsOfFile: copy, encoding: .utf8), "one")
+	}
+
 	func testStateNames() {
 		XCTAssertEqual(AppFiles.stateFile(named: " Game ", in: folder)?.lastPathComponent, "Game.uss")
 		XCTAssertEqual(AppFiles.stateFile(named: "Game.USS", in: folder)?.lastPathComponent, "Game.uss",

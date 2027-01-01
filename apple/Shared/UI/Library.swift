@@ -309,9 +309,8 @@ final class LibraryModel {
 	func quickPlay(_ url: URL) {
 		guard !editing else {
 			// Said now: the Library shows the editor's banner meanwhile.
-			Alerts.show(title: "Close the Editor First",
-				message: "\u{201C}\(url.lastPathComponent)\u{201D} would replace the machine being edited. Close the editor, then open the file again.",
-				buttons: ["OK"])
+			Alerts.showSheet(title: "Close the Editor First",
+				message: "\u{201C}\(url.lastPathComponent)\u{201D} would replace the machine being edited. Close the editor, then open the file again.")
 			return
 		}
 		guard QuickPlay.accepts(url) else {
@@ -422,6 +421,12 @@ final class LibraryModel {
 			notice = "Some WHDBooter files failed to download; \(tool) itself is installed."
 		}
 		return true
+	}
+
+	func chooseROMsToImport() {
+		afterTap { [weak self] in
+			self?.importROMs(FilePanels.chooseROMs(title: ROMImport.prompt))
+		}
 	}
 
 	/// Copies ROM files (and the ROM-sized files of folders) into the ROMs
@@ -953,7 +958,7 @@ struct LibraryView: View {
 				}
 			}
 			Divider()
-			Button("Import ROMs\u{2026}") { model.importROMs(FilePanels.chooseROMs(title: ROMImport.prompt)) }
+			Button("Import ROMs\u{2026}") { model.chooseROMsToImport() }
 		} label: {
 			Label("New Machine", systemImage: "plus")
 		}
@@ -1394,10 +1399,8 @@ struct ROMNotice: View {
 			}
 		} actions: {
 			if advice {
-				Button("Import ROMs\u{2026}") {
-					model.importROMs(FilePanels.chooseROMs(title: ROMImport.prompt))
-				}
-				.accessibilityIdentifier("library.importROMs")
+				Button("Import ROMs\u{2026}") { model.chooseROMsToImport() }
+					.accessibilityIdentifier("library.importROMs")
 			}
 		}
 	}
