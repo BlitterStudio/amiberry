@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 
 namespace Amiberry.Windows;
 
@@ -31,8 +32,8 @@ public sealed partial class MainWindow
         SetModel(request.GetType().GetProperty("preset")?.GetValue(request) as string, (request.GetType().GetProperty("config")?.GetValue(request) as int?) ?? 0);
         if (Emulating && (request.GetType().GetProperty("path") is not null || request.GetType().GetProperty("preset") is not null))
             committedApply = Math.Max(committedApply, 2);
-        drafts.Clear(); currentPage = "overview"; query = "";
-        SetNavigation(true); await RenderEditorAsync();
+        drafts.Clear(); currentPage = "overview"; ClearSearch();
+        SetNavigation(); await RenderEditorAsync();
     }
     private void SetModel(string? presetId, int config)
     {
@@ -47,7 +48,12 @@ public sealed partial class MainWindow
         string key = prefix + descriptor.S("id");
         var row = new SettingRow(descriptor, value, setter, (id, commit) =>
         {
-            if (commit is null) drafts.Remove(prefix + id); else drafts[prefix + id] = commit;
+            if (commit is null)
+            {
+                drafts.Remove(prefix + id);
+                if (notice.IsOpen && notice.Message.StartsWith($"Setting {id}: ", StringComparison.Ordinal)) notice.IsOpen = false;
+            }
+            else drafts[prefix + id] = commit;
             UpdateFooter(); return Task.CompletedTask;
         }, RunAsync, () => PickOptionPathAsync(descriptor, prefix), async (usage, modifiers) => (await Core.CallAsync("hotkey_format", new { usage, modifiers })).S("value"));
         rows[key] = row; return row;
@@ -168,11 +174,11 @@ public sealed partial class MainWindow
         committedApply = Math.Max(committedApply, committed.I("apply"));
         apply = Math.Max(apply, committedApply);
         await Core.CallAsync("start", new { apply });
-        await WaitForRunningAsync();
+        await WaitForStartAsync();
         committedApply = 0;
         await Core.CallAsync("close"); session = false; drafts.Clear(); dirty = false; pendingApply = 0;
-        resumedUnsavedPath = unsaved ? currentPath : null;
-        currentPage = "machines"; SetNavigation(false); await RenderLibraryAsync();
+        resumedUnsavedPath = unsaved && Emulating ? currentPath : null;
+        currentPage = "machines"; ClearSearch(); SetNavigation(); await RenderLibraryAsync();
     }
     private string EditorMachineName() => currentPath.Length > 0 ? Path.GetFileNameWithoutExtension(currentPath) : newMachineName;
     private string EditorSubtitle() => currentPath.Length > 0 ? Path.GetFileNameWithoutExtension(currentPath) : newMachineName + " · Unsaved machine";
@@ -200,7 +206,7 @@ public sealed partial class MainWindow
                 if (matching.Count == 0)
                 {
                     page.Children.Add(Card(Stack(SectionTitle("No matching settings"), Text("No setting of this machine matches “" + query + "”. The search covers every page; try a different name or keyword."),
-                        Button("Clear Search", async () => { query = ""; await RenderEditorAsync(); }, "ClearSettingsSearchButton"))));
+                        Button("Clear Search", async () => { ClearSearch(); await RenderEditorAsync(); }, "ClearSettingsSearchButton"))));
                 }
                 else page.Children.Add(Text($"{matching.Count} matching {(matching.Count == 1 ? "setting" : "settings")} across all pages"));
             }
@@ -244,7 +250,7 @@ public sealed partial class MainWindow
     ];
     private void RenderOverview()
     {
-        var identity = new StackPanel { Spacing = 6 };
+        var identity = new StackPanel { Spacing = 4 };
         var title = overviewTitle = Styled(EditorMachineName(), "SubtitleTextBlockStyle");
         AutomationProperties.SetAutomationId(title, "MachineIdentityName");
         identity.Children.Add(title);
@@ -252,7 +258,9 @@ public sealed partial class MainWindow
         overviewSummary.Opacity = 0.9;
         identity.Children.Add(overviewState); identity.Children.Add(overviewModel); identity.Children.Add(overviewSummary);
         var changeModel = Button("Change Model…", ChangeModelAsync, "ChangeModelButton");
-        identity.Children.Add(Horizontal(changeModel, Button("All Hardware Settings", () => NavigateAsync("hardware")), Button("Storage & Disks", () => NavigateAsync("storage"))));
+        var actions = Horizontal(changeModel, Button("All Hardware Settings", () => NavigateAsync("hardware")), Button("Storage & Disks", () => NavigateAsync("storage")));
+        actions.Margin = new Thickness(0, 8, 0, 0);
+        identity.Children.Add(actions);
         page.Children.Add(Card(identity));
         RefreshOverview();
         AddSection("Library Details", descriptors.Values.Where(item => item.S("group") == "config"), false);
@@ -309,16 +317,43 @@ public sealed partial class MainWindow
         expander.Collapsed += (_, _) => { expanded.Remove(key); collapsedSections.Add(key); };
         return expander;
     }
+    // Everyday groups are always-open cards. Advanced and disabled-drive groups, and the counted groups of
+    // All Settings and search results, stay collapsible.
     private void AddSection(string title, IEnumerable<JsonNode> options, bool collapsed, bool showCount = false)
     {
-        var content = new StackPanel { Spacing = 4 };
+        var content = new StackPanel();
         foreach (var descriptor in options)
         {
             string id = descriptor.S("id");
             content.Children.Add(MakeSettingRow(descriptor, Value(id), value => SetOptionAsync(id, value)).Element);
         }
-        if (content.Children.Count == 0) return;
-        page.Children.Add(Disclosure(currentPage + ":" + title, showCount ? $"{title} ({content.Children.Count})" : title, content, !collapsed));
+        int count = content.Children.Count;
+        if (count == 0) return;
+        if (!collapsed && !showCount) { page.Children.Add(SettingsGroup(title, content)); return; }
+        SeparateRows(content);
+        page.Children.Add(Disclosure(currentPage + ":" + title, showCount ? $"{title} ({count})" : title, content, !collapsed));
+    }
+
+    private static FrameworkElement SettingsGroup(string title, StackPanel rows)
+    {
+        SeparateRows(rows);
+        var card = Card(rows);
+        card.Padding = new Thickness(16, 4, 16, 4);
+        if (title.Length == 0) return card;
+        var heading = Styled(title, "BodyStrongTextBlockStyle");
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+        var group = new StackPanel { Spacing = 6 };
+        group.Children.Add(heading);
+        group.Children.Add(card);
+        return group;
+    }
+
+    private static void SeparateRows(StackPanel rows)
+    {
+        rows.Spacing = 0;
+        var divider = (Style)Application.Current.Resources["SettingsDividerStyle"];
+        for (int i = rows.Children.Count - 1; i > 0; i--)
+            rows.Children.Insert(i, new Border { Style = divider });
     }
 
     // ---- Change model -------------------------------------------------------

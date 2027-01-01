@@ -4,8 +4,9 @@ namespace Amiberry.Windows;
 
 public sealed partial class MainWindow
 {
-    private static IEnumerable<(string Title, IEnumerable<JsonNode> Options, bool Collapsed)> AppSections(string group, IEnumerable<JsonNode> settings)
+    private static IEnumerable<(string Title, IEnumerable<JsonNode> Options, bool Collapsed)> AppSections(NavPage page, IEnumerable<JsonNode> settings)
     {
+        string group = page.Id;
         var options = settings.ToArray();
         (string Title, string Ids, bool Collapsed)[] sections = group switch
         {
@@ -23,7 +24,7 @@ public sealed partial class MainWindow
             "global_paths" => [("Logging", "write_logfile logfile_path", false)],
             _ => []
         };
-        if (sections.Length == 0) { yield return (HostGroupTitle(group), options, group == "global_advanced"); yield break; }
+        if (sections.Length == 0) { yield return (page.Title, options, false); yield break; }
         var placed = new HashSet<string>();
         foreach (var section in sections)
         {
@@ -33,6 +34,6 @@ public sealed partial class MainWindow
             if (selected.Length > 0) yield return (section.Title, selected, section.Collapsed);
         }
         var remaining = options.Where(option => !placed.Contains(option.S("id"))).ToArray();
-        if (remaining.Length > 0) yield return (group == "global_paths" ? "Folders" : "More", remaining, false);
+        if (remaining.Length > 0) yield return (group == "global_paths" ? "Folder Paths" : "More", remaining, group == "global_paths");
     }
 }

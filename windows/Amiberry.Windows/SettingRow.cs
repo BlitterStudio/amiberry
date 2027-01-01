@@ -42,7 +42,7 @@ internal sealed class SettingRow
     private readonly ContentControl controlHost = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, IsTabStop = false };
     private readonly FrameworkElement control;
     private readonly ContentControl rowContainer = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false };
-    private readonly string help, unit, shortHelp, displayLabel;
+    private readonly string help, shortHelp, displayLabel;
     private readonly double wideWidth;
     private readonly bool canStack, stretchWhenStacked;
     private Button? recordButton;
@@ -89,9 +89,10 @@ internal sealed class SettingRow
         string label = descriptor.S("label", Id);
         displayLabel = label;
         string type = descriptor.S("type");
-        help = descriptor.S("help"); unit = descriptor.S("unit");
+        help = descriptor.S("help");
+        string unit = descriptor.S("unit");
         shortHelp = help.Length is > 0 and <= (int)InlineHelpLimit && !help.Contains('\n') ? help : "";
-        titleText = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        titleText = new TextBlock { Text = unit.Length == 0 ? label : $"{label} ({unit})", TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         discard.Click += async (_, _) => await DiscardAsync();
         AutomationProperties.SetAutomationId(discard, "SettingDiscard_" + Id);
         AutomationProperties.SetName(discard, "Discard the unapplied change to " + label);
@@ -100,7 +101,8 @@ internal sealed class SettingRow
         controlCell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (type == "bool")
         {
-            toggle = new ToggleSwitch { OnContent = "On", OffContent = "Off", MinWidth = 0, HorizontalAlignment = HorizontalAlignment.Right };
+            // A shared minimum width keeps the switches in one column although "On" and "Off" differ in length.
+            toggle = new ToggleSwitch { OnContent = "On", OffContent = "Off", MinWidth = 80, HorizontalAlignment = HorizontalAlignment.Right };
             toggle.Toggled += async (_, _) => { if (!updating) { await MarkChangedAsync(); await run(CommitAsync); } };
             Grid.SetColumnSpan(toggle, 2);
             controlCell.Children.Add(toggle);
@@ -143,7 +145,7 @@ internal sealed class SettingRow
                 number.Width = 120;
                 Grid.SetColumn(number, 1);
                 controlCell.Children.Add(number);
-                wideWidth = 340; stretchWhenStacked = true;
+                wideWidth = 320; stretchWhenStacked = true;
             }
             else
             {
@@ -293,10 +295,12 @@ internal sealed class SettingRow
         feedbackStack.Children.Add(error);
         feedbackStack.Children.Add(discard);
 
-        var root = new Grid { MinHeight = 44, Padding = new Thickness(0, 6, 0, 6), ColumnSpacing = ColumnGap };
+        var root = new Grid { MinHeight = 48, Padding = new Thickness(0, 6, 0, 6), ColumnSpacing = ColumnGap };
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        for (int i = 0; i < 3; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        // The first row takes any height left by MinHeight, so label and control stay vertically centred.
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        for (int i = 0; i < 2; i++) root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(labelStack);
         controlHost.Content = controlCell;
         root.Children.Add(controlHost);
@@ -353,10 +357,9 @@ internal sealed class SettingRow
         feedbackStack.Visibility = note.Text.Length > 0 || error.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    // Short help, range and unit stay visible under the label; long help lives behind the help button.
     private void RefreshContext()
     {
-        string caption = string.Join(" · ", new[] { shortHelp, rangeText, unit }.Where(part => part.Length > 0));
+        string caption = shortHelp.Length == 0 ? rangeText : rangeText.Length == 0 ? shortHelp : shortHelp + " · " + rangeText;
         this.caption.Text = caption;
         this.caption.Visibility = caption.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         string full = Available || help.Length == 0 ? help : help + "\n\n" + Reason;

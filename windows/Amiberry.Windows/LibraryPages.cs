@@ -15,7 +15,6 @@ public sealed partial class MainWindow
     private string mediaKey = "";
     private int mediaShown = MediaLimit;
     private static readonly Regex InvalidNameRuns = new("\\s*[" + Regex.Escape(new string(Path.GetInvalidFileNameChars())) + "]+\\s*", RegexOptions.Compiled);
-    private string? category;
     private TextBlock? downloadStatus, downloadDetail;
     private Button? installDownload, cancelDownload;
     private ProgressBar? downloadProgress;
@@ -25,25 +24,23 @@ public sealed partial class MainWindow
     private async Task RenderLibraryAsync()
     {
         UpdateFooter();
-        if (currentPage == "app") { await RenderAppSettingsAsync(); return; }
+        if (InAppSettings) { await RenderAppSettingsAsync(); return; }
         library = await Core.CallAsync("library");
+        RefreshCategories();
         if (currentPage == "new") { RenderNewMachinePage(); return; }
-        string title = LibraryPages.FirstOrDefault(item => item.Id == currentPage).Title ?? "Library";
-        int count = library.Items("machines").Count();
-        bool firstRun = currentPage == "machines" && count == 0;
-        (string subtitle, string placeholder) = currentPage switch
-        {
-            "machines" => (firstRun ? "No saved machines yet." : $"{count} saved {(count == 1 ? "machine" : "machines")}. Play one, edit its settings, or duplicate it as a starting point.", "Search machines"),
-            "recent" => ("Floppy disks, CDs and WHDLoad archives you played recently.", "Search recent media"),
-            "floppies" => ("Disk images from your floppy folder. Play one directly or in a saved machine.", "Search floppy disks"),
-            "cds" => ("CD images from your CD folder. Play one directly or in a saved machine.", "Search CD images"),
-            "whdload" => ("WHDLoad archives from your WHDLoad folder.", "Search WHDLoad archives"),
-            "roms" => ("The Kickstart ROMs Amiberry can start machines with.", "Search Kickstart ROMs"),
-            _ => ("Your Amiga machines and media", "Search this page")
-        };
-        BeginPage(title, subtitle, !firstRun, placeholder);
-        page.Children.Add(Horizontal(PrimaryButton("New Machine", NewMachineAsync, "NewMachineButton"), Button("Play a File…", async () => { if (await PickFileAsync() is { } path) await PlayFileAsync(path); }, "PlayFileButton"), Button("Refresh", RenderLibraryAsync)));
-        if (currentPage == "machines") RenderMachines();
+        bool machines = currentPage == "machines" || Category is not null;
+        string title = machines ? Category is { } name ? CategoryName(name) : "All Machines"
+            : currentPage == "roms" ? RomsPage.Title : MediaPages.First(item => item.Id == currentPage).Title;
+        string placeholder = machines ? "Search machines" : "Search " + title;
+        var refresh = Button("", RenderLibraryAsync, "RefreshLibraryButton");
+        refresh.Content = new FontIcon { Glyph = "\uE72C", FontSize = 16 };
+        AutomationProperties.SetName(refresh, "Refresh");
+        ToolTipService.SetToolTip(refresh, "Refresh");
+        var actions = Actions(refresh,
+            Button("Play a File…", async () => { if (await PickFileAsync() is { } path) await PlayFileAsync(path); }, "PlayFileButton"),
+            PrimaryButton("New Machine", NewMachineAsync, "NewMachineButton"));
+        BeginPage(title, "", !machines || machineCount > 0, placeholder, actions);
+        if (machines) RenderMachines();
         else if (currentPage == "roms") RenderRoms();
         else await RenderMediaAsync();
     }
@@ -81,7 +78,7 @@ public sealed partial class MainWindow
         return panel;
     }
     // Details on the left, actions on the right; the actions drop below when the card is narrow.
-    private static Grid ActionRow(UIElement details, StackPanel actions)
+    private static Grid ActionRow(FrameworkElement details, StackPanel actions)
     {
         var grid = new Grid { ColumnSpacing = 16, RowSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -94,6 +91,7 @@ public sealed partial class MainWindow
         {
             bool narrow = e.NewSize.Width < 560;
             Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1); Grid.SetColumnSpan(actions, narrow ? 2 : 1);
+            Grid.SetColumnSpan(details, narrow ? 2 : 1);
             actions.HorizontalAlignment = narrow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         };
         return grid;
@@ -120,7 +118,7 @@ public sealed partial class MainWindow
     }
     private UIElement NoResultsCard(string what, string? id = null) =>
         Card(Stack(SectionTitle("No results"), Text($"Nothing in {what} matches “{query.Trim()}”."),
-            Button("Clear Search", async () => { query = ""; await RenderLibraryAsync(); }, id ?? "ClearSearchButton")));
+            Button("Clear Search", async () => { ClearSearch(); await RenderLibraryAsync(); }, id ?? "ClearSearchButton")));
 
     // Label, current location and actions for one library folder.
     private UIElement FolderRow(JsonNode folder, Func<Task> refresh, Func<string, Task>? import = null)
@@ -159,63 +157,49 @@ public sealed partial class MainWindow
 
     private void RenderMachines()
     {
-        var machines = library.Items("machines").ToList();
-        if (machines.Count == 0)
+        if (machineCount == 0)
         {
-            page.Children.Add(Card(Stack(
-                SectionTitle("Two ways to start"),
-                Text("Create a machine: pick an Amiga model, adjust its settings, and save it to launch again later."),
-                Text("Play a file: start a floppy disk, CD, or archive straight away."))));
-            page.Children.Add(SectionTitle("Choose a model"));
+            page.Children.Add(Stack(SectionTitle("Choose a model"),
+                Text("Create your first machine, or drop a floppy disk, CD image or WHDLoad archive here to play it.")));
             page.Children.Add(PresetGrid());
             return;
         }
-        var categories = machines.Select(item => item.S("category")).Distinct().Order().ToList();
-        if (categories.Count < 2 || (category is not null && !categories.Contains(category))) category = null;
-        if (categories.Count > 1)
-        {
-            var filter = new ComboBox { Width = 240, HorizontalAlignment = HorizontalAlignment.Left };
-            AutomationProperties.SetName(filter, "Category");
-            AutomationProperties.SetAutomationId(filter, "MachineCategoryFilter");
-            filter.Items.Add(new ComboBoxItem { Content = "All categories", Tag = "" });
-            foreach (string item in categories)
-                filter.Items.Add(new ComboBoxItem { Content = CategoryName(item), Tag = item });
-            filter.SelectedItem = filter.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == (category ?? ""));
-            filter.SelectionChanged += async (_, _) => await RunAsync(async () =>
-            {
-                category = filter.SelectedIndex == 0 || filter.SelectedItem is not ComboBoxItem selected ? null : selected.Tag as string;
-                await RenderLibraryAsync();
-            });
-            page.Children.Add(filter);
-        }
-        var filtered = machines.Where(item => (category is null || item.S("category") == category) && (query.Length == 0 || FieldsMatch(query, MachineName(item), item.S("description"), item.S("category"), Path.GetFileNameWithoutExtension(item.S("path"))))).ToList();
-        if (filtered.Count != machines.Count) page.Children.Add(Muted($"Showing {filtered.Count} of {machines.Count} machines"));
-        foreach (var machine in filtered) page.Children.Add(MachineCard(machine));
-        if (filtered.Count == 0)
-        {
-            string trimmed = query.Trim();
-            string message = trimmed.Length > 0 ? $"No machines match “{trimmed}”" + (category is null ? "." : $" in {CategoryName(category)}.") : $"No machines in {CategoryName(category ?? "")}.";
-            page.Children.Add(Card(Stack(SectionTitle("No matching machines"), Text(message),
-                Button("Clear Search and Filter", async () => { query = ""; category = null; await RenderLibraryAsync(); }, "ClearMachineFilterButton"))));
-        }
+        string? category = Category;
+        var filtered = library.Items("machines").Where(item => (category is null || item.S("category") == category)
+            && (query.Length == 0 || FieldsMatch(query, MachineName(item), item.S("description"), item.S("category"), item.S("name"))));
+        var tiles = TileGrid(filtered.Select(MachineCard), 290);
+        if (tiles.Children.Count == 0) page.Children.Add(NoResultsCard(category is null ? "your machines" : "this category", "ClearMachineFilterButton"));
+        else page.Children.Add(tiles);
     }
     private static string CategoryName(string category) => category.Length == 0 ? "Other" : category;
-    private static string MachineName(JsonNode machine) => machine.S("name").Length > 0 ? machine.S("name") : Path.GetFileNameWithoutExtension(machine.S("path"));
+    private static string MachineName(JsonNode machine) => Path.GetFileNameWithoutExtension(machine.S("path"));
 
-    private UIElement MachineCard(JsonNode machine)
+    private Border MachineCard(JsonNode machine)
     {
-        string path = machine.S("path"), name = MachineName(machine), stem = Path.GetFileNameWithoutExtension(path);
+        string path = machine.S("path"), name = MachineName(machine);
         var details = new StackPanel { Spacing = 4 };
-        details.Children.Add(Styled(name, "SubtitleTextBlockStyle"));
-        if (machine.S("description").Length > 0) details.Children.Add(Text(machine.S("description")));
+        var title = Styled(name, "BodyStrongTextBlockStyle");
+        title.TextTrimming = TextTrimming.CharacterEllipsis;
+        title.MaxLines = 1;
+        ToolTipService.SetToolTip(title, name);
+        details.Children.Add(title);
+        if (machine.S("description").Length > 0)
+        {
+            var description = Text(machine.S("description"));
+            description.MaxLines = 2;
+            description.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTipService.SetToolTip(description, description.Text);
+            details.Children.Add(description);
+        }
         var facts = new List<string>();
         if (machine.S("category").Length > 0) facts.Add(machine.S("category"));
         if (File.Exists(path)) facts.Add("Modified " + File.GetLastWriteTime(path).ToString("d"));
         if (facts.Count > 0) details.Children.Add(Muted(string.Join(" · ", facts)));
 
-        var play = PrimaryButton("Play", async () => { await OpenEditorAsync(new { path }); await StartAsync(); }, "MachinePlay_" + stem);
+        async Task PlayAsync() { await OpenEditorAsync(new { path }); await StartAsync(); }
+        var play = PrimaryButton("Play", PlayAsync, "MachinePlay_" + name);
         AutomationProperties.SetName(play, "Play " + name);
-        var edit = Button("Edit", () => OpenEditorAsync(new { path }), "MachineEdit_" + stem);
+        var edit = Button("Edit", () => OpenEditorAsync(new { path }), "MachineEdit_" + name);
         AutomationProperties.SetName(edit, "Edit " + name);
 
         var menu = new MenuFlyout();
@@ -224,18 +208,58 @@ public sealed partial class MainWindow
         menu.Items.Add(MenuAction("Show in File Explorer", Symbol.Folder, () => { RevealInExplorer(path); return Task.CompletedTask; }));
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(MenuAction("Delete…", Symbol.Delete, () => DeleteMachineAsync(machine)));
-        var more = MoreButton(menu, "More actions for " + name, "Duplicate, rename or delete", "MachineMore_" + stem);
-        return Card(ActionRow(details, Actions(play, edit, more)));
+        var more = MoreButton(menu, "More actions for " + name, "Duplicate, rename or delete", "MachineMore_" + name);
+        var identity = MachineIdentity(details);
+        identity.DoubleTapped += async (_, _) => await RunAsync(PlayAsync);
+        var bar = Actions(more, edit, play);
+        bar.HorizontalAlignment = HorizontalAlignment.Right;
+        var tile = new Grid { RowSpacing = 16, ContextFlyout = menu };
+        tile.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        tile.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        tile.Children.Add(identity);
+        Grid.SetRow(bar, 1); tile.Children.Add(bar);
+        return Card(tile);
+    }
+
+    private static Grid MachineIdentity(FrameworkElement details)
+    {
+        var grid = new Grid { ColumnSpacing = 12 };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var icon = PageIcon(EditorPages[0]);
+        icon.FontSize = 28;
+        grid.Children.Add(icon);
+        Grid.SetColumn(details, 1); grid.Children.Add(details);
+        return grid;
+    }
+
+    private static Grid TileGrid(IEnumerable<FrameworkElement> tiles, double minimumWidth)
+    {
+        var grid = new Grid { ColumnSpacing = 12, RowSpacing = 12 };
+        foreach (var tile in tiles) grid.Children.Add(tile);
+        void Arrange(double width)
+        {
+            int columns = Math.Max(1, (int)((width + grid.ColumnSpacing) / (minimumWidth + grid.ColumnSpacing)));
+            if (columns == grid.ColumnDefinitions.Count) return;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for (int i = 0; i < columns; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < grid.Children.Count; i++)
+            {
+                if (i % columns == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var tile = (FrameworkElement)grid.Children[i];
+                Grid.SetColumn(tile, i % columns);
+                Grid.SetRow(tile, i / columns);
+            }
+        }
+        Arrange(0);
+        grid.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
+        return grid;
     }
 
     // ---- New machine --------------------------------------------------------
 
-    private UIElement PresetGrid()
-    {
-        var grid = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemWidth = 232 };
-        foreach (var preset in catalog.Items("presets")) grid.Children.Add(PresetButton(preset));
-        return grid;
-    }
+    private UIElement PresetGrid() => TileGrid(catalog.Items("presets").Select(PresetButton), 240);
     private Button PresetButton(JsonNode preset)
     {
         var configurations = preset.Items("configs").ToList();
@@ -244,12 +268,14 @@ public sealed partial class MainWindow
             : installed == 0 ? "Kickstart ROM not installed"
             : $"Kickstart ROM installed for {installed} of {configurations.Count} configurations";
         var button = Button("", () => ChoosePresetAsync(preset), "Preset_" + preset.S("id"));
-        button.Content = Stack(Styled(preset.S("label"), "BodyStrongTextBlockStyle"), Muted(status));
-        ((StackPanel)button.Content).Spacing = 2;
+        var details = Stack(Styled(preset.S("label"), "BodyStrongTextBlockStyle"), Muted(status));
+        details.Spacing = 2;
+        button.Content = MachineIdentity(details);
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
-        button.HorizontalContentAlignment = HorizontalAlignment.Left;
-        button.Padding = new Thickness(12);
-        button.Margin = new Thickness(0, 0, 8, 8);
+        button.VerticalAlignment = VerticalAlignment.Stretch;
+        button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        button.Padding = new Thickness(16);
+        button.CornerRadius = new CornerRadius(8);
         AutomationProperties.SetName(button, $"Create {preset.S("label")}. {status}");
         return button;
     }
@@ -262,15 +288,11 @@ public sealed partial class MainWindow
         return block;
     }
 
-    private Task NewMachineAsync()
-    {
-        currentPage = "new"; SelectNavigation(currentPage);
-        RenderNewMachinePage(); return Task.CompletedTask;
-    }
+    private Task NewMachineAsync() => NavigateAsync("new");
     private void RenderNewMachinePage()
     {
         BeginPage("New Machine", "Choose an Amiga model. You can customize every setting before starting.");
-        page.Children.Add(Button("Back to Machines", async () => { currentPage = "machines"; SelectNavigation(currentPage); await RenderLibraryAsync(); }, "NewMachineBackButton"));
+        page.Children.Add(Button("Back to Machines", () => NavigateAsync("machines"), "NewMachineBackButton"));
         page.Children.Add(PresetGrid());
     }
     private static int DefaultCompatibility(JsonNode preset) => Math.Min(1, preset.I("compatibilityMax"));
@@ -418,9 +440,9 @@ public sealed partial class MainWindow
         resumedUnsavedPath = null;
         committedApply = Math.Max(committedApply, 2);
         await Core.CallAsync("start", new { apply = 2 });
-        await WaitForRunningAsync();
+        await WaitForStartAsync();
         committedApply = 0;
-        currentPage = "machines"; SetNavigation(false); await RenderLibraryAsync();
+        currentPage = "machines"; ClearSearch(); SetNavigation(); await RenderLibraryAsync();
     }
 
     // ---- Media --------------------------------------------------------------
@@ -632,30 +654,20 @@ public sealed partial class MainWindow
         if (!await FlushDraftsAsync()) return;
         host = await Core.CallAsync("host");
         downloadStatus = downloadDetail = null; installDownload = cancelDownload = null; downloadProgress = null;
-        BeginPage("App Settings", "Settings for Amiberry itself, saved to amiberry.conf as you change them. A machine's own settings are edited in that machine.", true, "Search app settings");
-        bool any = false;
-        if (query.Length == 0 || FieldsMatch(query, "Library folders", "folder path directory", string.Join(" ", library.Items("folders").Select(item => item.S("label") + " " + item.S("path")))))
-        {
-            any = true;
-            var folders = new StackPanel { Spacing = 12 };
-            bool first = true;
-            foreach (var folder in library.Items("folders"))
-            {
-                var row = FolderRow(folder, RenderAppSettingsAsync);
-                folders.Children.Add(first ? row : Divided(row)); first = false;
-            }
-            page.Children.Add(Disclosure("app:Library Folders", "Library Folders", folders, true));
-        }
+        string title = appPages[currentPage].Title;
+        BeginPage(title, "App settings are saved automatically.", true, "Search all app settings");
+        bool any = false, searching = query.Length > 0;
         foreach (var group in hostDescriptors.Values.GroupBy(item => item.S("group")))
         {
-            foreach (var section in AppSections(group.Key, group))
+            if (!searching && group.Key != currentPage) continue;
+            var groupPage = appPages[group.Key];
+            string groupTitle = groupPage.Title;
+            foreach (var section in AppSections(groupPage, group))
             {
-                var options = section.Options.Where(option => query.Length == 0 || FieldsMatch(query, section.Title, option.S("label"), option.S("id"), option.S("help"))).ToList();
-                if (options.Count == 0) continue;
-                any = true;
-                var content = new StackPanel { Spacing = 10 };
-                foreach (var descriptor in options)
+                var content = new StackPanel();
+                foreach (var descriptor in section.Options)
                 {
+                    if (searching && !FieldsMatch(query, groupTitle, section.Title, descriptor.S("label"), descriptor.S("id"), descriptor.S("help"))) continue;
                     var row = MakeSettingRow(descriptor, HostValue(descriptor.S("id")), async value =>
                     {
                         host = await Core.CallAsync("host_set", new { id = descriptor.S("id"), value });
@@ -663,10 +675,37 @@ public sealed partial class MainWindow
                     }, "host:");
                     content.Children.Add(row.Element);
                 }
-                page.Children.Add(Disclosure("app:" + section.Title, query.Length == 0 ? section.Title : $"{section.Title} ({options.Count})", content, query.Length > 0 || (!section.Collapsed && options.Count <= 6)));
+                if (content.Children.Count == 0) continue;
+                any = true;
+                if (section.Collapsed && !searching)
+                {
+                    SeparateRows(content);
+                    page.Children.Add(Disclosure(group.Key + ":" + section.Title, section.Title, content, false));
+                }
+                else
+                {
+                    string heading = section.Title == title && !searching ? "" : section.Title;
+                    if (searching && section.Title != groupTitle) heading = $"{groupTitle} · {section.Title}";
+                    page.Children.Add(SettingsGroup(heading, content));
+                }
             }
         }
-        if (query.Length == 0 || FieldsMatch(query, "WHDBoot WHDLoad JST download install update boot files tools"))
+        if (currentPage == "global_paths" || searching)
+        {
+            var folders = new StackPanel { Spacing = 12 };
+            foreach (var folder in library.Items("folders"))
+            {
+                if (searching && !FieldsMatch(query, "Library folders", "folder path directory", folder.S("label"), folder.S("path"))) continue;
+                var row = FolderRow(folder, RenderAppSettingsAsync);
+                folders.Children.Add(folders.Children.Count == 0 ? row : Divided(row));
+            }
+            if (folders.Children.Count > 0)
+            {
+                any = true;
+                page.Children.Add(Disclosure("app:Library Folders", "Library Folders", folders, true));
+            }
+        }
+        if (searching ? FieldsMatch(query, "WHDBoot WHDLoad JST download install update boot files tools") : currentPage == "global_whdload")
         {
             any = true;
             page.Children.Add(SectionTitle("WHDBoot tools"));
@@ -683,10 +722,6 @@ public sealed partial class MainWindow
         if (!any) page.Children.Add(NoResultsCard("app settings"));
     }
     private JsonNode HostValue(string id) => host.Items("values").FirstOrDefault(item => item.S("id") == id) ?? new JsonObject { ["id"] = id, ["available"] = false };
-    private static string HostGroupTitle(string group) => group switch
-    {
-        "global_input" => "Input", "global_display" => "Display", "global_sound" => "Sound", "global_whdload" => "WHDLoad Games", "global_touch" => "On-Screen Controls", "global_visual" => "Appearance", "global_paths" => "Folders & Logging", "global_updates" => "Updates", "global_advanced" => "Advanced", _ => group.Replace('_', ' ')
-    };
     private static string FormatBytes(double bytes)
     {
         string[] units = ["B", "KB", "MB", "GB"];
@@ -696,7 +731,7 @@ public sealed partial class MainWindow
     }
     private async Task RefreshDownloadAsync()
     {
-        if (currentPage != "app" || downloadStatus is null) return;
+        if (!InAppSettings || downloadStatus is null) return;
         var result = await Core.CallAsync("whdboot_status");
         var statusText = downloadStatus; var detailText = downloadDetail; var progressBar = downloadProgress; var install = installDownload; var cancel = cancelDownload;
         if (statusText is null || detailText is null) return;

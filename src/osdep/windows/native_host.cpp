@@ -318,11 +318,31 @@ frontend_connection& connection()
 	return instance;
 }
 
+// A native modal runs its own message loop. The SDL focus-loss event that
+// normally releases relative mode and the cursor clip cannot run until it returns.
+class modal_mouse_release {
+	int monitor = mouseactive - 1;
+public:
+	modal_mouse_release()
+	{
+		if (monitor >= 0)
+			setmouseinactive_running(monitor);
+	}
+	void leave_released() { monitor = -1; }
+	~modal_mouse_release()
+	{
+		if (monitor >= 0 && emulation_window && GetForegroundWindow() == emulation_window && !settings_visible)
+			setmouseactive(monitor, -1);
+	}
+};
+
 constexpr UINT menu_settings = 0xA100, menu_pause = 0xA110, menu_library = 0xA120, menu_keyboard = 0xA130;
 LRESULT CALLBACK emulation_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR)
 {
 	if (message == WM_CLOSE) {
+		modal_mouse_release mouse;
 		if (MessageBoxW(window, L"Stop emulation and return to the Library?", L"Amiberry", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+			mouse.leave_released();
 			++library_epoch;
 			amiberry_actions_stop();
 		}
@@ -506,7 +526,10 @@ bool native_host_choose_file(native_host_file kind, const std::string& title,
 				folder->Release();
 			}
 		}
-		result = dialog->Show(emulation_window);
+		{
+			modal_mouse_release mouse;
+			result = dialog->Show(emulation_window);
+		}
 		if (SUCCEEDED(result)) {
 			IShellItem* item = nullptr;
 			result = dialog->GetResult(&item);
@@ -527,6 +550,7 @@ bool native_host_choose_file(native_host_file kind, const std::string& title,
 
 void native_host_message(const char* title, const char* message)
 {
+	modal_mouse_release mouse;
 	MessageBoxW(emulation_window, wide(message ? message : "").c_str(), wide(title ? title : "Amiberry").c_str(), MB_OK | MB_ICONINFORMATION);
 }
 
