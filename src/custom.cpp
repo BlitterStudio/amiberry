@@ -306,6 +306,7 @@ static bool nosignal_trigger;
 static bool nosignal_first;
 static int nosignal_log_cooldown;
 static bool syncs_stopped;
+static evt_t syncs_stopped_start;
 int display_reset;
 static bool initial_frame;
 static int custom_fastmode_exit;
@@ -2063,7 +2064,7 @@ static void init_beamcon0(void)
 	if (currprefs.cs_hvcsync < HVSYNC_SYNCPOS && currprefs.gfx_overscanmode < OVERSCANMODE_EXTREME) {
 		int hblen, total;
 		// get hblank start and end (relative to HSYNC start)
-		denise_get_hboffsets(&hbs, &hbe, &hblen, &total);
+		denise_get_hboffsets(&hbs, &hbe, &hblen, &total, syncs_stopped_start > get_cck_cycles());
 		denise_get_hbstate(true);
 		// convert to lores pixels
 		hbs /= 4;
@@ -2467,6 +2468,7 @@ static void setsyncstoppos(void)
 static void setsyncstopped(void)
 {
 	syncs_stopped = true;
+	syncs_stopped_start = get_cck_cycles() + 70000;
 	setsyncstoppos();
 	resetfulllinestate();
 }
@@ -3606,13 +3608,14 @@ static void BEAMCON0(uae_u16 v)
 	if (ecs_agnus) {
 		bool beamcon0_changed = false;
 		if (v != new_beamcon0) {
+			uae_u16 changed = new_beamcon0 ^ v;
 			new_beamcon0 = v;
 			write_log(_T("BEAMCON0 = %04X, PC=%08X\n"), v, M68K_GETPC);
 			// not LPENDIS, LOLDIS, PAL, BLANKEN, SYNC INVERT
 			if (v & ~(BEAMCON0_LPENDIS | BEAMCON0_LOLDIS | BEAMCON0_PAL | BEAMCON0_BLANKEN | BEAMCON0_CSYTRUE | BEAMCON0_VSYTRUE | BEAMCON0_HSYTRUE)) {
 				dumpsync();
 			}
-			beamcon0_changed = true;
+			beamcon0_changed = (changed & ~(BEAMCON0_HARDDIS | BEAMCON0_LPENDIS)) != 0;
 			beamcon0_saved = v;
 			check_harddis();
 			update_agnus_vb();
@@ -7052,6 +7055,7 @@ void custom_reset(bool hardreset, bool keyboardreset)
 	prev_strobe = 0x3c;
 	dmal_next = false;
 	syncs_stopped = false;
+	syncs_stopped_start = 0;
 
 	bool ntsc = currprefs.ntscmode;
 
@@ -9762,7 +9766,7 @@ static void bitplane_rga_ptmod(void)
 {
 	struct rgabuf *r = read_rga_in();
 	if (r->alloc > 0) {
-		if (r->type == CYCLE_BITPLANE) {
+		if ((r->type & (CYCLE_BITPLANE | CYCLE_SPRITE)) == CYCLE_BITPLANE) {
 			int bpl = r->bpldat & 7;
 			bool domod = (r->bpldat & 8) != 0;
 			int mod = 0;
@@ -9779,7 +9783,7 @@ static void bitplane_rga_ptmod(void)
 			}
 			write_rga_update(r, &bplpt[bpl]);
 			r->bplmod = mod;
-		} else if (r->type == CYCLE_SPRITE) {
+		} else if ((r->type & (CYCLE_BITPLANE | CYCLE_SPRITE | CYCLE_STROBE | CYCLE_REFRESH)) == CYCLE_SPRITE) {
 			// OCS off by one bitplane sprite cycle stealing bug
 			if (bprun && !ecs_agnus) {
 				clear_rga(r);
@@ -9788,7 +9792,7 @@ static void bitplane_rga_ptmod(void)
 				struct sprite *s = &spr[num];
 				write_rga_update(r, &s->pt);
 			}
-		} else if (r->type == (CYCLE_BITPLANE | CYCLE_SPRITE)) {
+		} else if ((r->type & (CYCLE_BITPLANE | CYCLE_SPRITE | CYCLE_STROBE | CYCLE_REFRESH)) == (CYCLE_BITPLANE | CYCLE_SPRITE)) {
 			int num = r->sprdat & 7;
 			struct sprite *s = &spr[num];
 			int bpl = r->bpldat & 7;
@@ -12400,9 +12404,17 @@ static void handle_rga_out(void)
 		last_rga_cycle = get_cycles();
 
 		if (r->type & (CYCLE_REFRESH | CYCLE_STROBE)) {
-			*r->p += ref_ras_add;
-			*r->p &= refmask;
-			refptr = *r->p;
+			if (r->type & CYCLE_BITPLANE) {
+				*r->p += ref_ras_add | r->bplmod;
+				*r->p &= refmask;
+				r->pv = *r->p;
+			} else {
+				*r->p += ref_ras_add;
+				*r->p &= refmask;
+			}
+			if (&refptr != r->p) {
+				refptr = *r->p;
+			}
 			disinc = true;
 #ifdef DEBUGGER
 			if (debug_dma) {
@@ -12521,7 +12533,9 @@ static void handle_rga_out(void)
 		} else if (r->type == CYCLE_SPRITE) {
 			int num = r->sprdat & 7;
 			struct sprite *s = &spr[num];
-			addmodfm(&r->pv, sprite_width / 8, 0, fetchmode_fmode_spr);
+			if (!disinc) {
+				addmodfm(&r->pv, sprite_width / 8, 0, fetchmode_fmode_spr);
+			}
 			s->pt = r->pv;
 		}
 
@@ -12576,7 +12590,9 @@ static void handle_rga_out(void)
 
 		} else if (r->type & CYCLE_BITPLANE) {
 			int num = r->bpldat & 7;
-			addmodfm(&r->pv, fetchmode_bytes, r->bplmod, fetchmode_fmode_bpl);
+			if (!disinc) {
+				addmodfm(&r->pv, fetchmode_bytes, r->bplmod, fetchmode_fmode_bpl);
+			}
 			bplpt[num] = r->pv;
 
 			if (r->type & CYCLE_SPRITE) {

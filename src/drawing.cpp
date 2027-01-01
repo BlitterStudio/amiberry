@@ -7687,10 +7687,12 @@ bool denise_get_hbstate(bool clear)
 	return v;
 }
 
-bool denise_get_hboffsets(int *hbs, int *hbe, int *hblen, int *total)
+bool denise_get_hboffsets(int *hbs, int *hbe, int *hblen, int *total, bool defaults)
 {
-	if (denise_afterreset && !programmable_double_scan()) {
+	if ((denise_afterreset || defaults) && !programmable_double_scan()) {
 		// hardwired defaults (hardcoded to allow correct positioning immediate after reset)
+		// Used also if ERSY=1 without genlock to prevent unnecessary extreme
+		// mode and back jump during KS genlock detection.
 		if (!exthblanken) {
 			int t = 1816;
 			if (!ecs_denise) {
@@ -8523,6 +8525,9 @@ static void lts_unaligned_ecs(int cnt, int cnt_next, int h)
 	}
 	if (cnt == denise_hstop_lores) {
 		do_hstop_ecs(cnt);
+	}
+	if (!exthblankon_ecs && cnt_next == denise_strlong_lores) {
+		copy_strlong();
 	}
 	if (cnt == 0x40) { // BURST signal activation
 		burst_enable();
