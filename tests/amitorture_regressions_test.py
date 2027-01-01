@@ -4107,12 +4107,14 @@ struct CIA {
     uae_u32 tod = 0, alarm = 1;
     bool todon = true;
     int tod_event_state = 0;
-    evt_t tod_cck = -1;
+    evt_t tod_time = -1;
 } cia[2];
 struct { bool cs_ciatodbug = false; } currprefs;
 evt_t now = 0x100000000LL;
-evt_t get_cck_cycles() { return now; }
-evt_t get_e_cycles() { return now * CYCLE_UNIT; }
+evt_t line_start = 0;
+evt_t get_cck_cycles() { return line_start ? line_start : now; }
+evt_t get_cycles() { return now * CYCLE_UNIT; }
+evt_t get_e_cycles() { return get_cycles(); }
 bool accurate = true;
 bool acc_mode() { return accurate; }
 int alarms[2];
@@ -4173,6 +4175,33 @@ int main() {
     assert(cia[1].tod == 3 && alarms[1] == 2);
     advance(90);
     assert(cia[1].tod == 3 && alarms[1] == 2);
+
+    // A batched PAL line: the scheduler advances while the beam stays at hpos 1.
+    // CIA-A is polled by Kickstart; CIA-B has an alarm at the same deadline.
+    accurate = true;
+    cia[1].alarm = 4;
+    line_start = now;
+    CIA_tod_handler(131, 0, true);
+    CIA_tod_handler(131, 1, false);
+    advance(100);
+    CIA_tod_check(0);
+    advance(60);
+    CIA_tod_check(0);
+    CIA_tod_check(1);
+    assert(cia[0].tod == 2 && cia[1].tod == 3);
+    advance(60);
+    assert(cia[0].tod == 3 && cia[1].tod == 4 && alarms[1] == 3);
+    cia_delayed_tod(0);
+    cia_delayed_tod(1);
+    advance(227);
+    assert(cia[0].tod == 3 && cia[1].tod == 4 && alarms[1] == 3);
+
+    // The first read may itself be past the lazy tick's deadline.
+    line_start = now;
+    CIA_tod_handler(0, 0, true);
+    advance(100);
+    CIA_tod_check(0);
+    assert(cia[0].tod == 4);
 }
 """)
 
