@@ -19,11 +19,15 @@ public sealed partial class MainWindow : Window
 {
     private NativeClient? client;
     private readonly string? pipeName;
-    private readonly NavigationView navigation = new() { IsSettingsVisible = false, PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 240, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, IsPaneToggleButtonVisible = false };
+    private readonly NavigationView navigation = new()
+    {
+        IsSettingsVisible = false, IsPaneToggleButtonVisible = false, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed,
+        PaneDisplayMode = NavigationViewPaneDisplayMode.Auto, OpenPaneLength = 248, ExpandedModeThresholdWidth = 940
+    };
     private readonly TitleBar appTitleBar = new() { Title = "Amiberry", IsBackButtonVisible = true, IsPaneToggleButtonVisible = true };
-    private readonly StackPanel page = new() { Spacing = 20, Margin = new Thickness(28, 24, 28, 24), MaxWidth = 1040, HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly StackPanel page = new() { Spacing = 16, Margin = new Thickness(28, 20, 28, 28), MaxWidth = 1040, HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ScrollViewer pageScroll = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly AutoSuggestBox searchBox = new() { QueryIcon = new SymbolIcon(Symbol.Find), HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly AutoSuggestBox searchBox = new() { QueryIcon = new SymbolIcon(Symbol.Find), MaxWidth = 460, HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
     private readonly DispatcherTimer searchTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly Grid runtimePanel = new() { Padding = new Thickness(24, 0, 12, 0), Visibility = Visibility.Collapsed };
     private readonly StackPanel runtimeBar = new() { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
@@ -78,6 +82,9 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += OnClosing;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(appTitleBar);
+        appTitleBar.Content = searchBox;
+        appTitleBar.SizeChanged += (_, e) => searchBox.Width = Math.Clamp(e.NewSize.Width - 440, 140, 460);
+        ToolTipService.SetToolTip(searchBox, "Search (Ctrl+F)");
         appTitleBar.BackRequested += async (_, _) => await RunAsync(() => NavigateAsync("machines"));
         appTitleBar.PaneToggleRequested += (_, _) => navigation.IsPaneOpen = !navigation.IsPaneOpen;
         var root = new Grid();
@@ -85,7 +92,6 @@ public sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(appTitleBar);
         root.ActualThemeChanged += (_, _) => UpdateCaptionTheme();
         void UpdateCaptionTheme() => AppWindow.TitleBar.PreferredTheme = root.ActualTheme == ElementTheme.Dark ? TitleBarTheme.Dark : TitleBarTheme.Light;
@@ -105,8 +111,13 @@ public sealed partial class MainWindow : Window
         editorBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         editorBar.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         editorBar.Children.Add(editStatus);
-        Grid.SetRow(editorBar, 4); root.Children.Add(editorBar);
-        pageScroll.Content = page; navigation.Content = pageScroll;
+        var detail = new Grid();
+        detail.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        detail.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        pageScroll.Content = page;
+        detail.Children.Add(pageScroll);
+        Grid.SetRow(editorBar, 1); detail.Children.Add(editorBar);
+        navigation.Content = detail;
         AutomationProperties.SetAutomationId(navigation, "LibraryNavigation");
         AutomationProperties.SetAutomationId(appTitleBar, "AppTitleBar");
         navigation.SelectionChanged += (sender, e) =>
@@ -144,12 +155,12 @@ public sealed partial class MainWindow : Window
         saveMenu.Items.Add(saveAs); saveButton.Flyout = saveMenu;
         startButton = PrimaryButton("Start Amiga", () => StartAsync(), "MachineStartButton");
         startButton.MinWidth = 144;
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
-        actions.Children.Add(revertButton); actions.Children.Add(saveButton); actions.Children.Add(startButton);
+        var actions = Horizontal(revertButton, saveButton, startButton);
+        actions.HorizontalAlignment = HorizontalAlignment.Right;
         Grid.SetColumn(actions, 1); editorBar.Children.Add(actions);
         editorBar.SizeChanged += (_, e) =>
         {
-            bool narrow = e.NewSize.Width < 800;
+            bool narrow = e.NewSize.Width < 680;
             Grid.SetRow(actions, narrow ? 1 : 0); Grid.SetColumn(actions, narrow ? 0 : 1);
             Grid.SetColumnSpan(actions, narrow ? 2 : 1);
             Grid.SetColumnSpan(editStatus, narrow ? 2 : 1);
@@ -191,8 +202,9 @@ public sealed partial class MainWindow : Window
             catalog = await Core.CallAsync("catalog");
             foreach (var descriptor in catalog.Items("options")) descriptors[descriptor.S("id")] = descriptor;
             foreach (var descriptor in catalog.Items("hostOptions")) hostDescriptors[descriptor.S("id")] = descriptor;
-            library = await Core.CallAsync("library");
-            SetNavigation(false);
+            appPages = hostDescriptors.Values.Select(option => option.S("group")).Distinct().ToDictionary(group => group, AppPage);
+            appGroup = appPages.Keys.First();
+            SetNavigation();
             await RenderLibraryAsync();
             _ = PollStatusAsync();
         });
@@ -231,55 +243,24 @@ public sealed partial class MainWindow : Window
         runtimeMenu.Items.Add(item);
     }
 
-    private void SetNavigation(bool editor)
-    {
-        navigating = true;
-        navigation.MenuItems.Clear(); navigation.FooterMenuItems.Clear();
-        foreach (var entry in editor ? EditorPages : LibraryPages)
-        {
-            var item = new NavigationViewItem { Content = entry.Title, Tag = entry.Id, Icon = new SymbolIcon(entry.Icon) };
-            AutomationProperties.SetAutomationId(item, "Page_" + entry.Id);
-            if (entry.Id == "app") navigation.FooterMenuItems.Add(item); else navigation.MenuItems.Add(item);
-        }
-        if (editor) navigation.FooterMenuItems.Add(new NavigationViewItem { Content = "Library", Tag = "machines", Icon = new SymbolIcon(Symbol.AllApps) });
-        navigating = false;
-        SelectNavigation(currentPage); UpdateFooter();
-    }
-    private void SelectNavigation(string id)
-    {
-        navigating = true;
-        navigation.SelectedItem = navigation.MenuItems.Concat(navigation.FooterMenuItems).OfType<NavigationViewItem>().FirstOrDefault(item => (string)item.Tag == id);
-        appTitleBar.IsBackButtonEnabled = session || id != "machines";
-        navigating = false;
-    }
-    private async Task NavigateAsync(string id)
-    {
-        searchTimer.Stop();
-        if (id == currentPage) { SelectNavigation(id); return; }
-        if (!await FlushDraftsAsync()) { SelectNavigation(currentPage); return; }
-        if (session && !EditorPages.Any(item => item.Id == id))
-        {
-            if (!await LeaveSessionAsync()) { SelectNavigation(currentPage); return; }
-            SetNavigation(false);
-        }
-        currentPage = id; query = "";
-        await RenderCurrentPageAsync();
-        pageScroll.ChangeView(null, 0, null, true);
-        SelectNavigation(currentPage);
-    }
     private Task RenderCurrentPageAsync()
     {
         if (currentPage == "runtime") { RenderRuntime(); return Task.CompletedTask; }
         return session ? RenderEditorAsync() : RenderLibraryAsync();
     }
+    private void ClearSearch()
+    {
+        searchTimer.Stop();
+        query = "";
+        searchBox.Text = "";
+    }
+
     private async Task SearchAsync()
     {
         string next = searchBox.Text.Trim();
         if (next == query || closing || !await FlushDraftsAsync()) return;
         query = next;
         await RenderCurrentPageAsync();
-        pageScroll.ChangeView(null, 0, null, true);
-        searchBox.Focus(FocusState.Programmatic);
     }
 
     private async Task PollStatusAsync()
@@ -315,7 +296,7 @@ public sealed partial class MainWindow : Window
             await RunAsync(async () =>
             {
                 if (session && !await LeaveSessionAsync()) return;
-                currentPage = "machines"; SetNavigation(false); await RenderLibraryAsync();
+                currentPage = "machines"; ClearSearch(); SetNavigation(); await RenderLibraryAsync();
             });
         else if (statusReceived && nextSettingsEpoch != settingsEpoch && status.B("settingsOpen"))
             await RunAsync(async () =>
@@ -467,22 +448,22 @@ public sealed partial class MainWindow : Window
     }
     private async Task<string?> PickFolderAsync() => (await new FolderPicker(AppWindow.Id).PickSingleFolderAsync())?.Path;
 
-    private void BeginPage(string title, string subtitle, bool search = false, string? searchPlaceholder = null)
+    private void BeginPage(string title, string subtitle, bool search = false, string? searchPlaceholder = null, StackPanel? actions = null)
     {
         rows.Clear(); mappings.Clear(); mappingRevisions.Clear(); page.Children.Clear();
+        notice.IsOpen = false;
+        pageScroll.ChangeView(null, 0, null, true);
         SelectNavigation(currentPage);
-        var heading = new TextBlock { Text = session && query.Length > 0 ? "Search results" : title, Style = (Style)Application.Current.Resources["TitleTextBlockStyle"], TextWrapping = TextWrapping.Wrap };
+        var heading = Styled((session || InAppSettings) && query.Length > 0 ? "Search results" : title, "TitleTextBlockStyle");
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
         AutomationProperties.SetAutomationId(heading, "PageHeading");
-        page.Children.Add(heading);
-        pageSubtitle = string.IsNullOrEmpty(subtitle) ? null : new TextBlock { Text = subtitle, TextWrapping = TextWrapping.Wrap, Opacity = 0.75 };
-        if (pageSubtitle is not null) { AutomationProperties.SetAutomationId(pageSubtitle, "PageSubtitle"); page.Children.Add(pageSubtitle); }
-        if (search)
-        {
-            searchBox.PlaceholderText = searchPlaceholder ?? (session ? "Search machine settings (Ctrl+F)" : "Search this page (Ctrl+F)");
-            searchBox.Text = query;
-            page.Children.Add(searchBox);
-        }
+        var header = new StackPanel { Spacing = 4 };
+        header.Children.Add(heading);
+        pageSubtitle = string.IsNullOrEmpty(subtitle) ? null : ThemedText(subtitle, "TextFillColorSecondaryBrush", 14);
+        if (pageSubtitle is not null) { AutomationProperties.SetAutomationId(pageSubtitle, "PageSubtitle"); header.Children.Add(pageSubtitle); }
+        page.Children.Add(actions is null ? header : ActionRow(header, actions));
+        searchBox.Visibility = search ? Visibility.Visible : Visibility.Collapsed;
+        searchBox.PlaceholderText = searchPlaceholder ?? "Search all machine settings";
     }
     private void AddShortcut(UIElement root, VirtualKey key, VirtualKeyModifiers modifiers, Func<Task> action)
     {
@@ -556,6 +537,4 @@ public sealed partial class MainWindow : Window
         }
         return true;
     }
-    private static readonly (string Id, string Title, Symbol Icon)[] LibraryPages = [("machines", "Machines", Symbol.AllApps), ("recent", "Recent", Symbol.Clock), ("floppies", "Floppy Disks", Symbol.OpenFile), ("cds", "CDs", Symbol.Library), ("whdload", "WHDLoad", Symbol.Download), ("roms", "Kickstart ROMs", Symbol.Library), ("app", "App Settings", Symbol.Setting)];
-    private static readonly (string Id, string Title, Symbol Icon)[] EditorPages = [("overview", "Overview", Symbol.Home), ("hardware", "Hardware", Symbol.Repair), ("display", "Display & Sound", Symbol.Volume), ("input", "Input", Symbol.Keyboard), ("storage", "Storage", Symbol.OpenFile), ("ports", "Ports & Misc", Symbol.Switch), ("all", "All Settings", Symbol.List)];
 }

@@ -14,7 +14,9 @@ public sealed partial class MainWindow
 
     private void RenderRuntime()
     {
-        currentPage = "runtime"; SelectNavigation(currentPage);
+        bool leavingSettings = InAppSettings;
+        currentPage = "runtime"; ClearSearch();
+        if (leavingSettings) SetNavigation();
         BeginPage("Drives & Save States", "These actions affect the current Amiga. Use the sidebar to return to machine settings.");
         driveStatus.Clear(); driveActions.Clear();
         var disabledDrives = new StackPanel { Spacing = 10 };

@@ -53,6 +53,15 @@ public static class AmiberrySmokeDesktop {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetClipCursor(out Rect clip);
+    public static bool CursorIsFree() {
+        Rect clip;
+        if (!GetClipCursor(out clip)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        // SM_X/Y/CX/CYVIRTUALSCREEN: a free cursor can reach the whole desktop.
+        return clip.Left == GetSystemMetrics(76) && clip.Top == GetSystemMetrics(77) &&
+            clip.Right - clip.Left == GetSystemMetrics(78) && clip.Bottom - clip.Top == GetSystemMetrics(79);
+    }
     [DllImport("dwmapi.dll")]
     private static extern int DwmGetWindowAttribute(System.IntPtr window, int attribute, out Rect value, int size);
     [DllImport("dwmapi.dll")]
@@ -556,7 +565,7 @@ try {
     if ($ScreenshotPath) {
         foreach ($section in @(
             @('recent', 'Recent'), @('floppies', 'Floppy Disks'), @('cds', 'CDs'),
-            @('whdload', 'WHDLoad'), @('roms', 'Kickstart ROMs'), @('app', 'App Settings'))) {
+            @('whdload', 'WHDLoad'), @('roms', 'Kickstart ROMs'), @('app', 'Input Defaults'))) {
             Select-Control ('Page_' + $section[0])
             Wait-For { (Find-Control 'PageHeading').Current.Name -eq $section[1] } ($section[1] + ' page') | Out-Null
             Save-WindowImage (Join-Path $imageDirectory "$imageStem-$($section[0]).png")
@@ -564,19 +573,56 @@ try {
         Select-Control 'Page_machines'
         Wait-For { Find-Control 'NewMachineButton' } 'Library after app settings' | Out-Null
     }
+    # App Settings has a sidebar of its own, one item per settings group, opening on the first; a group shows only
+    # its own rows, while search covers every group.
+    Select-Control 'Page_app'
+    $inputDefaults = {
+        (Find-Control 'PageHeading').Current.Name -eq 'Input Defaults' -and (Find-Control 'Setting_default_open_gui_key') -and
+            -not (Find-Control 'Setting_default_fullscreen_mode') -and -not (Find-Control 'Setting_logfile_path')
+    }
+    Wait-For { (& $inputDefaults) -and -not (Find-Control 'Page_recent') } 'App Settings opening on Input Defaults in its own sidebar' | Out-Null
+    Set-SearchText 'logfile_path'
+    Wait-For {
+        (Find-Control 'PageHeading').Current.Name -eq 'Search results' -and
+            (Find-Control 'Setting_logfile_path') -and -not (Find-Control 'Setting_default_open_gui_key')
+    } 'app settings search finding another group''s setting' | Out-Null
+    Set-SearchText ''
+    Wait-For $inputDefaults 'cleared search restores Input Defaults' | Out-Null
+    Select-Control 'Page_global_display'
+    Wait-For {
+        (Find-Control 'PageHeading').Current.Name -eq 'Display Defaults' -and (Find-Control 'Setting_default_fullscreen_mode') -and
+            -not (Find-Control 'Setting_default_open_gui_key') -and -not (Find-Control 'Setting_logfile_path')
+    } 'Display Defaults group' | Out-Null
+    Select-Control 'Page_global_paths'
+    Wait-For {
+        (Find-Control 'PageHeading').Current.Name -eq 'Folders & Logging' -and (Find-Control 'Setting_logfile_path') -and
+            -not (Find-Control 'Setting_default_fullscreen_mode') -and -not (Find-Control 'Setting_default_open_gui_key')
+    } 'Folders & Logging group' | Out-Null
+    if ($ScreenshotPath) { Save-WindowImage (Join-Path $imageDirectory "$imageStem-app-paths.png") }
     # App Settings has the same rule: choosing a Library folder rebuilds the page, so a rejected draft must stop it
     # before the folder picker opens or anything changes. The over-long path is refused by the backend.
-    Select-Control 'Page_app'
-    Wait-For { (Find-Control 'PageHeading').Current.Name -eq 'App Settings' } 'App Settings page' | Out-Null
     $logfileRow = Wait-For { Find-Control 'Setting_logfile_path' } 'logfile path setting'
     $logfileRow.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('A:\' + ('x' * 5000) + '.log')
     Invoke-Control 'FolderChoose_4'
     Wait-For { Find-Control 'SettingDiscard_logfile_path' } 'rejected logfile path reported on its row by the folder action' | Out-Null
     Start-Sleep -Seconds 1
     if (Find-OwnedDialog) { throw 'A folder dialog opened while a rejected app setting draft was pending.' }
+    # Neither another group nor the Library may replace the page while the draft is rejected. The app puts the
+    # selection back once it has refused, which is what shows the request was handled at all.
+    foreach ($target in 'Page_global_display', 'Page_machines') {
+        Select-Control $target
+        Wait-For {
+            $paths = Find-Control 'Page_global_paths'
+            $paths -and $paths.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -and
+                (Find-Control 'PageHeading').Current.Name -eq 'Folders & Logging' -and (Find-Control 'SettingDiscard_logfile_path')
+        } "rejected logfile path blocking navigation to $target" | Out-Null
+    }
     Invoke-Control 'SettingDiscard_logfile_path'
     Wait-For { -not (Find-Control 'SettingDiscard_logfile_path') } 'discarded logfile path draft' | Out-Null
     Select-Control 'Page_machines'
+    Wait-For {
+        (Find-Control 'NewMachineButton') -and (Find-Control 'Page_app') -and -not (Find-Control 'Page_global_paths')
+    } 'Library and its sidebar after App Settings' | Out-Null
     Invoke-Control 'NewMachineButton'
     Invoke-Control 'Preset_a500'
     Close-ContentDialog 'preset dialog'
@@ -704,8 +750,10 @@ try {
     } 'mount validation retains editable input' | Out-Null
     Close-ContentDialog 'mount dialog'
     Select-Control 'Page_overview'
+    Set-ControlText 'Setting_config_category' 'Games'
     $savedMachine = Join-Path $configurationDirectory 'UX smoke.uae'
     Save-TestMachine $savedMachine
+    [IO.File]::WriteAllText((Join-Path $configurationDirectory 'Workbench.uae'), "config_description=Workbench`nconfig_category=System`ncpu_model=68000`n")
     Invoke-Control 'MachineStartButton'
     Wait-MainWindowHidden
     Open-EmulatorSettings
@@ -723,6 +771,15 @@ try {
     Invoke-Control 'RuntimeStopButton'
     Invoke-Control 'PrimaryButton'
     Wait-For { [AmiberrySmokeDesktop]::IsWindowVisible($uiHandle) -and (Find-Control 'NewMachineButton') } 'visible Library after stop' | Out-Null
+
+    Select-Control 'Page_category:Games'
+    Wait-For {
+        (Find-Control 'PageHeading').Current.Name -eq 'Games' -and (Find-Control 'MachineEdit_UX smoke') -and
+            -not (Find-Control 'MachineEdit_Workbench')
+    } 'category shows only its saved machine' | Out-Null
+    Select-Control 'Page_machines'
+    Wait-For { (Find-Control 'MachineEdit_UX smoke') -and (Find-Control 'MachineEdit_Workbench') } 'all machines after category' | Out-Null
+    if ($ScreenshotPath) { Save-WindowImage (Join-Path $imageDirectory "$imageStem-machines.png") }
 
     # A clean saved machine must still offer Save As. Invalid rename must keep
     # the user's input and leave the original file untouched.
@@ -802,6 +859,7 @@ try {
     $emulationWindow = Wait-For { Find-EmulationWindow } 'visible SDL emulation window for the modal scenario'
     $emulationWindow.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     Wait-For { Find-CoreDialog } 'core Stop confirmation' | Out-Null
+    Wait-For { [AmiberrySmokeDesktop]::CursorIsFree() } 'mouse released for the Stop confirmation' -Seconds 2 | Out-Null
     $modalDeadline = [DateTime]::UtcNow.AddSeconds(70)
     while ([DateTime]::UtcNow -lt $modalDeadline) {
         if ($core.HasExited -or $uiProcess.HasExited) { throw 'The emulator or the native UI ended while the core dialog was open.' }
@@ -817,7 +875,17 @@ try {
     Invoke-Control 'RuntimeStopButton'
     Invoke-Control 'PrimaryButton'
     Wait-For { [AmiberrySmokeDesktop]::IsWindowVisible($uiHandle) -and (Find-Control 'NewMachineButton') } 'Library after saved-machine Play and stop' | Out-Null
-    Write-Output 'PASS: native pages -> settings/search/narrow layout -> rejected draft blocks mount dialog -> retained dialog errors -> native Save -> hidden emulation -> physical F12 -> resume hides -> stop restores Library -> clean Save As -> safe rename -> saved-machine Play/F12 -> Library from F12 and Current Machine back to the editor -> resume/stop -> unsaved edit survives Resume/F12 and Save -> core modal held past 60 s keeps the connection'
+    Invoke-Control 'MachinePlay_UX smoke'
+    Wait-MainWindowHidden
+    $emulationWindow = Wait-For { Find-EmulationWindow } 'emulation window for confirming Stop'
+    $emulationWindow.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    $dialog = Wait-For { Find-CoreDialog } 'second Stop confirmation'
+    Wait-For { [AmiberrySmokeDesktop]::CursorIsFree() } 'mouse released before confirming Stop' -Seconds 2 | Out-Null
+    (Get-PickerControl $dialog '6').GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Wait-For {
+        [AmiberrySmokeDesktop]::IsWindowVisible($uiHandle) -and (Find-Control 'NewMachineButton') -and [AmiberrySmokeDesktop]::CursorIsFree()
+    } 'confirming Stop returns to the Library without capturing the mouse' | Out-Null
+    Write-Output 'PASS: native pages -> app settings groups/search -> rejected app draft blocks folder picker and navigation -> settings/search/narrow layout -> rejected draft blocks mount dialog -> retained dialog errors -> native Save -> hidden emulation -> physical F12 -> resume hides -> stop restores Library -> clean Save As -> safe rename -> saved-machine Play/F12 -> Library from F12 and Current Machine back to the editor -> resume/stop -> unsaved edit survives Resume/F12 and Save -> core modal held past 60 s keeps the connection'
 } catch {
     # An error that is not a Wait-For timeout (a null control, a failed pattern call) otherwise reaches the CI log
     # without its position. Report it with the failing statement, the stack and the state of the screen, then rethrow.
