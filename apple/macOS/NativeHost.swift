@@ -73,6 +73,11 @@ enum Alerts {
 		alert.beginSheetModal(for: window)
 	}
 
+	static func confirm(title: String, message: String, action: String, onConfirm: @MainActor () -> Void) {
+		let (choice, _) = show(title: title, message: message, buttons: [action, "Cancel"])
+		if choice == 0 { onConfirm() }
+	}
+
 	/// Runs a modal alert; returns the index of the button chosen and whether
 	/// the suppression checkbox was ticked. The window that was key is key
 	/// again afterwards: AppKit leaves SDL's emulation window without key

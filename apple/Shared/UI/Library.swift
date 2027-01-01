@@ -371,15 +371,15 @@ final class LibraryModel {
 			return
 		}
 		let source = tool == "JST" ? "Aminet" : "whdload.de"
-		afterTap { [self] in
-			let (choice, _) = Alerts.show(title: "Download \(tool)?",
-				message: "\(tool) is needed to boot WHDLoad archives, but it is not installed. "
-					+ "\(tool) comes from \(source) and is not bundled with Amiberry.\n\n"
-					+ "Download it now, with the kickstart RTB files and the other WHDBooter files?",
-				buttons: ["Download", "Cancel"])
-			guard choice == 0 else { return }
+		Alerts.confirm(title: "Download \(tool)?",
+			message: "\(tool) is needed to boot WHDLoad archives, but it is not installed. "
+				+ "\(tool) comes from \(source) and is not bundled with Amiberry.\n\n"
+				+ "Download it now, with the kickstart RTB files and the other WHDBooter files?",
+			action: "Download"
+		) { [weak self] in
+			guard let self else { return }
 			Task { @MainActor in
-				guard await downloadWHDBootFiles(named: tool) else { return }
+				guard await self.downloadWHDBootFiles(named: tool) else { return }
 				then()
 			}
 		}
