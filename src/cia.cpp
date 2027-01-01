@@ -158,7 +158,7 @@ struct CIA
 	uae_u32 tlatch;
 	uae_u8 todon;
 	int tod_event_state;
-	evt_t tod_cck;
+	evt_t tod_time;
 	uae_u8 icr1, icr2;
 	bool icr_change;
 	uae_u8 imask;
@@ -1152,27 +1152,23 @@ void event_CIA_tod_inc_event(uae_u32 num)
 	CIA_tod_inc(true, num);
 }
 
-static void CIA_tod_event_check(int num)
-{
-	struct CIA *c = &cia[num];
-	if (c->tod_event_state == 1) {
-		evt_t cck = get_cck_cycles();
-		if (cck >= c->tod_cck) {
-			// irq: the alarm or TOD may have been written after
-			// CIA_tod_handler() predicted no alarm on this tick.
-			CIA_tod_inc(true, num);
-			c->tod_event_state = 0;
-		}
-	}
-}
-
 // Someone reads or writes TOD registers, sync TOD increase
 static void CIA_tod_check(int num)
 {
 	struct CIA *c = &cia[num];
-
-	CIA_tod_event_check(num);
-	if (!c->todon || (c->tod_event_state != 1 && c->tod_event_state != 2) || c->tod_cck < 0) {
+	if (c->tod_event_state != 1 && c->tod_event_state != 2) {
+		return;
+	}
+	evt_t delay = c->tod_time - get_cycles();
+	if (delay > 0 && !c->todon) {
+		return;
+	}
+	if (delay > 0 && acc_mode()) {
+		// Arm a lazy tick once. Polling must not move an existing event.
+		if (c->tod_event_state == 1) {
+			c->tod_event_state = 2;
+			event2_newevent_xx(-1, delay, num, event_CIA_tod_inc_event);
+		}
 		return;
 	}
 	if (c->tod_event_state == 2) {
@@ -1183,16 +1179,7 @@ static void CIA_tod_check(int num)
 			}
 		}
 	}
-	evt_t cck = get_cck_cycles();
-	if (cck >= c->tod_cck || !acc_mode()) {
-		// Program should see the changed TOD
-		CIA_tod_inc(true, num);
-		return;
-	}
-	// Not yet, add event to guarantee exact TOD inc position
-	c->tod_event_state = 2; // event active
-	int ccks = (int)(c->tod_cck - cck);
-	event2_newevent_xx(-1, ccks * CYCLE_UNIT, num, event_CIA_tod_inc_event);
+	CIA_tod_inc(true, num);
 }
 
 static void CIA_tod_handler(int hoffset, int num, bool delayedevent)
@@ -1200,7 +1187,8 @@ static void CIA_tod_handler(int hoffset, int num, bool delayedevent)
 	struct CIA *c = &cia[num];
 	c->tod_event_state = 0;
 	hoffset = tod_inc_delay(hoffset);
-	c->tod_cck = get_cck_cycles() + hoffset;
+	// On fast lines the beam advances in one step, but the event clock keeps running.
+	c->tod_time = get_cycles() + hoffset * CYCLE_UNIT;
 	if (hoffset >= maxhpos) {
 		if (!delayedevent) {
 			return;
@@ -1339,7 +1327,6 @@ static void cia_delayed_tod(int num)
 		CIA_tod_inc(true, num);
 	}
 	c->tod_event_state = 0;
-	c->tod_cck = -1;
 }
 
 void CIA_hsync_posthandler(bool ciahsync, bool dotod)
