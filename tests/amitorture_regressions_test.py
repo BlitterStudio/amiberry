@@ -917,7 +917,9 @@ void do_aga_unaligned1(int) {
         denise_colors.acolors[3] = 0xdef;
 }
 void do_hstrt_aga(int) {} void do_hstop_aga(int) {}
-void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {} void copy_strlong() {}
+void do_phbstrt_aga(int) {} void do_phbstop_aga(int) {}
+int strlongs; void copy_strlong() { strlongs++; }
+bool exthblankon_ecs; int denise_strlong_lores = -1;
 void matchsprites_aga(int cnt) { assert(cnt == 80 + internal_pixel_cnt); }
 bool denise_sprite_burst_aga(uae_u32 (&)[4], uae_u64&) { return false; }
 bool denise_sprite_uniform_half_aga(int&, int&, int, int, bool) { return false; }
@@ -1103,6 +1105,113 @@ int main() {
             render(20, 21, 0);
             assert(output1[0] == (fetched ? 0x00445566u : 0x00112233u));
         }
+    }
+
+    // Unaligned OCS/ECS lines see STRLONG too, unless extended blanking is on.
+    denise_strlong_lores = 21;
+    for (bool extended : {false, true}) {
+        exthblankon_ecs = extended;
+        strlongs = 0;
+        internal_pixel_cnt = 0;
+        buf1 = output1; buf2 = output2;
+        lts_unaligned_ecs(20, 21, 0);
+        assert(strlongs == (extended ? 0 : 1));
+    }
+}
+""")
+
+    def test_beamcon0_lightpen_disable_selects_live_position_without_mode_change(self):
+        custom = source("src/custom.cpp")
+        flags = re.findall(r"^#define BEAMCON0_\w+.*$", source("src/include/custom.h"), re.M)
+        run_cpp("\n".join(flags) + r"""
+#define STATIC_INLINE static inline
+#define write_log(...) ((void)0)
+uae_u16 beamcon0, new_beamcon0, beamcon0_saved;
+bool ecs_agnus = true, need_vdiw_check, lightpen_triggered = true;
+int vpos = 120, vpos_lpen = 30, hhpos = 75, hhpos_lpen = 14;
+void dumpsync() {} void check_harddis() {} void update_agnus_vb() {}
+void init_beamcon0() { assert(false); }
+""" + "\n".join(function(custom, signature) for signature in (
+            "static void BEAMCON0(",
+            "STATIC_INLINE int islightpentriggered(",
+            "static int GETVPOS(",
+            "static uae_u16 HHPOSR(",
+        )) + r"""
+int main() {
+    assert(GETVPOS() == 30 && HHPOSR() == 14);
+    BEAMCON0(BEAMCON0_LPENDIS);
+    assert(GETVPOS() == 120 && HHPOSR() == 75);
+    BEAMCON0(0);
+    assert(GETVPOS() == 30 && HHPOSR() == 14);
+}
+""")
+
+    def test_bitplane_refresh_conflict_moves_both_pointers_by_one_increment(self):
+        custom = source("src/custom.cpp")
+        header = source("src/include/custom.h")
+        cycles = "\n".join(re.findall(r"^#define CYCLE_(?!PIPE)\w+.*$", header, re.M))
+        run_cpp(cycles + "\n" + function(header, "struct rgabuf {") + r""";
+struct rgabuf slot;
+rgabuf *read_rga_in() { return &slot; }
+rgabuf *read_rga_out() { return &slot; }
+bool check_rga_out() { return true; }
+void clear_rga(rgabuf *) { assert(false); }
+struct sprite { uaecptr pt; } spr[8];
+struct { uae_u16 chipset_latch_rw; } regs;
+uaecptr bplpt[8], refptr, hhbpl, hhspr;
+uae_u32 ref_ras_add, refmask;
+uae_u16 fmode, diwstrt, bplcon0, bplhstop, sprhstop, prev_strobe;
+int vpos, bpl1mod, bpl2mod, bprun, agnus_hpos, sprite_width, fetchmode_bytes;
+int fetchmode_fmode_bpl, fetchmode_fmode_spr;
+bool ecs_agnus, aga_mode, dmal_next, custom_disabled;
+uae_u64 last_rga_cycle;
+uae_u64 get_cycles() { return 0; }
+void process_dmal(int) {} void INTREQ_INT(int, int) {} void write_drga_strobe(uae_u16) {}
+void process_copper(rgabuf *) {} void process_blitter(rgabuf *) {}
+uae_u16 fetch16(rgabuf *) { return 0; }
+uae_u32 fetch32_spr(rgabuf *) { return 0; }
+uae_u32 fetch32_bpl(rgabuf *) { return 0; }
+uae_u64 fetch64(rgabuf *) { return 0; }
+uae_u64 wordto64convert(int, uae_u16 v) { return v; }
+void write_drga_dat_spr(uae_u16, uaecptr, uae_u32) {}
+void write_drga_dat_spr_wide(uae_u16, uaecptr, uae_u64) {}
+void write_drga_dat_bpl16(uae_u16, uaecptr, uae_u16) {}
+void write_drga_dat_bpl64(uae_u16, uaecptr, uae_u64) {}
+void SPRxCTL(uae_u16, int) {} void SPRxPOS(uae_u16, int) {}
+void dmal_emu_audio(rgabuf *, int) {}
+uaecptr audio_getloadpt(int, bool) { return 0; }
+bool is_accurate_disk() { return true; }
+bool dmal_emu_disk(rgabuf *, int, bool, bool) { return false; }
+uae_u16 chipmem_wget_indirect(uaecptr) { return 0; }
+void chipmem_wput_indirect(uaecptr, uae_u16) {}
+""" + "\n".join(function(custom, signature) for signature in (
+            "static void write_rga_update(",
+            "static void bitplane_rga_ptmod(void)",
+            "static void addmodfm(",
+            "static void handle_rga_out(void)",
+        )) + r"""
+int main() {
+    ref_ras_add = 0x200;
+    refmask = 0x1fffff;
+    fetchmode_bytes = 2;
+    bpl1mod = 8;
+    // A register in BPL1DAT's range after the address AND, and one outside it.
+    const uae_u32 conflicts[][2] = { { CYCLE_REFRESH, 0x1fe }, { CYCLE_STROBE, 0x03c } };
+    for (const auto &conflict : conflicts) {
+        refptr = 0x1000;
+        bplpt[0] = 0x20000;
+        slot = {};
+        slot.type = conflict[0] | CYCLE_BITPLANE;
+        slot.reg = conflict[1] & 0x110;
+        slot.bpldat = 8;
+        slot.alloc = 1;
+        slot.p = &refptr;
+        slot.pv = refptr;
+        bitplane_rga_ptmod();
+        handle_rga_out();
+        // Both addresses merge, then advance by refresh OR modulo, not by a fetch.
+        assert(refptr == 0x21208);
+        assert(bplpt[0] == 0x21208);
     }
 }
 """)
