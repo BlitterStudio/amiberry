@@ -174,10 +174,10 @@ public sealed partial class MainWindow
         committedApply = Math.Max(committedApply, committed.I("apply"));
         apply = Math.Max(apply, committedApply);
         await Core.CallAsync("start", new { apply });
-        await WaitForRunningAsync();
+        await WaitForStartAsync();
         committedApply = 0;
         await Core.CallAsync("close"); session = false; drafts.Clear(); dirty = false; pendingApply = 0;
-        resumedUnsavedPath = unsaved ? currentPath : null;
+        resumedUnsavedPath = unsaved && Emulating ? currentPath : null;
         currentPage = "machines"; ClearSearch(); SetNavigation(); await RenderLibraryAsync();
     }
     private string EditorMachineName() => currentPath.Length > 0 ? Path.GetFileNameWithoutExtension(currentPath) : newMachineName;

@@ -440,7 +440,7 @@ public sealed partial class MainWindow
         resumedUnsavedPath = null;
         committedApply = Math.Max(committedApply, 2);
         await Core.CallAsync("start", new { apply = 2 });
-        await WaitForRunningAsync();
+        await WaitForStartAsync();
         committedApply = 0;
         currentPage = "machines"; ClearSearch(); SetNavigation(); await RenderLibraryAsync();
     }
