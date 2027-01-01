@@ -599,10 +599,8 @@ struct KickstartROMsView: View {
 				Text("A model is ready when the ROMs folder holds its Kickstart. Until then its machines boot the free AROS ROM.")
 			}
 			Section {
-				Button("Import ROMs\u{2026}") {
-					model.importROMs(FilePanels.chooseROMs(title: ROMImport.prompt))
-				}
-				.accessibilityIdentifier("library.roms.import")
+				Button("Import ROMs\u{2026}") { model.chooseROMsToImport() }
+					.accessibilityIdentifier("library.roms.import")
 				#if os(macOS)
 				Button("Show ROMs Folder") {
 					if let path = try? MediaLibrary.path(of: .roms), !path.isEmpty {

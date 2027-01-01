@@ -95,7 +95,7 @@ final class SettingsPresenter {
 			// file opened meanwhile cannot replace the machine being edited.
 			library?.editing = true
 		} catch {
-			Alerts.show(title: "Settings", message: SettingsWindowModel.describe(error), buttons: ["OK"])
+			Alerts.showSheet(title: "Settings", message: SettingsWindowModel.describe(error))
 		}
 	}
 
@@ -105,7 +105,7 @@ final class SettingsPresenter {
 			model = try SettingsWindowModel(
 				emulating: true, dismiss: { [weak self] in self?.dismiss() }, machine: Machine.current())
 		} catch {
-			Alerts.show(title: "Settings", message: SettingsWindowModel.describe(error), buttons: ["OK"])
+			Alerts.showSheet(title: "Settings", message: SettingsWindowModel.describe(error))
 			return
 		}
 		let controller = UIHostingController(rootView: SettingsRootView(model: model))

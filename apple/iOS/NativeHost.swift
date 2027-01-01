@@ -82,7 +82,7 @@ enum OpenedFiles {
 			}
 			return .copy(URL(fileURLWithPath: copy))
 		} catch {
-			Alerts.show(title: "Cannot Open", message: "\u{201C}\(url.lastPathComponent)\u{201D} could not be copied into Amiberry\u{2019}s folder: \(error.localizedDescription)", buttons: ["OK"])
+			Alerts.showSheet(title: "Cannot Open", message: "\u{201C}\(url.lastPathComponent)\u{201D} could not be copied into Amiberry\u{2019}s folder: \(error.localizedDescription)")
 			return .refused
 		}
 	}
@@ -188,14 +188,14 @@ enum ModalWait {
 @MainActor
 enum Alerts {
 	/// Shows an alert and waits for an answer; returns the index of the
-	/// button chosen and whether the suppression choice was taken. iOS
+	/// button chosen (-1 for no answer) and whether suppression was chosen. iOS
 	/// alerts have no checkbox: a suppression label adds a last button that
 	/// answers as the last of `buttons` (the one that changes nothing) and
 	/// suppresses.
 	@discardableResult
 	static func show(title: String, message: String, buttons: [String], suppression: String? = nil) -> (Int, Bool) {
 		let labels = buttons.isEmpty ? ["OK"] : buttons
-		guard let presenter = EmulationOverlay.shared.presenter() else { return (0, false) }
+		guard let presenter = EmulationOverlay.shared.presenter() else { return (-1, false) }
 		let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
 		var answer: (Int, Bool)?
 		for (index, label) in labels.enumerated() {
@@ -209,8 +209,7 @@ enum Alerts {
 			alert.addAction(UIAlertAction(title: suppression, style: .default) { _ in answer = (labels.count - 1, true) })
 		}
 		ModalWait.present(alert, from: presenter, animated: false) { answer != nil }
-		// Gone without an answer: the default (first) button.
-		return answer ?? (0, false)
+		return answer ?? (-1, false)
 	}
 
 	private static func confirmation(title: String, message: String, action: String,
@@ -239,12 +238,14 @@ enum Alerts {
 		return confirmed
 	}
 
-	/// An alert that does not wait (the emulation runs on).
+	/// Let the menu or picker that reported the error finish dismissing.
 	static func showSheet(title: String, message: String) {
-		guard let presenter = EmulationOverlay.shared.presenter() else { return }
-		let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-		alert.addAction(UIAlertAction(title: "OK", style: .default))
-		presenter.present(alert, animated: false)
+		afterTap {
+			guard let presenter = EmulationOverlay.shared.presenter() else { return }
+			let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+			alert.addAction(UIAlertAction(title: "OK", style: .default))
+			presenter.present(alert, animated: false)
+		}
 	}
 
 	/// Asks for a name; nil when cancelled.
@@ -330,10 +331,9 @@ enum FilePanels {
 			let folder = request == .media ? try AppFiles.folder(forMedia: url) : try AppFiles.folder(for: request)
 			return try AppFiles.importFile(url, into: folder)
 		} catch {
-			Alerts.show(
+			Alerts.showSheet(
 				title: "Cannot Import",
-				message: "\u{201C}\(url.lastPathComponent)\u{201D} could not be copied into Amiberry's folder: \(error.localizedDescription)",
-				buttons: ["OK"])
+				message: "\u{201C}\(url.lastPathComponent)\u{201D} could not be copied into Amiberry's folder: \(error.localizedDescription)")
 			return nil
 		}
 	}
@@ -343,10 +343,9 @@ enum FilePanels {
 	static func chooseFolder(title: String, startingAt startPath: String) -> String? {
 		guard let url = pick(types: [.folder], startingAt: startPath) else { return nil }
 		guard AppFiles.contains(url) else {
-			Alerts.show(
+			Alerts.showSheet(
 				title: "Choose a Folder in Amiberry",
-				message: "Amiberry can only keep using folders inside its own folder (On My iPhone or On My iPad \u{203A} Amiberry). Copy the folder there with the Files app, then choose it.",
-				buttons: ["OK"])
+				message: "Amiberry can only keep using folders inside its own folder (On My iPhone or On My iPad \u{203A} Amiberry). Copy the folder there with the Files app, then choose it.")
 			return nil
 		}
 		return url.path
@@ -384,7 +383,7 @@ enum FilePanels {
 			if !Task.isCancelled {
 				let errorTitle = original == nil ? "Cannot Attach Original" : "Cannot Locate Original"
 				let message = error.localizedDescription
-				_ = await fromRunLoop { Alerts.show(title: errorTitle, message: message, buttons: ["OK"]) }
+				Alerts.showSheet(title: errorTitle, message: message)
 			}
 			return nil
 		}
@@ -397,13 +396,14 @@ enum FilePanels {
 		guard let folderPath = try? MediaLibrary.path(of: .hardDrives) else { return nil }
 		let folder = URL(fileURLWithPath: folderPath, isDirectory: true)
 		let initial = startPath.isEmpty ? defaultName : (startPath as NSString).lastPathComponent
+		var message = "Name the hardfile."
 		while true {
-			guard let typed = Alerts.askName(title: title, message: "Name the hardfile.", initial: initial) else {
+			guard let typed = Alerts.askName(title: title, message: message, initial: initial) else {
 				return nil
 			}
 			let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
 			guard !name.isEmpty, !name.contains("/"), name != ".", name != ".." else {
-				Alerts.show(title: title, message: "Enter a file name without \u{201C}/\u{201D}.", buttons: ["OK"])
+				message = "Enter a file name without \u{201C}/\u{201D}."
 				continue
 			}
 			return folder.appendingPathComponent(name).path
@@ -441,10 +441,9 @@ enum FilePanels {
 		ModalWait.wait(until: { picker.presentingViewController == nil }, timeout: 2)
 		guard picker.presentingViewController == nil else { return [] }
 		if !delegate.finished {
-			Alerts.show(
+			Alerts.showSheet(
 				title: "The Files Did Not Arrive",
-				message: "The app that holds them did not hand them over. Try again, or copy them into Amiberry\u{2019}s folder with the Files app first.",
-				buttons: ["OK"])
+				message: "The app that holds them did not hand them over. Try again, or copy them into Amiberry\u{2019}s folder with the Files app first.")
 		}
 		return delegate.urls
 	}
@@ -453,27 +452,26 @@ enum FilePanels {
 		guard let folder = startDirectory(startPath) ?? (try? MediaLibrary.path(of: .saveStates)).map({ URL(fileURLWithPath: $0) })
 		else { return nil }
 		var name = "State"
+		var message = "Name the state."
 		while true {
-			guard let typed = Alerts.askName(title: "Save State", message: "Name the state.", initial: name) else {
+			guard let typed = Alerts.askName(title: "Save State", message: message, initial: name) else {
 				return nil
 			}
 			name = typed.trimmingCharacters(in: .whitespaces)
 			if AppFiles.isReservedStateName(name) {
-				Alerts.show(
-					title: "Save State",
-					message: "\u{201C}\(name)\u{201D} is kept for the state saved when Amiberry goes to the background. Choose another name.",
-					buttons: ["OK"])
+				message = "\u{201C}\(name)\u{201D} is kept for the state saved when Amiberry goes to the background. Choose another name."
 				continue
 			}
 			guard let file = AppFiles.stateFile(named: name, in: folder) else {
-				Alerts.show(title: "Save State", message: "Enter a name without \u{201C}/\u{201D}.", buttons: ["OK"])
+				message = "Enter a name without \u{201C}/\u{201D}."
 				continue
 			}
 			if FileManager.default.fileExists(atPath: file.path) {
-				let (choice, _) = Alerts.show(
+				message = "Name the state."
+				guard Alerts.confirm(
 					title: "Replace \u{201C}\(file.lastPathComponent)\u{201D}?",
-					message: "A state with this name exists.", buttons: ["Replace", "Cancel"])
-				guard choice == 0 else { continue }
+					message: "A state with this name exists.", action: "Replace")
+				else { continue }
 			}
 			return file.path
 		}

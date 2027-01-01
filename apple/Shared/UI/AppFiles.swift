@@ -122,73 +122,126 @@ enum AppFiles {
 	/// Copies a file into `folder` and returns the copy's path. A file of
 	/// the same name and contents there already is used as it is (picking
 	/// the same disk again does not copy it again); another of the same name
-	/// gets a numbered name ("Disk 2.adf").
+	/// gets a numbered name ("Disk 2.adf"). On iOS a file that has not been
+	/// delivered and copied within `providerTimeout` is not imported.
 	static func importFile(_ url: URL, into folder: URL) throws -> String {
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		// A file provider's file (OneDrive, iCloud Drive) need not be on the
+		// device yet: a coordinated read has the provider deliver it first.
+		return try coordinatedRead(url, into: folder)
+	}
+
+	/// The copy itself, run inside the coordinated read.
+	nonisolated static func copyIn(_ source: URL, into folder: URL, outcome: ImportOutcome) throws -> String {
+		if source.pathExtension.lowercased() == "cue" {
+			return try importCueSheet(source, into: folder, outcome: outcome)
+		}
+		let manager = FileManager.default
+		let name = source.deletingPathExtension().lastPathComponent
+		let suffix = source.pathExtension.isEmpty ? "" : "." + source.pathExtension
+		return try place(in: folder, outcome: outcome,
+			name: { $0 == 1 ? name + suffix : "\(name) \($0)\(suffix)" },
+			opens: { $0.path },
+			holds: { manager.contentsEqual(atPath: $0.path, andPath: source.path) },
+			make: { try manager.copyItem(at: source, to: $0) })
+	}
+
+	/// Reuse an identical file or CD folder, numbering collisions from 2.
+	/// Stage a new copy outside the library so a timeout can't leave a
+	/// partial file or a cue sheet without its tracks.
+	nonisolated private static func place(in folder: URL, outcome: ImportOutcome, name: (Int) -> String,
+		opens: (URL) -> String, holds: (URL) -> Bool, make: (URL) throws -> Void) throws -> String {
+		let manager = FileManager.default
+		var staged: URL?
+		defer {
+			if let staged {
+				try? manager.removeItem(at: staged.deletingLastPathComponent())
+			}
+		}
+		var number = 1
+		while true {
+			let candidate = folder.appendingPathComponent(name(number))
+			if manager.fileExists(atPath: candidate.path) {
+				if holds(candidate) {
+					return opens(candidate)
+				}
+				number += 1
+				continue
+			}
+			let copy: URL
+			if let staged {
+				copy = staged
+			} else {
+				// On the folder's volume, so the move is a rename.
+				copy = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+					appropriateFor: folder, create: true).appendingPathComponent("copy")
+				staged = copy
+				try make(copy)
+			}
+			let path = opens(candidate)
+			do {
+				try outcome.publish(path) { try manager.moveItem(at: copy, to: candidate) }
+				return path
+			} catch let error as CocoaError where error.code == .fileWriteFileExists {
+				// Another import took this name during the copy. Only retry
+				// a visible item: a dangling link would fail forever.
+				guard manager.fileExists(atPath: candidate.path) else { throw error }
+			}
+		}
+	}
+
+	#if os(iOS)
+	/// How long a picked file may take to be delivered and copied.
+	private static let providerTimeout: TimeInterval = 300
+	#endif
+
+	private static func coordinatedRead(_ url: URL, into folder: URL) throws -> String {
 		let scoped = url.startAccessingSecurityScopedResource()
+		let outcome = ImportOutcome()
+		#if os(iOS)
+		// The read waits while the provider downloads the file, which can
+		// take long for a CD image: it runs off the main thread, which keeps
+		// turning (and writes a requested autosave) meanwhile.
+		let coordinator = NSFileCoordinator()
+		nonisolated(unsafe) let intent = NSFileAccessIntent.readingIntent(with: url)
+		// The read can outlast the wait. Release access in the callback.
+		coordinator.coordinate(with: [intent], queue: OperationQueue()) { error in
+			defer {
+				if scoped {
+					url.stopAccessingSecurityScopedResource()
+				}
+			}
+			guard outcome.result == nil else { return }
+			if let error {
+				outcome.finish(.failure(error))
+			} else {
+				outcome.finish(Result { try copyIn(intent.url, into: folder, outcome: outcome) })
+			}
+		}
+		ModalWait.wait(until: { outcome.result != nil }, timeout: providerTimeout)
+		if let result = outcome.result { return try result.get() }
+		// Cancellation alone cannot stop a copy already in progress.
+		let result = outcome.finish(.failure(ImportTimedOut()))
+		coordinator.cancel()
+		return try result.get()
+		#else
 		defer {
 			if scoped {
 				url.stopAccessingSecurityScopedResource()
 			}
 		}
-		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-		// A file provider's file (OneDrive, iCloud Drive) need not be on the
-		// device yet: a coordinated read has the provider deliver it first.
-		return try coordinatedRead(url) { source in try copyIn(source, into: folder) }
-	}
-
-	/// The copy itself, run inside the coordinated read.
-	nonisolated private static func copyIn(_ source: URL, into folder: URL) throws -> String {
-		if source.pathExtension.lowercased() == "cue" {
-			return try importCueSheet(source, into: folder)
-		}
-		let manager = FileManager.default
-		let name = source.deletingPathExtension().lastPathComponent
-		let suffix = source.pathExtension.isEmpty ? "" : "." + source.pathExtension
-		var number = 1
-		while true {
-			let candidate = folder.appendingPathComponent(number == 1 ? name + suffix : "\(name) \(number)\(suffix)")
-			if !manager.fileExists(atPath: candidate.path) {
-				try manager.copyItem(at: source, to: candidate)
-				return candidate.path
-			}
-			if manager.contentsEqual(atPath: candidate.path, andPath: source.path) {
-				return candidate.path
-			}
-			number += 1
-		}
-	}
-
-	/// Runs `body` on the URL a coordinated read of `url` hands over.
-	private static func coordinatedRead(_ url: URL, _ body: @escaping @Sendable (URL) throws -> String) throws -> String {
-		#if os(iOS)
-		// The read waits while the provider downloads the file, which can
-		// take long for a CD image: it runs off the main thread, which keeps
-		// turning (and writes a requested autosave) meanwhile.
-		let outcome = CoordinatedOutcome()
-		let coordinator = NSFileCoordinator()
-		nonisolated(unsafe) let intent = NSFileAccessIntent.readingIntent(with: url)
-		coordinator.coordinate(with: [intent], queue: OperationQueue()) { error in
-			if let error {
-				outcome.finish(.failure(error))
-			} else {
-				outcome.finish(Result { try body(intent.url) })
-			}
-		}
-		ModalWait.wait(until: { outcome.result != nil })
-		return try outcome.result!.get()
-		#else
 		var coordinationError: NSError?
-		var outcome: Result<String, Error>?
+		var result: Result<String, Error>?
 		NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { source in
-			outcome = Result { try body(source) }
+			result = Result { try copyIn(source, into: folder, outcome: outcome) }
 		}
 		if let coordinationError {
 			throw coordinationError
 		}
-		guard let outcome else {
+		guard let result else {
 			throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: url])
 		}
-		return try outcome.get()
+		return try result.get()
 		#endif
 	}
 
@@ -199,52 +252,45 @@ enum AppFiles {
 	/// alone) is not imported. A folder of the same name holding the same
 	/// sheet and the same tracks is used as it is; two CDs whose sheets read
 	/// alike (disc.cue naming Track 01.bin) are told apart by their tracks.
-	nonisolated private static func importCueSheet(_ url: URL, into folder: URL) throws -> String {
+	nonisolated private static func importCueSheet(_ url: URL, into folder: URL,
+		outcome: ImportOutcome) throws -> String {
 		let manager = FileManager.default
 		let data = try Data(contentsOf: url)
 		let tracks = cueTracks(String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self))
 		let source = url.deletingLastPathComponent()
 		let stem = url.deletingPathExtension().lastPathComponent
-		var number = 1
-		while true {
-			let candidate = folder.appendingPathComponent(number == 1 ? stem : "\(stem) \(number)", isDirectory: true)
-			let sheet = candidate.appendingPathComponent(url.lastPathComponent)
-			if !manager.fileExists(atPath: candidate.path) {
-				try manager.createDirectory(at: candidate, withIntermediateDirectories: true)
-				do {
-					try manager.copyItem(at: url, to: sheet)
-					var unreadable: [String] = []
-					for track in tracks {
-						// Beside the sheet or under it only.
-						guard !track.hasPrefix("/"), !track.split(separator: "/").contains("..") else {
-							unreadable.append(track)
-							continue
-						}
-						let target = candidate.appendingPathComponent(track)
-						do {
-							try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-							try manager.copyItem(at: source.appendingPathComponent(track), to: target)
-						} catch {
-							unreadable.append(track)
-						}
+		return try place(in: folder, outcome: outcome,
+			name: { $0 == 1 ? stem : "\(stem) \($0)" },
+			opens: { $0.appendingPathComponent(url.lastPathComponent).path },
+			holds: { candidate in
+				manager.contentsEqual(atPath: candidate.appendingPathComponent(url.lastPathComponent).path,
+					andPath: url.path) && tracks.allSatisfy {
+						manager.contentsEqual(atPath: candidate.appendingPathComponent($0).path,
+							andPath: source.appendingPathComponent($0).path)
 					}
-					guard unreadable.isEmpty else {
-						throw CueTracksUnreadable(sheet: url.lastPathComponent, tracks: unreadable)
+			},
+			make: { copy in
+				try manager.createDirectory(at: copy, withIntermediateDirectories: true)
+				try manager.copyItem(at: url, to: copy.appendingPathComponent(url.lastPathComponent))
+				var unreadable: [String] = []
+				for track in tracks {
+					// Beside the sheet or under it only.
+					guard !track.hasPrefix("/"), !track.split(separator: "/").contains("..") else {
+						unreadable.append(track)
+						continue
 					}
-				} catch {
-					try? manager.removeItem(at: candidate)
-					throw error
+					let target = copy.appendingPathComponent(track)
+					do {
+						try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+						try manager.copyItem(at: source.appendingPathComponent(track), to: target)
+					} catch {
+						unreadable.append(track)
+					}
 				}
-				return sheet.path
-			}
-			if manager.contentsEqual(atPath: sheet.path, andPath: url.path), tracks.allSatisfy({
-				manager.contentsEqual(atPath: candidate.appendingPathComponent($0).path,
-					andPath: source.appendingPathComponent($0).path)
-			}) {
-				return sheet.path
-			}
-			number += 1
-		}
+				guard unreadable.isEmpty else {
+					throw CueTracksUnreadable(sheet: url.lastPathComponent, tracks: unreadable)
+				}
+			})
 	}
 
 	/// The files a cue sheet's FILE lines name, as written (relative to the
@@ -300,9 +346,15 @@ struct CueTracksUnreadable: LocalizedError {
 	}
 }
 
-#if os(iOS)
-/// What a coordinated read on another thread came to, for the main thread.
-private final class CoordinatedOutcome: @unchecked Sendable {
+/// A file that was not delivered and copied in the time allowed.
+struct ImportTimedOut: LocalizedError {
+	var errorDescription: String? {
+		"The import took too long. Download the file first and try again, or use Files to copy it into Amiberry\u{2019}s folder."
+	}
+}
+
+/// The copy and the timeout race to finish. Only the first result counts.
+final class ImportOutcome: @unchecked Sendable {
 	private let lock = NSLock()
 	private var stored: Result<String, Error>?
 
@@ -310,8 +362,21 @@ private final class CoordinatedOutcome: @unchecked Sendable {
 		lock.withLock { stored }
 	}
 
-	func finish(_ result: Result<String, Error>) {
-		lock.withLock { stored = result }
+	@discardableResult
+	func finish(_ result: Result<String, Error>) -> Result<String, Error> {
+		lock.withLock {
+			if let stored { return stored }
+			stored = result
+			return result
+		}
+	}
+
+	/// Only the final rename needs the lock, never the provider read or copy.
+	func publish(_ path: String, _ move: () throws -> Void) throws {
+		try lock.withLock {
+			guard stored == nil else { throw ImportTimedOut() }
+			try move()
+			stored = .success(path)
+		}
 	}
 }
-#endif
