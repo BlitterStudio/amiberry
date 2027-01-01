@@ -1120,6 +1120,32 @@ int main() {
 }
 """)
 
+    def test_beamcon0_lightpen_disable_selects_live_position_without_mode_change(self):
+        custom = source("src/custom.cpp")
+        flags = re.findall(r"^#define BEAMCON0_\w+.*$", source("src/include/custom.h"), re.M)
+        run_cpp("\n".join(flags) + r"""
+#define STATIC_INLINE static inline
+#define write_log(...) ((void)0)
+uae_u16 beamcon0, new_beamcon0, beamcon0_saved;
+bool ecs_agnus = true, need_vdiw_check, lightpen_triggered = true;
+int vpos = 120, vpos_lpen = 30, hhpos = 75, hhpos_lpen = 14;
+void dumpsync() {} void check_harddis() {} void update_agnus_vb() {}
+void init_beamcon0() { assert(false); }
+""" + "\n".join(function(custom, signature) for signature in (
+            "static void BEAMCON0(",
+            "STATIC_INLINE int islightpentriggered(",
+            "static int GETVPOS(",
+            "static uae_u16 HHPOSR(",
+        )) + r"""
+int main() {
+    assert(GETVPOS() == 30 && HHPOSR() == 14);
+    BEAMCON0(BEAMCON0_LPENDIS);
+    assert(GETVPOS() == 120 && HHPOSR() == 75);
+    BEAMCON0(0);
+    assert(GETVPOS() == 30 && HHPOSR() == 14);
+}
+""")
+
     def test_bitplane_refresh_conflict_moves_both_pointers_by_one_increment(self):
         custom = source("src/custom.cpp")
         header = source("src/include/custom.h")

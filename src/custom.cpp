@@ -2439,7 +2439,7 @@ STATIC_INLINE uae_u16 ADKCONR(void)
 
 STATIC_INLINE int islightpentriggered(void)
 {
-	if (beamcon0 & BEAMCON0_LPENDIS)
+	if (new_beamcon0 & BEAMCON0_LPENDIS)
 		return 0;
 	return lightpen_triggered != 0;
 }
