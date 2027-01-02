@@ -3,6 +3,7 @@
 #include "sysdeps.h"
 
 #include "crc32.h"
+#include "sha1.h"
 
 static unsigned long crc_table32[256];
 static unsigned short crc_table16[256];
@@ -72,15 +73,7 @@ uae_u16 get_crc16 (void *vbuf, int len)
 }
 #endif
 
-typedef struct
-{
-	unsigned long total[2];     /*!< number of bytes processed  */
-	unsigned long state[5];     /*!< intermediate digest state  */
-	unsigned char buffer[64];   /*!< data block being processed */
-}
-sha1_context;
-
-static void sha1_starts( sha1_context *ctx )
+void sha1_starts( sha1_context *ctx )
 {
 	ctx->total[0] = 0;
 	ctx->total[1] = 0;
@@ -251,7 +244,7 @@ static void sha1_process( sha1_context *ctx, unsigned char data[64] )
 /*
 * SHA-1 process buffer
 */
-static void sha1_update( sha1_context *ctx, unsigned char *input, int ilen )
+void sha1_update( sha1_context *ctx, unsigned char *input, int ilen )
 {
 	int fill;
 	unsigned long left;
@@ -303,7 +296,7 @@ static const unsigned char sha1_padding[64] =
 /*
 * SHA-1 final digest
 */
-static void sha1_finish( sha1_context *ctx, unsigned char output[20] )
+void sha1_finish( sha1_context *ctx, unsigned char output[20] )
 {
 	unsigned long last, padn;
 	unsigned long high, low;

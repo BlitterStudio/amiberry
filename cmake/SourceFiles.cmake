@@ -252,6 +252,11 @@ set(SOURCE_FILES
         src/osdep/amiberry_ipc_socket.cpp
         src/osdep/amiberry_actions.cpp
         src/osdep/amiberry_media.cpp
+        src/osdep/imgui/play_content_detection.cpp
+        src/osdep/library/detect.cpp
+        src/osdep/library/scan.cpp
+        src/osdep/library/store.cpp
+        src/osdep/library/whd_match.cpp
         src/osdep/amiberry_whdboot.cpp
         src/osdep/amiberry_settings_schema.cpp
         src/osdep/amiberry_filesys.cpp
@@ -426,7 +431,6 @@ set(IMGUI_GUI_FILES
 		src/osdep/imgui/onscreen.cpp
 		src/osdep/imgui/paths.cpp
 		src/osdep/imgui/play.cpp
-		src/osdep/imgui/play_content_detection.cpp
 		src/osdep/imgui/play_setup.cpp
 		src/osdep/imgui/prio.cpp
 		src/osdep/imgui/quickstart.cpp

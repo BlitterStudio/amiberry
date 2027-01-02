@@ -11,7 +11,8 @@
 # out the behavioral tests listed in SLOW_TESTS: CI runs the schema test in
 # a job of its own and the apply test nightly.
 #
-# Requirements: bash, a C++17 compiler, grep, pkg-config, libcurl, OpenSSL and SDL3;
+# Requirements: bash, a C++17 compiler, grep, pkg-config, libcurl, OpenSSL, SDL3,
+# SQLite, zlib and nlohmann/json development headers;
 # ripgrep and python3 for the tests that use them.
 set -u
 # bash 3.2 (stock macOS) treats empty-array expansion under set -u as an

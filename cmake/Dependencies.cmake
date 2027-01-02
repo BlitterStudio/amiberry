@@ -1161,6 +1161,8 @@ if(NFD_AVAILABLE)
     target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_NFD)
 endif()
 
+include(SQLite)
+
 # capsimage and floppybridge are plugins (not linked into amiberry) but are
 # copied by post-build commands. Explicit dependencies ensure they are built.
 if(IOS)

@@ -44,6 +44,7 @@ BuildRequires:  enet-devel
 %endif
 BuildRequires:  libpcap-devel
 BuildRequires:  libzstd-devel
+BuildRequires:  sqlite-devel
 BuildRequires:  libcurl-devel
 BuildRequires:  openssl-devel >= 3.0
 BuildRequires:  json-devel

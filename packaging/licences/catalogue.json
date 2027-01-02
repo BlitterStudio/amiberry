@@ -628,6 +628,21 @@
       ]
     },
     {
+      "id": "sqlite",
+      "name": "SQLite",
+      "version": "3.55.0",
+      "copyright": "The SQLite authors (dedicated to the public domain)",
+      "licence": "blessing",
+      "licence_name": "Public domain (the authors' dedication, https://sqlite.org/copyright.html)",
+      "url": "https://sqlite.org/",
+      "text": "Public-domain.txt",
+      "platforms": [
+        "macos",
+        "macos-store",
+        "ios"
+      ]
+    },
+    {
       "id": "mpg123",
       "name": "mpg123",
       "version": "",

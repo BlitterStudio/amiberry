@@ -53,6 +53,7 @@ Build-Depends: debhelper-compat (= 13),
                libenet-dev,
                libpcap-dev,
                libzstd-dev,
+               libsqlite3-dev,
                libcurl4-openssl-dev,
                libssl-dev (>= 3.0),
                nlohmann-json3-dev

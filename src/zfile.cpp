@@ -1212,7 +1212,7 @@ static struct zfile *wrp (struct zfile *z, int *retcode)
 #ifdef A_7Z
 #include "7z/Xz.h"
 #include "7z/LzmaDec.h"
-#include "7z/7zCrc.h"
+#include "7z/7zInit.h"
 #ifdef AMIBERRY
 #include "7z/XzCrc64.h"
 #endif
@@ -1243,7 +1243,7 @@ static struct zfile *xz (struct zfile *z, int *retcode)
 	allocImp.Free = SzFree;
 	if (!iscrc)
 	{
-		CrcGenerateTable ();
+		ensure_7z_crc_initialized();
 #ifdef AMIBERRY
 		Crc64GenerateTable();
 #endif

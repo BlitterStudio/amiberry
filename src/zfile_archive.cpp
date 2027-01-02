@@ -548,7 +548,7 @@ static struct zfile *archive_unpack_zip (struct zfile *zf)
 #include "7z/Alloc.h"
 #include "7z/7zFile.h"
 #include "7z/7zVersion.h"
-#include "7z/7zCrc.h"
+#include "7z/7zInit.h"
 
 static void *SzAlloc (void *p, size_t size)
 {
@@ -605,7 +605,7 @@ static void init_7z (void)
 	allocImp.Free = SzFree;
 	allocTempImp.Alloc = SzAlloc;
 	allocTempImp.Free = SzFree;
-	CrcGenerateTable ();
+	ensure_7z_crc_initialized();
 	_tzset ();
 }
 

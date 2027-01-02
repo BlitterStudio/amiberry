@@ -21,6 +21,7 @@
 #include "fsdb.h"
 #include "tinyxml2.h"
 #include <nlohmann/json.hpp>
+#include "library/whd_match.h"
 #include "custom.h"
 #include "xwin.h"
 #include "drawing.h"
@@ -1105,28 +1106,9 @@ game_hardware_options parse_settings_from_json(std::vector<std::string>& custom_
 	if (!sha1.empty())
 		write_log("WHDBooter - Archive SHA1: %s\n", sha1.c_str());
 
-	const nlohmann::json* selected_game = nullptr;
 	bool matched_by_sha1 = false;
-
-	for (const auto& game : doc["games"])
-	{
-		std::string entry_sha1 = game.value("sha1", "");
-		std::transform(entry_sha1.begin(), entry_sha1.end(), entry_sha1.begin(),
-			[](unsigned char c) -> char { return static_cast<char>(std::tolower(c)); });
-
-		if (!sha1.empty() && entry_sha1 == sha1)
-		{
-			selected_game = &game;
-			matched_by_sha1 = true;
-			break;
-		}
-
-		std::string entry_filename = game.value("filename", "");
-		if (entry_filename == whdload_prefs.filename)
-		{
-			selected_game = &game;
-		}
-	}
+	const auto* selected_game = amiberry::library::find_release(doc["games"], sha1,
+		whdload_prefs.filename, matched_by_sha1);
 
 	if (!selected_game)
 	{
